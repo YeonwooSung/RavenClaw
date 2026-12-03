@@ -28,18 +28,24 @@ export interface OpenAIResponsesProviderOptions {
   defaultModel?: string
 }
 
+interface ChatGptPlanOptions {
+  accessToken: (signal: AbortSignal) => Promise<string>
+  models?: ReadonlySet<string>
+}
+
 export class OpenAIResponsesProvider implements Provider {
-  readonly id = 'openai_responses'
+  readonly id: string = 'openai_responses'
   readonly apiMode = 'openai_responses' as const
 
-  private readonly apiKey: string
+  private readonly credentials: OpenAIResponsesProviderOptions | ChatGptPlanOptions
   private readonly baseUrl: string
   private readonly defaultModel: string
 
-  constructor(opts: OpenAIResponsesProviderOptions) {
-    this.apiKey = opts.apiKey
-    this.baseUrl = (opts.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '')
-    this.defaultModel = opts.defaultModel ?? DEFAULT_MODEL
+  constructor(opts: OpenAIResponsesProviderOptions | ChatGptPlanOptions) {
+    this.credentials = opts
+    const apiOptions = 'apiKey' in opts ? opts : undefined
+    this.baseUrl = (apiOptions?.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '')
+    this.defaultModel = apiOptions?.defaultModel ?? DEFAULT_MODEL
   }
 
   profile(model: string): ModelProfile {
@@ -48,31 +54,55 @@ export class OpenAIResponsesProvider implements Provider {
 
   async *stream(req: ProviderRequest, signal: AbortSignal): AsyncIterable<ProviderChunk> {
     const model = req.model || this.defaultModel
-    const includeThinking = this.profile(model).supportsThinking
+    const plan = 'accessToken' in this.credentials
+    if ('accessToken' in this.credentials && this.credentials.models && !this.credentials.models.has(model)) {
+      throw new ProviderError('The selected model is unavailable on the connected ChatGPT plan.', { retryable: false })
+    }
+    const bearer = 'accessToken' in this.credentials
+      ? await this.credentials.accessToken(signal)
+      : this.credentials.apiKey
+    signal.throwIfAborted()
+    const includeThinking = !plan && this.profile(model).supportsThinking
+    const input = buildResponsesInput(req.messages, includeThinking, plan)
     const payload: Record<string, unknown> = {
       model,
-      input: buildResponsesInput(req.messages, includeThinking),
+      input,
       stream: true,
     }
-    if (req.maxTokens > 0) payload.max_output_tokens = req.maxTokens
+    if (plan) {
+      payload.store = false
+      payload.include = ['reasoning.encrypted_content']
+    } else if (req.maxTokens > 0) payload.max_output_tokens = req.maxTokens
     if (req.system.length > 0) payload.instructions = joinSystem(req.system)
-    if (req.tools.length > 0) payload.tools = req.tools.map(toResponsesTool)
+    if (req.tools.length > 0) {
+      const tools = req.tools.map(toResponsesTool)
+      if (plan) {
+        input.unshift({ type: 'additional_tools', role: 'developer', tools: tools.map((tool) => ({ ...tool, strict: false })) })
+      } else payload.tools = tools
+    }
 
     const response = await fetchWithSingleRetry(
       joinUrl(this.baseUrl, '/responses'),
       {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${this.apiKey}`,
+          Authorization: `Bearer ${bearer}`,
           'Content-Type': 'application/json',
           Accept: 'text/event-stream',
         },
         body: JSON.stringify(payload),
+        ...(plan ? { redirect: 'error' as const } : {}),
         signal,
       },
       signal,
     )
-    if (!response.ok) await throwForHttpError(response)
+    if (!response.ok) {
+      if (plan) {
+        const body = asRecord(await response.json().catch(() => undefined))
+        throw chatGptPlanError(response.status, asRecord(body?.error)?.code, response.headers.get('x-request-id'))
+      }
+      await throwForHttpError(response)
+    }
     if (!response.body) throw streamDroppedError(0)
 
     let bytes = 0
@@ -87,6 +117,7 @@ export class OpenAIResponsesProvider implements Provider {
       })) {
         if (signal.aborted) throw abortLike()
         if (event.data === '[DONE]') {
+          if (plan) throw streamDroppedError(bytes)
           if (!stopped) {
             stopped = true
             yield { type: 'stop', reason: stopReason }
@@ -99,6 +130,11 @@ export class OpenAIResponsesProvider implements Provider {
         const type = body.type || event.event
 
         if (type === 'response.failed' || type === 'error') {
+          if (plan) {
+            const err = asRecord(body.error) ?? asRecord(asRecord(body.response)?.error)
+            const status = typeof err?.code === 'string' && err.code.includes('limit_exceeded') ? 429 : undefined
+            throw chatGptPlanError(status, err?.code, response.headers.get('x-request-id'))
+          }
           const err = asRecord(body.error) ?? asRecord(body.response)
           const message =
             typeof err?.message === 'string'
@@ -117,6 +153,10 @@ export class OpenAIResponsesProvider implements Provider {
 
         if (type === 'response.output_item.added' || type === 'response.output_item.done') {
           const item = asRecord(body.item)
+          if (plan && type === 'response.output_item.done' && item?.type === 'reasoning' &&
+              typeof item.id === 'string' && typeof item.encrypted_content === 'string') {
+            yield { type: 'openai_reasoning', id: item.id, encryptedContent: item.encrypted_content }
+          }
           if (item && item.type === 'function_call') {
             const call = upsertFunctionCall(pending, item, body.item_id)
             const complete = completeFunctionCall(call)
@@ -147,6 +187,9 @@ export class OpenAIResponsesProvider implements Provider {
 
         if (type === 'response.completed' || type === 'response.incomplete') {
           const resp = asRecord(body.response)
+          if (plan && (type === 'response.incomplete' || (resp?.status && resp.status !== 'completed'))) {
+            throw new ProviderError('ChatGPT plan response was incomplete.', { retryable: false })
+          }
           if (typeof resp?.status === 'string') stopReason = resp.status
           else if (type === 'response.incomplete') stopReason = 'incomplete'
           else stopReason = 'completed'
@@ -168,8 +211,34 @@ export class OpenAIResponsesProvider implements Provider {
       throw streamDroppedError(bytes)
     }
 
+    if (plan) throw streamDroppedError(bytes)
     if (!stopped) yield { type: 'stop', reason: stopReason }
   }
+}
+
+export class ChatGptPlanProvider extends OpenAIResponsesProvider {
+  override readonly id = 'chatgpt_plan'
+
+  constructor(opts: ChatGptPlanOptions) {
+    super(opts)
+  }
+}
+
+function chatGptPlanError(status?: number, code?: unknown, requestId?: string | null): ProviderError {
+  const message = status === 429
+    ? 'ChatGPT plan limit reached. Manage usage at https://chatgpt.com/settings/usage.'
+    : status === 401
+      ? 'ChatGPT plan authorization failed. Run `raven auth login chatgpt` to reconnect.'
+      : status === 403
+        ? 'ChatGPT plan access was denied for this account or workspace.'
+        : `ChatGPT plan request failed${status === undefined ? '' : ` (HTTP ${status})`}. Check the selected model and try again.`
+  const detail = typeof code === 'string' &&
+    /^(?:subscription_sharing_[a-z_]{1,70}|chatpass_v2_[a-z_]{1,70}|context_length_exceeded)$/.test(code)
+    ? ` [${code}]` : ''
+  const request = requestId && /^req_[a-zA-Z0-9_-]{1,100}$/.test(requestId) ? ` Request ${requestId}.` : ''
+  return new ProviderError(`${message}${detail}${request}`, {
+    retryable: status === 503, ...(status === undefined ? {} : { status }),
+  })
 }
 
 interface ResponsesEvent {
@@ -250,7 +319,7 @@ function isImageBlock(block: {
   )
 }
 
-function buildResponsesInput(messages: Message[], includeThinking: boolean): unknown[] {
+function buildResponsesInput(messages: Message[], includeThinking: boolean, plan: boolean): unknown[] {
   const out: unknown[] = []
   const pendingImageBlocks: Array<{ type: string; text?: string; mediaType?: string; data?: string }> =
     []
@@ -277,9 +346,15 @@ function buildResponsesInput(messages: Message[], includeThinking: boolean): unk
       continue
     }
     flushToolImages()
-    const text = joinText(msg.blocks, includeThinking)
-    if (text.length > 0) out.push({ role: 'assistant', content: text })
+    if (!plan) {
+      const text = joinText(msg.blocks, includeThinking)
+      if (text.length > 0) out.push({ role: 'assistant', content: text })
+    }
     for (const block of msg.blocks) {
+      if (plan && block.type === 'text' && block.text) out.push({ role: 'assistant', content: block.text })
+      if (plan && block.type === 'openai_reasoning') {
+        out.push({ type: 'reasoning', id: block.id, summary: [], encrypted_content: block.encryptedContent })
+      }
       if (block.type === 'tool_use') {
         out.push({
           type: 'function_call',
@@ -294,7 +369,7 @@ function buildResponsesInput(messages: Message[], includeThinking: boolean): unk
   return out
 }
 
-function toResponsesTool(tool: { name: string; description: string; inputSchema: unknown }): unknown {
+function toResponsesTool(tool: { name: string; description: string; inputSchema: unknown }) {
   return {
     type: 'function',
     name: tool.name,

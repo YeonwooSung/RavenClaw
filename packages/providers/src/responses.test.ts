@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import type { Message, ProviderChunk, ProviderRequest, SystemPart } from '@ravenclaw/core'
-import { OpenAIResponsesProvider } from './responses'
+import { ChatGptPlanProvider, OpenAIResponsesProvider } from './responses'
 import { ProviderError } from './errors'
 
 const originalFetch = globalThis.fetch
@@ -53,6 +53,80 @@ function sseResponse(body: string, status = 200): Response {
     headers: { 'Content-Type': 'text/event-stream' },
   })
 }
+
+describe('ChatGptPlanProvider', () => {
+  test('uses the current OAuth token and the stateless ChatGPT request format', async () => {
+    const body = await fixture('openai-responses-text-only.sse')
+    const { calls } = mockFetch(() => sseResponse(body))
+    let token = 'initial'
+    const provider = new ChatGptPlanProvider({ accessToken: async () => token })
+    const req = baseReq({
+      system: [{ tier: 'stable', text: 'RavenClaw instructions' }],
+      tools: [{ name: 'Echo', description: 'Repeat text', inputSchema: { type: 'object' } }],
+    })
+    for (const value of ['initial', 'renewed']) {
+      token = value
+      await collect(provider.stream(req, new AbortController().signal))
+    }
+    expect(calls.map((call) => call.url)).toEqual(Array(2).fill('https://api.openai.com/v1/responses'))
+    expect(calls[1]?.init?.headers).toMatchObject({ Authorization: 'Bearer renewed' })
+    const payload = JSON.parse(String(calls[0]?.init?.body))
+    expect(payload).toEqual({
+      model: 'gpt-4.1',
+      stream: true,
+      store: false,
+      include: ['reasoning.encrypted_content'],
+      instructions: 'RavenClaw instructions',
+      input: [
+        {
+          type: 'additional_tools', role: 'developer',
+          tools: [{ type: 'function', name: 'Echo', description: 'Repeat text', parameters: { type: 'object' }, strict: false }],
+        },
+        { role: 'user', content: 'hi' },
+      ],
+    })
+  })
+
+  test('passes opaque reasoning through the provider for stateless tool continuation', async () => {
+    const reasoning = { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'opaque' }
+    const events = [
+      { type: 'response.output_item.done', item: reasoning },
+      { type: 'response.output_item.done', item: { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'Echo', arguments: '{}' } },
+      { type: 'response.completed', response: { status: 'completed' } },
+    ]
+    const { calls } = mockFetch(() => sseResponse(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('')))
+    const provider = new ChatGptPlanProvider({ accessToken: async () => 'token' })
+    const signal = new AbortController().signal
+    const chunks = await collect(provider.stream(baseReq(), signal))
+    expect(chunks).toContainEqual({ type: 'openai_reasoning', id: 'rs_1', encryptedContent: 'opaque' })
+    expect(chunks).toContainEqual({ type: 'tool_call', id: 'call_1', name: 'Echo', input: {} })
+    await collect(provider.stream(baseReq({ messages: [
+      userMsg('use Echo'),
+      { id: 'a', role: 'assistant', createdAt: 2, blocks: [
+        { type: 'openai_reasoning', id: 'rs_1', encryptedContent: 'opaque' },
+        { type: 'tool_use', id: 'call_1', name: 'Echo', input: {} },
+      ] },
+      { id: 't', role: 'tool', createdAt: 3, toolUseId: 'call_1', ok: true, blocks: [{ type: 'text', text: 'ok' }] },
+    ] }), signal))
+    expect(JSON.parse(String(calls[1]?.init?.body)).input).toEqual([
+      { role: 'user', content: 'use Echo' },
+      reasoning,
+      { type: 'function_call', call_id: 'call_1', name: 'Echo', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'call_1', output: 'ok' },
+    ])
+  })
+
+  test('does not report a disconnected stream or a plan limit as a successful turn', async () => {
+    mockFetch(() => sseResponse('data: [DONE]\n\n'))
+    const provider = new ChatGptPlanProvider({ accessToken: async () => 'token' })
+    const signal = new AbortController().signal
+    await expect(collect(provider.stream(baseReq(), signal))).rejects.toThrow('stream dropped')
+    mockFetch(() => new Response('{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}', { status: 429 }))
+    await expect(collect(provider.stream(baseReq(), signal))).rejects.toMatchObject({ status: 429, retryable: false })
+    mockFetch(() => sseResponse('data: {"type":"response.incomplete","response":{"status":"incomplete"}}\n\n'))
+    await expect(collect(provider.stream(baseReq(), signal))).rejects.toThrow('incomplete')
+  })
+})
 
 describe('OpenAIResponsesProvider', () => {
   test('text-only stream concatenates text_deltas and yields usage + stop', async () => {

@@ -2,6 +2,7 @@ import { resolve } from 'node:path'
 import type {
   ContentBlock,
   Message,
+  OpenAIReasoningBlock,
   ProviderErrorLike,
   ProviderRequest,
   QueryLoopOptions,
@@ -54,6 +55,7 @@ export interface LoopState extends QueryLoopOptions {
   lastHadToolUse: boolean
   pendingText: string
   pendingThinking: string
+  pendingOpenAIReasoning?: OpenAIReasoningBlock[]
   pendingToolCalls: Array<{ id: string; name: string; input: unknown }>
   pendingUsage: TokenUsage
   streamAborted: boolean
@@ -112,6 +114,7 @@ function abortEnd(turn: Turn): RoundEnd {
 function resetPending(state: LoopState): void {
   state.pendingText = ''
   state.pendingThinking = ''
+  delete state.pendingOpenAIReasoning
   state.pendingToolCalls = []
   state.pendingUsage = { ...ZERO_USAGE }
   state.streamAborted = false
@@ -173,7 +176,7 @@ function sleep(ms: number): Promise<void> {
 export function buildAssistantMessage(
   state: LoopState,
 ): Extract<Message, { role: 'assistant' }> {
-  const blocks: ContentBlock[] = []
+  const blocks: ContentBlock[] = [...(state.pendingOpenAIReasoning ?? [])]
   if (state.pendingThinking) blocks.push({ type: 'thinking', text: state.pendingThinking })
   if (state.pendingText) blocks.push({ type: 'text', text: state.pendingText })
   for (const call of state.pendingToolCalls) {
@@ -527,6 +530,7 @@ export async function* streamModel(
 
     state.pendingText = ''
     state.pendingThinking = ''
+    delete state.pendingOpenAIReasoning
     state.pendingToolCalls = []
     state.streamAborted = false
     state.lastStopReason = null
@@ -557,6 +561,10 @@ export async function* streamModel(
           case 'thinking_delta':
             state.pendingThinking += chunk.text
             yield { type: 'thinking_delta', text: chunk.text }
+            break
+          case 'openai_reasoning':
+            state.pendingOpenAIReasoning ??= []
+            state.pendingOpenAIReasoning.push(chunk)
             break
           case 'tool_call':
             state.pendingToolCalls.push({

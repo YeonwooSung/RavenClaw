@@ -31,6 +31,7 @@ export interface ProviderRequest {
 export type ProviderChunk =
   | { type: 'text_delta'; text: string }
   | { type: 'thinking_delta'; text: string }
+  | OpenAIReasoningBlock
   | { type: 'tool_call'; id: string; name: string; input: unknown }
   | { type: 'usage'; usage: TokenUsage }
   | { type: 'stop'; reason: string | null }
@@ -65,9 +66,17 @@ export interface TokenUsage {
   cacheWrite: number
 }
 
+/** Encrypted Responses API state for replay with tool results. */
+export interface OpenAIReasoningBlock {
+  type: 'openai_reasoning'
+  id: string
+  encryptedContent: string
+}
+
 export type ContentBlock =
   | { type: 'text'; text: string }
   | { type: 'thinking'; text: string }
+  | OpenAIReasoningBlock
   | { type: 'tool_use'; id: string; name: string; input: unknown }
   | { type: 'image'; mediaType: string; data: string }
   | {
