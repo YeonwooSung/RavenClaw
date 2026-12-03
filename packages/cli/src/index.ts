@@ -40,6 +40,7 @@ import { runSlack } from './slack'
 import { runDiscord } from './discord/run'
 import { handlePairingCli } from './pairing'
 import { runEvalCmd } from './eval-cmd'
+import { runChatGptAuthCommand } from './chatgpt-cmd'
 
 export { parseArgv } from './args'
 export { CLI_VERSION, HELP_TEXT, formatVersion } from './help'
@@ -66,6 +67,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     process.stdout.write(`${formatVersion()}\n`)
     return 0
   }
+  if (parsed.cmd === 'auth') return runChatGptAuthCommand(parsed.prompt)
 
   if (parsed.cmd === 'resume' && (parsed.prompt === undefined || parsed.prompt.trim() === '')) {
     parsed = { ...parsed, cmd: 'sessions' }
@@ -371,6 +373,10 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         }
         if (parsed.json) execOpts.json = true
         const result = await runExec(execOpts)
+        if (!parsed.json && runtime.engine.session.funding === 'chatgpt_plan' && result.end.reason === 'model_error') {
+          const { error } = result.end
+          process.stderr.write(`${error instanceof Error ? error.message : 'ChatGPT plan request failed.'}\n`)
+        }
         return result.end.reason === 'completed' || result.end.reason === 'hook_stopped' ? 0 : 1
       } finally {
         await runtime.engine.close?.()

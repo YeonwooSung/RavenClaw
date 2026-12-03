@@ -6,7 +6,7 @@ import { profileOverridesFor } from './model/resolve'
 import type { ModelProfile, PermissionMode } from './types'
 import { parseYamlMap, stripWrappingQuotes, upsertYamlTopLevelScalar } from './config/yaml'
 
-export type ProviderKind = 'anthropic' | 'openai_compat' | 'ollama' | 'vllm' | 'orcarouter'
+export type ProviderKind = 'anthropic' | 'openai_compat' | 'ollama' | 'vllm' | 'orcarouter' | 'chatgpt_plan'
 
 export type TerminalBackendKind = 'local' | 'docker'
 
@@ -162,6 +162,7 @@ export interface ResolvedConfig extends RavenClawConfig {
 }
 
 const PROVIDERS = new Set<ProviderKind>([
+  'chatgpt_plan',
   'anthropic',
   'openai_compat',
   'ollama',
@@ -389,15 +390,18 @@ export function resolveProviderModel(opts: {
     opts.flags?.provider ?? opts.config.provider ?? inferProviderFromEnv(opts.env)
   if (provider === undefined) {
     throw new Error(
-      'No provider configured. Set provider in config.yaml (anthropic | openai_compat | ollama | vllm | orcarouter) or export ANTHROPIC_API_KEY / OPENAI_API_KEY / OLLAMA_HOST / VLLM_BASE_URL / ORCAROUTER_API_KEY.',
+      'No provider configured. Set provider in config.yaml (anthropic | openai_compat | ollama | vllm | orcarouter | chatgpt_plan) or export ANTHROPIC_API_KEY / OPENAI_API_KEY / OLLAMA_HOST / VLLM_BASE_URL / ORCAROUTER_API_KEY.',
     )
   }
-  const model =
-    opts.flags?.model ?? opts.config.model ?? defaultModelForProvider(provider)
+  const configuredModel = provider === 'chatgpt_plan' && opts.config.provider !== 'chatgpt_plan'
+    ? undefined
+    : opts.config.model
+  const model = opts.flags?.model ?? configuredModel ?? defaultModelForProvider(provider)
   return { provider, model }
 }
 
 export function defaultModelForProvider(provider: ProviderKind): string {
+  if (provider === 'chatgpt_plan') return 'auto'
   if (provider === 'ollama') return OLLAMA_DEFAULT_MODEL
   if (provider === 'vllm') return VLLM_DEFAULT_MODEL
   if (provider === 'orcarouter') return ORCAROUTER_DEFAULT_MODEL

@@ -66,6 +66,9 @@ export async function runDurableCommand(input: {
       code = 1
     } else {
       const config = loadConfig({ home, flags: input.flags })
+      if (config.provider === 'chatgpt_plan') {
+        throw new Error('ChatGPT plan access currently supports the local TUI and `raven exec`.')
+      }
       const provider = await resolveProvider(config)
       const cwd = input.cwd ?? input.flags.cwd ?? process.cwd()
       session = await createSession({

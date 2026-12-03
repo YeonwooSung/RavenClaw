@@ -6,6 +6,7 @@ import {
 } from './headless-permissions'
 
 const PROVIDERS = new Set<ProviderKind>([
+  'chatgpt_plan',
   'anthropic',
   'openai_compat',
   'ollama',
@@ -18,6 +19,7 @@ export type TuiKind = 'ink' | 'opentui'
 export interface ParsedArgv {
   cmd:
     | 'interactive'
+    | 'auth'
     | 'exec'
     | 'acp'
     | 'help'
@@ -192,6 +194,7 @@ export function parseArgv(argv: string[]): ParsedArgv {
     }
     if (
       (arg === 'exec' ||
+        arg === 'auth' ||
         arg === 'durable' ||
         arg === 'acp' ||
         arg === 'help' ||
@@ -265,7 +268,7 @@ function applyFlag(flags: ConfigFlags, key: string, value: string): void {
   if (key === 'provider') {
     if (!PROVIDERS.has(value as ProviderKind)) {
       throw new Error(
-        `unknown provider: ${value} (expected anthropic, openai_compat, ollama, vllm, or orcarouter)`,
+        `unknown provider: ${value} (expected anthropic, openai_compat, ollama, vllm, or orcarouter, or chatgpt_plan)`,
       )
     }
     flags.provider = value as ProviderKind

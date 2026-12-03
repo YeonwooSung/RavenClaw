@@ -1,13 +1,13 @@
 # RavenClaw
 
-v0.1.33. RavenClaw is a Bun/TypeScript coding agent. It reads and edits a workspace, runs a shell, and resumes after crash. Bring your own API keys (BYOK). No RavenClaw backend is required.
+v0.1.33. RavenClaw is a Bun/TypeScript coding agent. It reads and edits a workspace, runs a shell, and resumes after crash. It works with API keys, an eligible ChatGPT plan, and local model servers. No RavenClaw backend is required.
 
 Licensed under Apache-2.0.
 
 ## Requirements
 
 - [Bun](https://bun.sh) 1.x
-- An `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `ORCAROUTER_API_KEY`, or a local server: [Ollama](https://ollama.com) / [vLLM](https://docs.vllm.ai)
+- An `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `ORCAROUTER_API_KEY`, an eligible ChatGPT plan, or a local model server ([Ollama](https://ollama.com) / [vLLM](https://docs.vllm.ai))
 
 ## Install
 
@@ -25,6 +25,21 @@ bun install
 ```
 
 ## Configure
+
+### ChatGPT plan
+
+```bash
+raven auth login chatgpt
+raven auth models chatgpt
+raven smoke --provider chatgpt_plan
+raven --provider chatgpt_plan
+```
+
+Approve plan usage in the browser. RavenClaw uses the first model listed for the connected account by default. Use `--model <slug>` to pick another, or put `provider: chatgpt_plan` in `config.yaml`. Use `raven auth status chatgpt` to see the connection and the usage settings link, and `raven auth logout chatgpt` to disconnect.
+
+This preview integration supports one local connection, the TUI, and `raven exec`. It uses RavenClaw's own prompts and tools with the OpenAI Responses API. On Unix, the credentials file under `$RAVENCLAW_HOME/chatgpt/` is owner-only. [OpenAI ChatGPT plan integration](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt)
+
+### API keys and local servers
 
 Default home is `~/.ravenclaw/`. Secrets go in `~/.ravenclaw/.env` (mode `0600`):
 
@@ -47,7 +62,7 @@ Optional `~/.ravenclaw/config.yaml`:
 
 ```yaml
 model: claude-sonnet-5       # official API id; omit to use the provider default
-provider: anthropic          # anthropic | openai_compat | ollama | vllm | orcarouter
+provider: anthropic          # anthropic | openai_compat | ollama | vllm | orcarouter | chatgpt_plan
 permissionMode: default      # default | acceptEdits | plan | dontAsk
 instructionFiles: both     # claude | agents-fallback | both
 maxRounds: 80
@@ -80,7 +95,7 @@ Resolution: `--provider` / `--model` flags beat `config.yaml`, which beats env f
 
 `--model` and `config.yaml` `model:` are sent **as-is** to the provider. RavenClaw does not rewrite or pin them to a remote catalog.
 
-When `model:` is omitted, the provider's **default role** is used:
+When `model:` is omitted, RavenClaw selects the provider default:
 
 | Provider | Default API id | Strong | Fast |
 |---|---|---|---|
@@ -89,6 +104,7 @@ When `model:` is omitted, the provider's **default role** is used:
 | `ollama` | `llama3.2` | — | — |
 | `vllm` | `local-model` | — | — |
 | `orcarouter` | `orcarouter/auto` | — | — |
+| `chatgpt_plan` | First visible model from the connected account | — | — |
 
 Roles (`default` / `strong` / `fast`) exist only in code (`defaultModelId` in `packages/core/src/cost/models.ts`). They are not `config.yaml` keys. Put the official API id in config:
 

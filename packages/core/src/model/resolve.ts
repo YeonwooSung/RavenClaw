@@ -88,6 +88,12 @@ export function createModelResolver(opts: ModelResolverOptions): ModelResolver {
 
   const resolve = (id: string): ResolvedModel => {
     const idKind = providerKindFromModelId(id)
+    if (funding === 'chatgpt_plan') {
+      if (idKind !== undefined && idKind !== 'openai_compat') {
+        return { ok: false, error: 'ChatGPT plan sessions can only use models from the connected ChatGPT account.' }
+      }
+      return { ok: true, provider: liveProvider, profile: profile(id), providerKind: 'chatgpt_plan' }
+    }
     const sameKind = idKind === undefined || idKind === servedKind
     if (sameKind && (reuseLive || funding === 'included')) {
       return { ok: true, provider: liveProvider, profile: profile(id), providerKind: liveKind }

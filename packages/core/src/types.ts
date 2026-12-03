@@ -52,7 +52,7 @@ export interface Provider {
 export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'dontAsk'
 export type PermissionReason = 'rule' | 'mode' | 'safety' | 'user' | 'hook'
 export type PermissionScope = 'session' | 'project' | 'user'
-export type Funding = 'byok' | 'included'
+export type Funding = 'byok' | 'included' | 'chatgpt_plan'
 export type PersistErrorCode = 'busy' | 'locked' | 'corrupt' | 'readonly' | 'unknown'
 export type SessionLockHolderName = 'tui' | 'serve' | 'exec' | 'cron' | 'acp' | 'sdk' | 'slack' | 'discord'
 

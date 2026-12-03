@@ -5,6 +5,7 @@ import {
   loadDotEnv,
   parseConfigYaml,
   ravenclawHome,
+  resolveProviderModel,
   type ConfigFlags,
 } from '@ravenclaw/core'
 
@@ -28,7 +29,9 @@ export function formatPublicConfig(opts?: { home?: string; flags?: ConfigFlags }
     (fileEnv.OPENAI_API_KEY || fileEnv.OPENAI_BASE_URL ? 'openai_compat' : undefined) ??
     (fileEnv.ORCAROUTER_API_KEY ? 'orcarouter' : undefined) ??
     '(unset)'
-  const model = flags?.model ?? parsed.model ?? base.model
+  const model = provider === 'chatgpt_plan'
+    ? resolveProviderModel({ flags: { ...flags, provider }, config: parsed, env: {} }).model
+    : flags?.model ?? parsed.model ?? base.model
   const permissionMode = flags?.dontAsk
     ? 'dontAsk'
     : (flags?.permissionMode ?? parsed.permissionMode ?? base.permissionMode)

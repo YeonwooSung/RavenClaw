@@ -43,6 +43,7 @@ Commands:
   acp           Agent Client Protocol on stdin/stdout (editor ask; --dont-ask optional)
   setup         Write ~/.ravenclaw/.env (provider + API key)
   smoke         One live text-only turn; expects the model to say pong
+  auth <login|logout|status|models> chatgpt  Manage the local ChatGPT plan connection
   sessions      List recent sessions for this directory (no API key)
   show <id>     Print a session transcript (prefix ok; no API key)
   rm <id>       Delete a session and its child agents (prefix ok; no API key)
@@ -66,7 +67,7 @@ Commands:
   eval          In-process fixture gates (no model; default core fixtures)
 
 Options:
-  --provider <anthropic|openai_compat|ollama|vllm|orcarouter>
+  --provider <anthropic|openai_compat|ollama|vllm|orcarouter|chatgpt_plan>
   --model <id>
   --tui <ink|opentui>
   --dont-ask

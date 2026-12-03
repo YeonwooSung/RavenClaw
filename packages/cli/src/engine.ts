@@ -66,6 +66,8 @@ import {
   enterSessionWorktree,
   addDirectory,
   getAgentDefinition,
+  getModelProfile,
+  profileOverridesFor,
   filterChildTools,
   openRavenclawLog,
   type CompactPolicy,
@@ -91,7 +93,8 @@ import {
   type TerminalBackend,
   type Tool,
 } from '@ravenclaw/core'
-import { createProvider } from '@ravenclaw/providers'
+import { ChatGptPlanProvider, createProvider } from '@ravenclaw/providers'
+import { ChatGptPlanAuth } from './chatgpt-auth'
 import { startPreventSleep, stopPreventSleep } from './prevent-sleep'
 import { probeEntitlement, type Entitlement } from '@ravenclaw/ads'
 import { includedCapReached, tryRecordIncludedSession } from './included-usage'
@@ -131,7 +134,7 @@ export async function resolveIncludedAccess(
   config: ResolvedConfig,
   opts?: IncludedAccessOptions,
 ): Promise<IncludedAccess> {
-  if (opts?.preferByok === true) return { admitted: false }
+  if (opts?.preferByok === true || config.provider === 'chatgpt_plan') return { admitted: false }
   const gateway = includedGatewayUrl(config)
   if (gateway === undefined) return { admitted: false }
   // Gateway is opt-in; OSS/CI stay BYOK unless included.enabled is true.
@@ -667,6 +670,7 @@ export async function providerFromConfig(
   config: ResolvedConfig,
   opts?: IncludedAccessOptions,
 ): Promise<Provider> {
+  if (config.provider === 'chatgpt_plan') return (await connectChatGptPlan(config.home, config.model)).provider
   const access = opts?.access ?? (await resolveIncludedAccess(config, opts))
   if (access.admitted) {
     return createProvider({
@@ -683,6 +687,17 @@ export async function providerFromConfig(
   return byokProviderFromConfig(config)
 }
 
+async function connectChatGptPlan(home: string, requestedModel: string): Promise<{ provider: Provider; model: string }> {
+  const auth = new ChatGptPlanAuth(home)
+  const accessToken = auth.accessForConnection()
+  const models = await auth.models(accessToken)
+  const model = requestedModel === 'auto' ? models[0] : models.find((id) => id === requestedModel)
+  if (!model) {
+    throw new Error('No matching model for the connected ChatGPT plan. Run `raven auth models chatgpt` to see available models.')
+  }
+  return { provider: new ChatGptPlanProvider({ accessToken, models: new Set(models) }), model }
+}
+
 /** Kind `byokProviderFromConfig(config, model)` builds. */
 function byokKindFor(config: ResolvedConfig, model: string): ProviderKind {
   if (model === config.model) return config.provider
@@ -695,6 +710,7 @@ function byokKindFor(config: ResolvedConfig, model: string): ProviderKind {
  * `config.provider`; the configured model keeps `config.provider`.
  */
 function byokProviderFromConfig(config: ResolvedConfig, model = config.model): Provider {
+  if (config.provider === 'chatgpt_plan') throw new Error('Use the connected ChatGPT plan to start a new session.')
   if (model !== config.model) return byokProviderFactory(byokKindFor(config, model), model, config)
   if (config.provider === 'ollama') {
     return createProvider({
@@ -815,11 +831,22 @@ export async function bootCli(
   const home = await ensureHomeDir()
   openRavenclawLog(home)
   const config = loadConfig({ home, flags: opts.flags })
-  const store = createSqliteStore(join(home, 'state.db'))
   const createSession = opts.createSession !== false
   const lockHolderId = crypto.randomUUID()
   const lockHolderName: SessionLockHolderName =
     opts.lockHolder ?? (opts.surface === 'headless' ? 'exec' : 'tui')
+  let plan: Awaited<ReturnType<typeof connectChatGptPlan>> | undefined
+  if (config.provider === 'chatgpt_plan') {
+    if (lockHolderName !== 'tui' && lockHolderName !== 'exec') {
+      throw new Error('ChatGPT plan access currently supports the local TUI and `raven exec`.')
+    }
+    plan = await connectChatGptPlan(home, config.model)
+    if (config.model !== plan.model) {
+      config.model = plan.model
+      config.profile = getModelProfile(plan.model, profileOverridesFor(config, plan.model))
+    }
+  }
+  const store = createSqliteStore(join(home, 'state.db'))
   const probed =
     opts.access ??
     (await resolveIncludedAccess(config, {
@@ -831,8 +858,9 @@ export async function bootCli(
     }))
   // Reserve before picking the provider so a failed local cap cannot keep
   // the included gateway while stamping funding: byok.
-  const access = createSession ? reserveIncludedFunding(config, probed) : probed
-  const provider = await providerFromConfig(config, { access })
+  const access: IncludedAccess = plan ? { admitted: false } : createSession ? reserveIncludedFunding(config, probed) : probed
+  const provider = plan?.provider ?? await providerFromConfig(config, { access })
+  const funding = plan ? 'chatgpt_plan' : access.admitted ? 'included' : 'byok'
   const cwd = opts.flags.cwd ?? opts.cwd ?? process.cwd()
   const ask = opts.ask ?? createAskBridge()
   const paid = access.admitted ? access.hasPaidCapacityPlan : undefined
@@ -869,7 +897,7 @@ export async function bootCli(
     config,
     cwd,
     askUser: ask.ask,
-    funding: access.admitted ? 'included' : 'byok',
+    funding,
     lockHolderId,
     lockHolderName,
     configuredModel: config.model,
@@ -880,7 +908,7 @@ export async function bootCli(
     engineOpts.verifyOnStop = true
   }
   if ((opts.surface ?? 'interactive') !== 'headless') engineOpts.askUserHost = true
-  if (wantBackgroundReview(config, opts.surface, access.admitted ? 'included' : 'byok')) {
+  if (wantBackgroundReview(config, opts.surface, funding)) {
     engineOpts.backgroundReview = true
   }
   const { engine, mcpCloser, askQuestions, mcpErrors, modelResolver } = await openEngine(engineOpts)
@@ -954,11 +982,19 @@ export async function resumeRuntime(
   try {
   await runtime.mcpCloser?.()
   const resumed = await providerForResumedSession(runtime, loaded.session)
+  const config: ResolvedConfig = resumed.kind === 'chatgpt_plan'
+    ? {
+      ...runtime.config,
+      provider: resumed.kind,
+      model: loaded.session.model,
+      profile: getModelProfile(loaded.session.model, profileOverridesFor(runtime.config, loaded.session.model)),
+    }
+    : runtime.config
   const { engine, mcpCloser, askQuestions, mcpErrors, modelResolver } = await openEngine({
     provider: resumed.provider,
     liveKind: resumed.kind,
     store: runtime.store,
-    config: runtime.config,
+    config,
     cwd: loaded.session.cwd,
     askUser: runtime.ask.ask,
     session: loaded.session,
@@ -988,6 +1024,7 @@ export async function resumeRuntime(
   return {
     ...runtime,
     engine,
+    config,
     provider: resumed.provider,
     cwd: loaded.session.cwd,
     mcpCloser,
@@ -1022,7 +1059,7 @@ export async function openNewSession(
   })
   const access = reserveIncludedFunding(runtime.config, probed)
   const provider = await providerFromConfig(runtime.config, { access })
-  const funding = access.admitted ? 'included' : 'byok'
+  const funding = runtime.config.provider === 'chatgpt_plan' ? 'chatgpt_plan' : access.admitted ? 'included' : 'byok'
   const session = newSessionRecord({
     cwd: runtime.cwd,
     model: runtime.config.model,
@@ -1079,6 +1116,13 @@ async function providerForResumedSession(
   runtime: CliRuntimeBase,
   session: SessionRecord,
 ): Promise<{ provider: Provider; kind: ProviderKind; hasPaidCapacityPlan?: boolean }> {
+  if (session.funding === 'chatgpt_plan') {
+    if (runtime.lockHolderName !== undefined && runtime.lockHolderName !== 'tui' && runtime.lockHolderName !== 'exec') {
+      throw new Error('ChatGPT plan sessions currently require the local RavenClaw CLI.')
+    }
+    const { provider } = await connectChatGptPlan(runtime.config.home, session.model)
+    return { provider, kind: 'chatgpt_plan' }
+  }
   if (session.funding !== 'included') {
     return {
       provider: byokProviderFromConfig(runtime.config, session.model),

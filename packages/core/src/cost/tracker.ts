@@ -31,6 +31,7 @@ export function formatCostLine(opts: {
   funding: Funding
 }): string {
   if (opts.funding === 'included') return '$0.00 included'
+  if (opts.funding === 'chatgpt_plan') return 'ChatGPT plan'
   return formatUsd(estimateUsd(opts.usage, opts.profile))
 }
 
@@ -59,6 +60,7 @@ export class CostTracker {
   }
 
   usd(): number {
+    if (this.#funding === 'chatgpt_plan') return 0
     return estimateUsd(this.#usage, this.#profile)
   }
 

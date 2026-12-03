@@ -218,6 +218,9 @@ export async function createRavenSession(
 ): Promise<RavenSession> {
   const home = opts.home ?? ravenclawHome()
   const config = loadSdkConfig(home, opts.flags, opts.provider !== undefined)
+  if (config.provider === 'chatgpt_plan' || opts.session?.funding === 'chatgpt_plan') {
+    throw new Error('ChatGPT plan sessions currently require the local RavenClaw CLI.')
+  }
   const provider = opts.provider ?? byokProviderFromConfig(config)
   const { store, closer } = await openStore(home, opts.store)
 
@@ -391,6 +394,7 @@ function loadSdkConfig(
 
 // BYOK only — the included gateway is a CLI concern.
 function byokProviderFromConfig(config: ResolvedConfig): Provider {
+  if (config.provider === 'chatgpt_plan') throw new Error('ChatGPT plan access requires the local RavenClaw CLI.')
   if (config.provider === 'ollama') {
     return createProvider({
       provider: 'ollama',

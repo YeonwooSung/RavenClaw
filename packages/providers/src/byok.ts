@@ -14,6 +14,7 @@ export function byokProviderFactory(
   modelId: string,
   config: ResolvedConfig,
 ): Provider {
+  if (kind === 'chatgpt_plan') throw new Error('ChatGPT plan access requires a connected RavenClaw CLI session.')
   if (kind === 'ollama') {
     return createProvider({
       provider: 'ollama',
