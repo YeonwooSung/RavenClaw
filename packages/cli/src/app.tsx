@@ -29,6 +29,7 @@ import { AdDock } from './ad-dock'
 import { handleSlashCommand } from './commands'
 import { collectUserImages, readClipboardImage } from './image-paste'
 import { Composer } from './composer'
+import { formatCostNotice } from './cost-format'
 import { fireCronJob } from './cron-fire'
 import {
   compactPolicyFromConfig,
