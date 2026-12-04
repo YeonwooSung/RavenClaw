@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -14,15 +14,26 @@ import {
 const tempDirs: string[] = []
 const sessionIds: string[] = []
 let seq = 0
+let previousRavenclawHome: string | undefined
+
+beforeEach(() => {
+  previousRavenclawHome = process.env.RAVENCLAW_HOME
+  process.env.RAVENCLAW_HOME = tempDir('ravenclaw-swt-home-')
+})
 
 afterEach(() => {
-  while (sessionIds.length > 0) {
-    const id = sessionIds.pop()
-    if (id) exitSessionWorktree(id, 'remove', true)
-  }
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()
-    if (dir) rmSync(dir, { recursive: true, force: true })
+  try {
+    while (sessionIds.length > 0) {
+      const id = sessionIds.pop()
+      if (id) exitSessionWorktree(id, 'remove', true)
+    }
+  } finally {
+    if (previousRavenclawHome === undefined) delete process.env.RAVENCLAW_HOME
+    else process.env.RAVENCLAW_HOME = previousRavenclawHome
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop()
+      if (dir) rmSync(dir, { recursive: true, force: true })
+    }
   }
 })
 
@@ -43,11 +54,13 @@ function initGitRepo(dir: string): void {
     const result = spawnSync('git', args, { cwd: dir, encoding: 'utf8' })
     expect(result.status).toBe(0)
   }
-  run(['init'])
-  run(['config', 'user.email', 'test@example.com'])
-  run(['config', 'user.name', 'Test'])
-  run(['config', 'commit.gpgsign', 'false'])
-  run(['commit', '--allow-empty', '-m', 'init'])
+  run(['init', '--template='])
+  run([
+    '-c', 'user.email=test@example.com',
+    '-c', 'user.name=Test',
+    '-c', 'commit.gpgsign=false',
+    'commit', '--allow-empty', '-m', 'init',
+  ])
 }
 
 function sessionRecord(id: string, cwd: string): SessionRecord {
