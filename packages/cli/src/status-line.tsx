@@ -66,9 +66,9 @@ function resolveUsd(opts: {
   return undefined
 }
 
-export function StatusLine(props: StatusLineProps) {
+export function StatusLine(props: StatusLineProps & { singleLine?: boolean }) {
   return (
-    <Text>
+    <Text wrap={props.singleLine ? 'truncate-end' : 'wrap'}>
       <Text bold>{shortModelName(props.model)}</Text>
       <Text color={props.mode === 'default' ? 'gray' : 'yellow'}>{`  ${props.mode}`}</Text>
       <Text dimColor>{`  ·  ${usageParts(props).join('  ')}`}</Text>

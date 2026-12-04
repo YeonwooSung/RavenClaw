@@ -115,10 +115,18 @@ describe('app module', () => {
         ref() {},
         unref() {},
       }) as unknown as NodeJS.ReadStream
-      const stdout = Object.assign(new PassThrough(), { columns: 60 }) as unknown as NodeJS.WriteStream
+      const screen = Object.assign(new PassThrough(), { columns: 60, rows: 18, isTTY: true })
+      const stdout = screen as unknown as NodeJS.WriteStream
       let output = ''
-      stdout.on('data', (chunk) => { output += chunk.toString() })
-      const instance = render(createElement(App, { runtime: { ...base, engine } }), {
+      let frame = ''
+      stdout.on('data', (chunk) => { frame = chunk.toString(); output += frame })
+      const initialMessages = [{
+        id: 'old-turn',
+        role: 'assistant' as const,
+        blocks: [{ type: 'text' as const, text: Array.from({ length: 80 }, (_, i) => `saved line ${i + 1}`).join('\n') }],
+        createdAt: 0,
+      }]
+      const instance = render(createElement(App, { runtime: { ...base, engine }, initialMessages }), {
         stdin, stdout, debug: true, patchConsole: false,
       })
       const press = async (key: string) => {
@@ -129,6 +137,19 @@ describe('app module', () => {
       }
       try {
         await ready
+        expect(frame).toContain('saved line 80')
+        expect(frame.split('\n')).toHaveLength(17)
+        await press('\x1b[5~')
+        expect(frame).not.toContain('saved line 80')
+        expect(frame).toContain('Ctrl+L latest')
+        screen.rows = 12
+        screen.emit('resize')
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect(frame.split('\n')).toHaveLength(11)
+        expect(frame).toContain('Ask Raven')
+        await press('\x0c')
+        expect(frame).toContain('saved line 80')
+
         await press('/he')
         expect(output).toContain('/help')
         await press('\t')

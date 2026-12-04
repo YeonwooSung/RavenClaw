@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { Box, Text, useApp, useInput, useStdin } from 'ink'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Box, measureElement, Text, useApp, useInput, useStdin, type DOMElement, type Key } from 'ink'
 import { homedir } from 'node:os'
 import { sep } from 'node:path'
 import {
@@ -41,8 +41,8 @@ import {
 } from './engine'
 import { formatSkillPruneResult } from './skills-list'
 import { dispatchSharedSlash } from './slash/dispatch'
-import { ChildAgentList } from './child-agents'
-import { TodoPanel } from './todo-panel'
+import { agentTasks, ChildAgentList, formatChildAgentLine } from './child-agents'
+import { formatTodoLine, TodoPanel } from './todo-panel'
 import { parseBangLine, runBangCommand } from './bash-line'
 import { appendPrompt, loadPrompts } from './prompt-history'
 import { editPrompt, movePromptLine, promptDraft, slashSuggestions } from './prompt-editor'
@@ -56,11 +56,19 @@ import {
   removeAt,
 } from './message-queue'
 import { formatAskUserDialog, parseAskUserAnswer } from './ask-host'
-import { loadSessionDiff, parseDiffArg, type GitDiffView } from './diff-cmd'
+import { formatDiffPanel, loadSessionDiff, parseDiffArg, type GitDiffView } from './diff-cmd'
 import { DiffPanel } from './diff-panel'
 import type { AskUserInput } from '@ravenclaw/core'
-import { keyToPermission, PermissionDialog, type PermissionAsk } from './permission-dialog'
+import {
+  keyToPermission,
+  permissionAskChildLabel,
+  PermissionDialog,
+  PERMISSION_KEYS,
+  type PermissionAsk,
+} from './permission-dialog'
+import { panelPage, PanelViewport, type SessionPanel } from './session-panel'
 import { StatusLine, shortSessionId } from './status-line'
+import { useTerminalSize, wrapDisplayText } from './terminal-layout'
 import {
   applyStreamEvent,
   rowsFromMessages,
@@ -70,6 +78,7 @@ import {
   Transcript,
   type TranscriptRow,
 } from './transcript'
+import { transcriptPage, TranscriptViewport, type TranscriptPosition } from './transcript-viewport'
 
 export interface AppProps {
   runtime: CliRuntime
@@ -86,6 +95,10 @@ type PendingAsk = {
 export function App(props: AppProps) {
   const { exit } = useApp()
   const { stdin } = useStdin()
+  const size = useTerminalSize()
+  const screenHeight = size.rows === undefined ? undefined : Math.max(1, size.rows - 1)
+  const viewportNode = useRef<DOMElement>(null)
+  const [viewportHeight, setViewportHeight] = useState(0)
   const runtimeRef = useRef(props.runtime)
   const queueRef = useRef(createMessageQueue())
   const busyRef = useRef(false)
@@ -129,8 +142,22 @@ export function App(props: AppProps) {
   )
   const [tasks, setTasks] = useState<TaskSnapshot[]>(() => props.runtime.engine.tasks.list())
   const [selectedIndex, setSelectedIndex] = useState<number | undefined>(undefined)
+  const [transcriptAnchor, setTranscriptAnchor] = useState<TranscriptPosition>()
+  const [panelOffset, setPanelOffset] = useState<{ key: string; line: number }>()
   const [expandedIds, setExpandedIds] = useState(() => new Set<string>())
   const [lastAssembleInput, setLastAssembleInput] = useState(0)
+
+  useLayoutEffect(() => {
+    const node = viewportNode.current
+    if (!node) return
+    const height = measureElement(node).height
+    if (height !== viewportHeight) setViewportHeight(height)
+  })
+
+  const followTranscript = useCallback(() => {
+    setSelectedIndex(undefined)
+    setTranscriptAnchor(undefined)
+  }, [])
 
   const replaceDraft = useCallback((next: ReturnType<typeof promptDraft>) => {
     historyIndexRef.current = null
@@ -410,7 +437,7 @@ export function App(props: AppProps) {
         setRows(rowsFromMessages((await next.store.loadSession(id)).messages))
         setTodos(next.engine.session.todos ?? loadTodos(next.cwd))
         setTasks(next.engine.tasks.list())
-        setSelectedIndex(undefined)
+        followTranscript()
         setExpandedIds(new Set())
         setLastAssembleInput(0)
         syncSession()
@@ -421,7 +448,7 @@ export function App(props: AppProps) {
         setNotice(message)
       }
     },
-    [syncSession, bindAsk, replayPending, props.onRuntimeChanged],
+    [syncSession, bindAsk, followTranscript, replayPending, props.onRuntimeChanged],
   )
 
   const submitLine = useCallback(
@@ -458,7 +485,7 @@ export function App(props: AppProps) {
         notice: setNotice,
         onBranched(messages) {
           setRows(rowsFromMessages(messages))
-          setSelectedIndex(undefined)
+          followTranscript()
           setExpandedIds(new Set())
         },
         runTurn: (prompt) => {
@@ -500,7 +527,7 @@ export function App(props: AppProps) {
               setRows([])
               setTodos(current.engine.session.todos ?? loadTodos(current.cwd))
               setTasks(current.engine.tasks.list())
-              setSelectedIndex(undefined)
+              followTranscript()
               setExpandedIds(new Set())
               setLastAssembleInput(0)
               syncSession()
@@ -611,7 +638,7 @@ export function App(props: AppProps) {
         }
       })
     },
-    [applyResume, applyDiffView, closeDiff, exit, replaceDraft, runTurn],
+    [applyResume, applyDiffView, closeDiff, exit, followTranscript, replaceDraft, runTurn],
   )
 
   useEffect(() => {
@@ -692,11 +719,61 @@ export function App(props: AppProps) {
     : []
   const searchIndex = Math.min(historySearch?.index ?? 0, Math.max(0, searchMatches.length - 1))
   const searchMatch = searchMatches[searchIndex]
+  const noticeLines = screenHeight !== undefined && notice ? wrapDisplayText(notice, size.columns) : []
+  let panel: SessionPanel | undefined
+  if (screenHeight !== undefined) {
+    if (ask) {
+      const child = permissionAskChildLabel(ask)
+      panel = {
+        key: `permission:${ask.id}`,
+        title: `Allow ${ask.tool}?`,
+        lines: wrapDisplayText(child ? `${child}\n${ask.message}` : ask.message, size.columns),
+      }
+    } else if (askUserRef.current) {
+      const question = formatAskUserDialog(askUserRef.current.input)
+      panel = { key: question, title: 'Question', lines: wrapDisplayText(question, size.columns) }
+    } else if (picker) {
+      panel = { key: 'resume', title: 'Resume session', lines: picker.map(resumePickerLabel), selected: pickerIndex }
+    } else if (diffOpen && (diffLines || diffView)) {
+      const lines = diffLines ?? (diffView ? formatDiffPanel(diffView, diffSelected) : [])
+      panel = { key: `diff:${diffSelected}`, title: 'Changes', lines: wrapDisplayText(lines.join('\n'), size.columns) }
+    } else if (notice && noticeLines.length > 1) {
+      panel = { key: notice, title: 'Command output', lines: noticeLines }
+    }
+  }
+  const currentPanel = panel && panelPage(panel, viewportHeight, panelOffset?.key === panel.key ? panelOffset.line : 0)
+  const currentTranscript = screenHeight !== undefined && !panel
+    ? transcriptPage({ rows, columns: size.columns, height: viewportHeight, anchor: transcriptAnchor, expandedIds })
+    : undefined
 
-  useInput((input, key) => {
+  const handleInput = (input: string, key: Key) => {
     lastActivityAtRef.current = Date.now()
     if (key.ctrl && input === 'c') {
       exit()
+      return
+    }
+
+    if ((key.pageUp || key.pageDown) && (currentPanel || currentTranscript)) {
+      const direction = key.pageUp ? -1 : 1
+      if (panel && currentPanel) {
+        const step = Math.max(1, currentPanel.length - 1)
+        if (picker && panel.selected !== undefined) {
+          setPickerIndex((i) => Math.max(0, Math.min(picker.length - 1, i + direction * step)))
+        } else {
+          const line = Math.max(0, Math.min(currentPanel.lastOffset, currentPanel.start + direction * step))
+          setPanelOffset({ key: panel.key, line })
+        }
+      } else if (currentTranscript) {
+        setSelectedIndex(undefined)
+        if (key.pageDown || currentTranscript.hasEarlier) {
+          setTranscriptAnchor(key.pageUp ? currentTranscript.previous : currentTranscript.next)
+        }
+      }
+      return
+    }
+
+    if (key.ctrl && input === 'l' && currentTranscript) {
+      followTranscript()
       return
     }
 
@@ -724,31 +801,38 @@ export function App(props: AppProps) {
       return
     }
 
-    if (shouldToggleExpand(input, key)) {
+    if (shouldToggleExpand(input, key) && !panel) {
       const id = selectedToolId(rows, selectedIndex) ?? lastToolId(rows)
       if (id !== undefined) setExpandedIds((prev) => toggleExpanded(prev, id))
       return
     }
-    if (key.shift && key.upArrow) {
-      setSelectedIndex((i) => {
-        if (rows.length === 0) return undefined
-        if (i === undefined) return rows.length - 1
-        return Math.max(0, i - 1)
-      })
-      return
-    }
-    if (key.shift && key.downArrow) {
-      setSelectedIndex((i) => {
-        if (rows.length === 0) return undefined
-        if (i === undefined) return 0
-        return Math.min(rows.length - 1, i + 1)
-      })
+    if (key.shift && (key.upArrow || key.downArrow) && !panel) {
+      if (rows.length === 0) return
+      const index = selectedIndex === undefined
+        ? (key.upArrow ? rows.length - 1 : 0)
+        : Math.max(0, Math.min(rows.length - 1, selectedIndex + (key.upArrow ? -1 : 1)))
+      setSelectedIndex(index)
+      if (currentTranscript && !currentTranscript.lines.some((line) => line.row === index)) {
+        const selected = { row: index, line: 0 }
+        setTranscriptAnchor(transcriptPage({
+          rows, columns: size.columns, height: viewportHeight, anchor: selected, expandedIds,
+        }).top)
+      }
       return
     }
 
     if (key.escape) {
-      if (diffOpenRef.current && !askRef.current) {
+      if (picker && !askRef.current && !askUserRef.current) {
+        setPicker(undefined)
+        return
+      }
+      if (diffOpenRef.current && !askRef.current && !askUserRef.current) {
         closeDiff()
+        return
+      }
+      if (panel && panel.key === notice && !askUserRef.current) {
+        setNotice(undefined)
+        setPanelOffset(undefined)
         return
       }
       const pending = askRef.current
@@ -758,8 +842,7 @@ export function App(props: AppProps) {
         const killed = runtimeRef.current.engine.tasks.killAll()
         setNotice(formatKilledBackgroundNotice(killed.length))
       }
-      if (picker) setPicker(undefined)
-      else if (!busy && !pending) replaceDraft(promptDraft())
+      if (!busy && !pending) replaceDraft(promptDraft())
       return
     }
 
@@ -858,7 +941,7 @@ export function App(props: AppProps) {
 
     if (key.return) {
       replaceDraft(promptDraft())
-      setSelectedIndex(undefined)
+      followTranscript()
       submitLine(draft.text)
       return
     }
@@ -868,7 +951,11 @@ export function App(props: AppProps) {
     } else if (edited.cursor !== draft.cursor) {
       setDraft(edited)
     }
-  })
+  }
+
+  const inputRef = useRef(handleInput)
+  useLayoutEffect(() => { inputRef.current = handleInput })
+  useInput(useCallback((input, key) => inputRef.current(input, key), []))
 
   useEffect(() => {
     // Bun 1.1.29 can leave the TTY idle after useInput attaches its readable listener.
@@ -887,83 +974,119 @@ export function App(props: AppProps) {
   const home = homedir()
   const displayPath = cwd === home || cwd.startsWith(home + sep) ? `~${cwd.slice(home.length)}` : cwd
   const searching = historySearch !== undefined && promptActive && !askUserRef.current
-  const menuStart = Math.max(0, commandIndex - 4)
+  const bounded = screenHeight !== undefined
+  const height = screenHeight ?? Infinity
+  const composerViewport = bounded ? {
+    columns: size.columns,
+    bordered: height >= 11 && size.columns >= 8,
+    maxRows: height >= 24 ? 5 : height >= 14 ? 3 : 1,
+  } : undefined
+  const menuRows = height >= 24 ? 5 : height >= 14 ? 2 : height >= 8 ? 1 : 0
+  const menuStart = Math.max(0, commandIndex - menuRows + 1)
+  const showAds = funding === 'included' && height >= 24 && !ask
+  const taskSummary = height >= 20 ? agentTasks(tasks) : []
+  const activeTask = taskSummary.find((task) => task.status === 'running') ?? taskSummary.at(-1)
+  const activeTodo = height >= 20 ? (todos.find((todo) => todo.status === 'in_progress') ?? todos.at(-1)) : undefined
+  const hint = searching ? '↑↓ select · Enter recall · Esc close'
+    : selectedCommand ? '↑↓ select · Tab complete · Esc close'
+    : currentPanel && currentPanel.lastOffset > 0 ? 'PgUp/PgDn page'
+    : askUserRef.current ? 'Enter answer · Esc cancel'
+    : transcriptAnchor ? 'PgUp/PgDn scroll · Ctrl+L latest · Shift+↑↓ select'
+    : currentTranscript?.hasEarlier ? 'PgUp/PgDn scroll · Ctrl+J newline · Ctrl+R history'
+    : `Ctrl+J newline · Ctrl+R history${busy ? ' · Esc stop' : ' · Shift+Tab permissions'}`
 
   return (
-    <Box flexDirection="column">
-      <Box marginBottom={1}>
-        <Box flexShrink={0}><Text color="cyan" bold>Raven</Text></Box>
-        <Box flexShrink={1}><Text dimColor wrap="truncate-middle">{`  ${displayPath}`}</Text></Box>
+    <Box flexDirection="column" height={screenHeight} overflowY={bounded ? 'hidden' : 'visible'}>
+      {height >= 8 ? (
+        <Box marginBottom={bounded ? 0 : 1} flexShrink={0}>
+          <Box flexShrink={0}><Text color="cyan" bold>Raven</Text></Box>
+          <Box flexShrink={1}><Text dimColor wrap="truncate-middle">{`  ${displayPath}`}</Text></Box>
+        </Box>
+      ) : null}
+      {bounded ? (
+        <Box ref={viewportNode} flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} overflowY="hidden">
+          {panel && currentPanel && viewportHeight > 0 ? <PanelViewport panel={panel} page={currentPanel} /> : null}
+          {currentTranscript ? <TranscriptViewport page={currentTranscript} selectedIndex={selectedIndex} /> : null}
+        </Box>
+      ) : (
+        <>
+          <Transcript rows={rows} expandedIds={expandedIds}
+            {...(selectedIndex === undefined ? {} : { selectedIndex })} />
+          {diffOpen && diffLines ? <DiffPanel lines={diffLines} />
+            : diffOpen && diffView ? <DiffPanel view={diffView} selected={diffSelected} /> : null}
+          <TodoPanel items={todos} />
+          <ChildAgentList tasks={tasks} />
+          {picker ? <ResumePicker sessions={picker} index={pickerIndex} /> : null}
+          {ask ? <PermissionDialog event={ask} /> : null}
+        </>
+      )}
+      <Box flexDirection="column" flexShrink={0}>
+        {showAds ? (
+          <Box height={bounded ? 5 : undefined}>
+            <AdDock
+              enabled
+              feedUrl={runtime.config.ads.feedUrl}
+              sessionId={sessionId}
+              hasPaidCapacityPlan={runtime.hasPaidCapacityPlan === true}
+              {...(size.rows === undefined ? {} : { composerReservedRows: size.rows - 5 })}
+            />
+          </Box>
+        ) : null}
+        {activeTodo && !panel ? <Text dimColor wrap="truncate-end">{`Todo ${todos.length} · ${formatTodoLine(activeTodo)}`}</Text> : null}
+        {activeTask && !panel ? <Text dimColor wrap="truncate-end">{formatChildAgentLine(activeTask)}</Text> : null}
+        {notice && (!bounded || (!panel && height >= 8)) ? (
+          <Text dimColor wrap={bounded ? 'truncate-end' : 'wrap'}>{bounded ? noticeLines[0] : notice}</Text>
+        ) : null}
+        {(busy || queuedCount > 0) && height >= 8 && !ask ? (
+          <Text color="cyan" wrap="truncate-end">
+            {busy ? (askUserRef.current ? 'Waiting for an answer' : 'Working…') : 'Queue'}
+            {queuedCount > 0 ? `  ·  ${queuedCount} queued` : ''}
+          </Text>
+        ) : null}
+        {ask && bounded ? (
+          <Text color="yellow" wrap="truncate-end">{size.columns >= 48 ? PERMISSION_KEYS : 'y/n/a/i · Esc'}</Text>
+        ) : (
+          <Composer
+            draft={searching ? promptDraft(historySearch.query) : draft}
+            focused={promptActive}
+            placeholder={searching ? 'Search previous prompts' : askUserRef.current ? 'Type an answer' : 'Ask Raven, or type / for commands'}
+            {...(searching && height >= 10 ? { label: 'Prompt history' } : {})}
+            {...(composerViewport ? { viewport: composerViewport } : {})}
+          >
+            {searching && height >= 5 ? (
+              <Text dimColor wrap="truncate-end">
+                {searchMatch !== undefined
+                  ? `${searchIndex + 1}/${searchMatches.length}  ${searchMatch.replace(/\s+/g, ' ')}`
+                  : 'No matching prompts'}
+              </Text>
+            ) : suggestions.slice(menuStart, menuStart + menuRows).map(({ name, summary }, i) => (
+              <Text key={name} inverse={menuStart + i === commandIndex} wrap="truncate-end">
+                {`/${name}  ${summary}`}
+              </Text>
+            ))}
+          </Composer>
+        )}
+        {height >= 3 ? (
+          <StatusLine
+            model={model}
+            mode={mode}
+            usage={usage}
+            sessionId={sessionId}
+            funding={funding}
+            compactSoon={compactSoon}
+            singleLine={bounded}
+            usd={formatCostNotice({
+              usage,
+              profile,
+              funding,
+              ...(runtime.remainingSessions === undefined ? {} : { remaining: runtime.remainingSessions }),
+            })}
+          />
+        ) : null}
+        {height >= 7 && (promptActive || currentPanel) ? (
+          <Text dimColor wrap={bounded ? 'truncate-end' : 'wrap'}>{hint}</Text>
+        ) : null}
       </Box>
-      <Transcript
-        rows={rows}
-        selectedIndex={selectedIndex}
-        expandedIds={expandedIds}
-      />
-      {diffOpen && diffLines ? (
-        <DiffPanel lines={diffLines} />
-      ) : diffOpen && diffView ? (
-        <DiffPanel view={diffView} selected={diffSelected} />
-      ) : null}
-      <TodoPanel items={todos} />
-      <ChildAgentList tasks={tasks} />
-      {picker ? <ResumePicker sessions={picker} index={pickerIndex} /> : null}
-      {ask ? <PermissionDialog event={ask} /> : null}
-      {funding === 'included' ? (
-        <AdDock
-          enabled
-          feedUrl={runtimeRef.current.config.ads.feedUrl}
-          sessionId={sessionId}
-          hasPaidCapacityPlan={runtimeRef.current.hasPaidCapacityPlan === true}
-        />
-      ) : null}
-      {notice ? <Text dimColor>{notice}</Text> : null}
-      {busy || queuedCount > 0 ? (
-        <Text color="cyan">
-          {busy ? (ask ? 'Waiting for permission' : askUserRef.current ? 'Waiting for an answer' : 'Working…') : 'Queue'}
-          {queuedCount > 0 ? `  ·  ${queuedCount} queued` : ''}
-        </Text>
-      ) : null}
-      <Composer
-        draft={searching ? promptDraft(historySearch.query) : draft}
-        focused={promptActive}
-        placeholder={searching ? 'Search previous prompts' : askUserRef.current ? 'Type an answer' : 'Ask Raven, or type / for commands'}
-        {...(searching ? { label: 'Prompt history' } : {})}
-      >
-        {searching ? (
-          <Text dimColor wrap="truncate-end">
-            {searchMatch !== undefined
-              ? `${searchIndex + 1}/${searchMatches.length}  ${searchMatch.replace(/\s+/g, ' ')}`
-              : 'No matching prompts'}
-          </Text>
-        ) : suggestions.slice(menuStart, menuStart + 5).map(({ name, summary }, i) => (
-          <Text key={name} inverse={menuStart + i === commandIndex} wrap="truncate-end">
-            {`/${name}  ${summary}`}
-          </Text>
-        ))}
-      </Composer>
-      <StatusLine
-        model={model}
-        mode={mode}
-        usage={usage}
-        sessionId={sessionId}
-        funding={funding}
-        compactSoon={compactSoon}
-        usd={formatCostNotice({
-          usage,
-          profile,
-          funding,
-          remaining: runtimeRef.current.remainingSessions,
-        })}
-      />
-      {promptActive ? (
-        <Text dimColor>
-          {searching ? '↑↓ select · Enter recall · Esc close'
-            : selectedCommand ? '↑↓ select · Tab complete · Esc close'
-            : askUserRef.current ? 'Enter answer · Esc cancel'
-            : `Ctrl+J newline · Ctrl+R history${busy ? ' · Esc stop' : ' · Shift+Tab permissions'}`}
-        </Text>
-      ) : null}
     </Box>
   )
 }
@@ -992,15 +1115,14 @@ function ResumePicker(props: { sessions: SessionRecord[]; index: number }) {
   return (
     <Box flexDirection="column" borderStyle="single" paddingX={1}>
       <Text bold>Resume session</Text>
-      {props.sessions.map((session, i) => {
-        const title = session.title ?? new Date(session.updatedAt).toISOString().slice(0, 16)
-        const line = `${shortSessionId(session.id)}  ${session.model}  ${title}`
-        return (
-          <Text key={session.id} inverse={i === props.index}>
-            {line}
-          </Text>
-        )
-      })}
+      {props.sessions.map((session, i) => (
+        <Text key={session.id} inverse={i === props.index}>{resumePickerLabel(session)}</Text>
+      ))}
     </Box>
   )
+}
+
+function resumePickerLabel(session: SessionRecord): string {
+  const title = session.title ?? new Date(session.updatedAt).toISOString().slice(0, 16)
+  return `${shortSessionId(session.id)}  ${session.model}  ${title}`
 }

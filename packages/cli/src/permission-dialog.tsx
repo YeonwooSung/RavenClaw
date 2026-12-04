@@ -2,6 +2,7 @@ import { Box, Text } from 'ink'
 import type { PendingAskAnswer, StreamEvent } from '@ravenclaw/core'
 
 export type PermissionAsk = Extract<StreamEvent, { type: 'permission_ask' }>
+export const PERMISSION_KEYS = 'y allow   n deny   a always   i skip   esc abort'
 
 export function permissionAskChildLabel(event: PermissionAsk): string | undefined {
   return event.childSessionId ? `child ${event.childSessionId}` : undefined
@@ -14,7 +15,7 @@ export function PermissionDialog(props: { event: PermissionAsk }) {
       <Text bold>Allow {props.event.tool}?</Text>
       {childLabel ? <Text>{childLabel}</Text> : null}
       <Text>{props.event.message}</Text>
-      <Text dimColor>y allow   n deny   a always   i skip   esc abort</Text>
+      <Text dimColor>{PERMISSION_KEYS}</Text>
     </Box>
   )
 }

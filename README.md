@@ -256,6 +256,8 @@ Ctrl+A / Ctrl+E to jump to the start or end of a line.
   past the newest entry restores the draft.
 - Ctrl+R searches prompt history. Enter recalls the match into the composer,
   and Escape returns to the draft.
+- Page Up / Page Down scroll the transcript or the active panel. Ctrl+L
+  returns to live output.
 - Shift+↑↓ selects a transcript row. Ctrl+O expands or collapses a compact
   tool result.
 
