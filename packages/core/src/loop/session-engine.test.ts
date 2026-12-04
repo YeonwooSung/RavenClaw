@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createMemoryStore } from '../session/memory-store'
+import type { ResearchModelAttempt, ResearchToolResult, ResearchTurnObserver } from '../research/types'
 import type {
   CompactPolicy,
   Message,
@@ -11,6 +12,7 @@ import type {
   Provider,
   ProviderChunk,
   ProviderRequest,
+  RoundEnd,
   SessionRecord,
   StreamEvent,
   SystemPart,
@@ -195,6 +197,182 @@ async function persistAll(
     else await store.persistToolResults(sessionId, [msg])
   }
 }
+
+describe('research recording', () => {
+  function observeResearch() {
+    const starts: Array<Parameters<ResearchTurnObserver['startTurn']>[0]> = []
+    const attempts: ResearchModelAttempt[] = []
+    const tools: ResearchToolResult[] = []
+    const endings: Array<RoundEnd['reason']> = []
+    const observer: ResearchTurnObserver = {
+      startTurn(input) {
+        starts.push(input)
+        return { sessionId: input.sessionId, turnId: input.turnId, generation: 0 }
+      },
+      modelAttempt(_handle, event) { attempts.push(event) },
+      toolResult(_handle, event) { tools.push(event) },
+      finishTurn(_handle, reason) { endings.push(reason) },
+      clearSession() {},
+    }
+    return { observer, starts, attempts, tools, endings }
+  }
+
+  async function finish(gen: AsyncGenerator<StreamEvent, RoundEnd>): Promise<RoundEnd> {
+    while (true) {
+      const next = await gen.next()
+      if (next.done) return next.value
+    }
+  }
+
+  test('records admitted input by ID and distinguishes fallback, denial, and execution failure', async () => {
+    const store = createMemoryStore()
+    const session = makeSession()
+    await store.createSession(session)
+    const seen = observeResearch()
+    const provider = createFakeProvider([
+      toolThenStop('deny', 'Echo', { text: 'private tool input' }),
+      toolThenStop('fail', 'Bash', { text: 'private command' }),
+      textThenStop('private assistant response'),
+    ])
+    const stream = provider.stream.bind(provider)
+    let first = true
+    provider.stream = async function* (req, signal) {
+      if (first) {
+        first = false
+        throw Object.assign(new Error('private provider error'), { retryable: true })
+      }
+      yield* stream(req, signal)
+    }
+    const denied = createAskEcho()
+    const failed = {
+      ...createAskEcho(),
+      name: 'Bash',
+      async checkPermissions() { return { behavior: 'allow' as const, reason: 'mode' as const } },
+      async execute() { return { content: 'private tool output', exitCode: 1 } },
+    }
+    const engine = await createSessionEngine({
+      ...engineOpts({ provider, store, session, tools: [denied, failed] }),
+      fallbackModel: 'fallback',
+      research: seen.observer,
+    })
+
+    expect((await finish(engine.submitMessage('private user input'))).reason).toBe('completed')
+    const messages = await store.loadMessages(session.id)
+    expect(seen.starts).toEqual([{
+      sessionId: session.id,
+      turnId: expect.any(String),
+      requestMessageId: messages.find((message) => message.role === 'user')?.id,
+      startedAt: expect.any(Number),
+    }])
+    expect(seen.attempts).toEqual([
+      { round: 1, attempt: 1, model: 'dummy', outcome: 'fallback' },
+      { round: 1, attempt: 2, model: 'fallback', outcome: 'completed' },
+      { round: 2, attempt: 1, model: 'fallback', outcome: 'completed' },
+      { round: 3, attempt: 1, model: 'fallback', outcome: 'completed' },
+    ])
+    expect(seen.tools).toEqual([
+      { round: 1, tool: 'Echo', outcome: 'permission_denied', executed: false },
+      { round: 2, tool: 'Bash', outcome: 'execution_error', executed: true },
+    ])
+    expect(seen.endings).toEqual(['completed'])
+  })
+
+  test('records an automatic retry and successful recovery under the same model', async () => {
+    const store = createMemoryStore()
+    const session = makeSession()
+    await store.createSession(session)
+    const seen = observeResearch()
+    const provider = createFakeProvider([textThenStop('ok')])
+    const stream = provider.stream.bind(provider)
+    let first = true
+    provider.stream = async function* (req, signal) {
+      if (first) {
+        first = false
+        throw Object.assign(new Error('retryable provider error'), { retryable: true })
+      }
+      yield* stream(req, signal)
+    }
+    const engine = await createSessionEngine({
+      ...engineOpts({ provider, store, session }),
+      research: seen.observer,
+    })
+    expect((await finish(engine.submitMessage('retry'))).reason).toBe('completed')
+    expect(seen.attempts).toEqual([
+      { round: 1, attempt: 1, model: 'dummy', outcome: 'retry' },
+      { round: 1, attempt: 2, model: 'dummy', outcome: 'completed' },
+    ])
+    expect(seen.endings).toEqual(['completed'])
+  })
+
+  test('leaves abandoned turns open and records explicit cancellation', async () => {
+    const store = createMemoryStore()
+    const session = makeSession()
+    await store.createSession(session)
+    const seen = observeResearch()
+    const provider = createFakeProvider([textThenStop('partial'), textThenStop('partial')])
+    const engine = await createSessionEngine({
+      ...engineOpts({ provider, store, session }),
+      research: seen.observer,
+    })
+    const abandoned = engine.submitMessage('abandon')
+    expect((await abandoned.next()).value).toMatchObject({ type: 'round_start' })
+    await abandoned.return({ reason: 'aborted' })
+    expect(seen.endings).toEqual([])
+
+    const cancelled = engine.submitMessage('cancel')
+    expect((await cancelled.next()).value).toMatchObject({ type: 'round_start' })
+    expect((await cancelled.next()).value).toMatchObject({ type: 'text_delta' })
+    engine.abort('cancel')
+    expect((await finish(cancelled)).reason).toBe('cancelled')
+    expect(seen.endings).toEqual(['cancelled'])
+    expect(seen.attempts).toEqual([{ round: 1, attempt: 1, model: 'dummy', outcome: 'cancelled' }])
+  })
+
+  test('does not collect an unpersisted user turn', async () => {
+    const store = createMemoryStore()
+    const session = makeSession()
+    await store.createSession(session)
+    store.persistUser = async () => { throw new Error('save failed') }
+    const seen = observeResearch()
+    const provider = createFakeProvider([])
+    const engine = await createSessionEngine({
+      ...engineOpts({ provider, store, session }),
+      research: seen.observer,
+    })
+    await expect(finish(engine.submitMessage('unpersisted'))).rejects.toThrow('save failed')
+    expect(seen.starts).toEqual([])
+    expect(seen.attempts).toEqual([])
+    expect(seen.endings).toEqual([])
+  })
+
+  test('chat survives research write errors and research cleanup is retryable', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'raven-research-engine-'))
+    try {
+      const store = createMemoryStore()
+      const session = makeSession({ cwd })
+      await store.createSession(session)
+      const seen = observeResearch()
+      const provider = createFakeProvider([textThenStop('ok')])
+      seen.observer.modelAttempt = () => { throw new Error('database locked') }
+      seen.observer.finishTurn = () => { throw new Error('database locked') }
+      const engine = await createSessionEngine({
+        ...engineOpts({ provider, store, session }),
+        research: seen.observer,
+      })
+      expect((await finish(engine.submitMessage('test'))).reason).toBe('completed')
+      seen.observer.clearSession = () => { throw new Error('private filepath') }
+      expect(await engine.clearKeepId()).toEqual({
+        ok: true,
+        notice: 'session cleared; research record cleanup failed, retry /clear',
+      })
+      expect(await store.loadMessages(session.id)).toEqual([])
+      seen.observer.clearSession = () => {}
+      expect(await engine.clearKeepId()).toEqual({ ok: true, notice: 'session cleared' })
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+})
 
 describe('setModel', () => {
   test('next submit uses the new id and reserve', async () => {

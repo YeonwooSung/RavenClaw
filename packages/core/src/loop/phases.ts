@@ -49,6 +49,7 @@ import {
 import { repairRoleAlternation, selectProtectedTail } from './repair'
 import { loadNearestSubdirAgents } from '../prompt/subdir-agents'
 import { injectMidTurnHint } from '../prompt/cache'
+import type { ResearchModelAttempt, ResearchToolResult } from '../research/types'
 import type { PendingAsk } from '../session/pending-asks'
 
 export interface LoopState extends QueryLoopOptions {
@@ -521,6 +522,7 @@ export async function* streamModel(
   const baseMs = 500
   let compactRetried = false
   let current = req
+  let attemptNumber = 0
 
   for (let attempt = 0; attempt < maxTries; attempt++) {
     if (state.turn.abort.signal.aborted) {
@@ -535,6 +537,11 @@ export async function* streamModel(
     state.streamAborted = false
     state.lastStopReason = null
 
+    const model = current.model
+    const recordedAttempt = ++attemptNumber
+    const recordAttempt = (outcome: ResearchModelAttempt['outcome']) => {
+      state.research?.modelAttempt({ round: state.turn.round, attempt: recordedAttempt, model, outcome })
+    }
     try {
       const iterator = state.provider
         .stream(current, state.turn.abort.signal)
@@ -544,6 +551,7 @@ export async function* streamModel(
         const step = await nextOrAbort(iterator, state.turn.abort.signal)
         if (step === 'aborted') {
           state.streamAborted = true
+          recordAttempt('cancelled')
           try {
             await iterator.return?.()
           } catch {
@@ -592,35 +600,43 @@ export async function* streamModel(
         state.pendingToolCalls.length === 0 &&
         isTruncatedStop(state.lastStopReason)
       ) {
+        recordAttempt('output_escalated')
         state.outputEscalated = true
         current = { ...current, maxTokens: bumped }
         yield { type: 'status', message: 'output truncated; escalating' }
         continue
       }
+      recordAttempt('completed')
       return { action: 'continue' }
     } catch (error) {
       if (isAbortError(error) || state.turn.abort.signal.aborted) {
+        recordAttempt('cancelled')
         state.streamAborted = true
         return { action: 'continue' }
       }
       if (isContextOverflow(error)) {
         if (compactRetried || state.overflowCompacted) {
+          recordAttempt('failed')
           return { action: 'return', end: { reason: 'context_full' } }
         }
         compactRetried = true
         const recovered = yield* reactiveCompact(state)
         if (recovered.aborted) {
+          recordAttempt('cancelled')
           state.streamAborted = true
           return { action: 'continue' }
         }
         if (!recovered.ok) {
+          recordAttempt('failed')
           return { action: 'return', end: { reason: 'model_error', error } }
         }
+        recordAttempt('context_retry')
         current = assembleRequest(state)
         attempt = -1
         continue
       }
       if (isAuthError(error) || !isRetryable(error)) {
+        recordAttempt('failed')
         return { action: 'return', end: { reason: 'model_error', error } }
       }
       const fallback = state.fallbackModel
@@ -635,6 +651,7 @@ export async function* streamModel(
         if (resolved !== undefined && !resolved.ok) {
           yield { type: 'status', message: `fallback model ${fallback} unavailable: ${resolved.error}` }
         } else {
+          recordAttempt('fallback')
           if (resolved !== undefined) state.provider = resolved.provider
           state.turn.model = fallback
           state.model = resolved !== undefined ? resolved.profile : getModelProfile(fallback)
@@ -645,8 +662,10 @@ export async function* streamModel(
         }
       }
       if (attempt === maxTries - 1) {
+        recordAttempt('failed')
         return { action: 'return', end: { reason: 'model_error', error } }
       }
+      recordAttempt('retry')
       const backoff = baseMs * 2 ** attempt
       const jitter = Math.random() * backoff * 0.25
       await sleep(backoff + jitter)
@@ -1219,6 +1238,12 @@ async function executeOneCall(
 
   const resolved = resolveCallTool(state, call)
   if (!resolved.ok) {
+    state.research?.toolResult({
+      round: state.turn.round,
+      tool: '(unresolved)',
+      outcome: 'execution_error',
+      executed: false,
+    })
     return {
       messages: [makeToolMessage(call.id, false, resolved.message)],
       events,
@@ -1227,9 +1252,13 @@ async function executeOneCall(
   }
   const tool = resolved.tool
   const callName = resolved.name
+  const recordResult = (outcome: ResearchToolResult['outcome'], executed = false) => {
+    state.research?.toolResult({ round: state.turn.round, tool: callName, outcome, executed })
+  }
 
   const parsed = tool.parse(resolved.input)
   if (!parsed.ok) {
+    recordResult('execution_error')
     return {
       messages: [makeToolMessage(call.id, false, parseFailedText(parsed.message))],
       events,
@@ -1241,6 +1270,7 @@ async function executeOneCall(
   if (state.lifecycle) {
     const pre = await state.lifecycle.run('PreToolUse', { name: callName, input })
     if (pre?.preventContinuation === true) {
+      recordResult('permission_denied')
       return {
         messages: [makeToolMessage(call.id, false, denyText(pre.message ?? 'stopped by hook'))],
         events,
@@ -1250,6 +1280,7 @@ async function executeOneCall(
     if (pre?.updatedInput !== undefined) {
       const reparsed = tool.parse(pre.updatedInput)
       if (!reparsed.ok) {
+        recordResult('execution_error')
         return {
           messages: [makeToolMessage(call.id, false, parseFailedText(reparsed.message))],
           events,
@@ -1287,6 +1318,7 @@ async function executeOneCall(
       ...(state.hooks !== undefined ? { hooks: state.hooks } : {}),
     })
     if (decision.behavior === 'deny') {
+      recordResult('permission_denied')
       return {
         messages: [makeToolMessage(call.id, false, denyText(decision.message))],
         events,
@@ -1323,6 +1355,7 @@ async function executeOneCall(
           return state.askUser(event, signal)
         })
         if (answer === 'deny') {
+          recordResult('permission_denied')
           return {
             messages: [makeToolMessage(call.id, false, denyText(decision.message))],
             events,
@@ -1330,6 +1363,7 @@ async function executeOneCall(
           }
         }
         if (answer === 'ignored') {
+          recordResult('permission_denied')
           return {
             messages: [makeToolMessage(call.id, false, IGNORED_TEXT)],
             events,
@@ -1352,8 +1386,10 @@ async function executeOneCall(
         allowed = true
       } catch (error) {
         if (error instanceof Error && error.name === 'AskWaiterExpired') {
+          recordResult('cancelled')
           return { messages: [], events, abortRest: false }
         }
+        recordResult(signal.aborted || isAbortError(error) ? 'cancelled' : 'execution_error')
         return {
           messages: pairMissing([call.id], 'aborted'),
           events,
@@ -1365,8 +1401,10 @@ async function executeOneCall(
     }
   } catch (error) {
     if (isAbortError(error) || signal.aborted) {
+      recordResult('cancelled')
       return { messages: pairMissing([call.id], 'aborted'), events, abortRest: true }
     }
+    recordResult('execution_error')
     return {
       messages: [makeToolMessage(call.id, false, executeFailedText(errorMessage(error)))],
       events,
@@ -1376,6 +1414,7 @@ async function executeOneCall(
 
   const blockInterrupt = tool.interruptBehavior?.() === 'block'
   if (!allowed || signal.aborted) {
+    recordResult('cancelled')
     return {
       messages: pairMissing([call.id], 'aborted'),
       events,
@@ -1384,6 +1423,7 @@ async function executeOneCall(
   }
 
   if (isStalled(state, callName, input)) {
+    recordResult('execution_error')
     return {
       messages: [makeToolMessage(call.id, false, STALL_TEXT)],
       events,
@@ -1403,6 +1443,7 @@ async function executeOneCall(
       typeof output === 'string' &&
       output.startsWith('TodoWrite failed:')
     ) {
+      recordResult('execution_error', true)
       events.push({
         type: 'tool_result',
         id: call.id,
@@ -1418,6 +1459,7 @@ async function executeOneCall(
     if (callName === 'TodoWrite') applyWrittenTodos(state, input)
     const content = appendSubdirAgents(state, input, formatted.content, formatted.persistPath)
     recordStall(state, callName, input, content)
+    const outcome = state.research ? executedToolOutcome(callName, output, executeSignal) : 'success'
     if (state.lifecycle) {
       const hook = await state.lifecycle.run('PostToolUse', {
         name: callName,
@@ -1433,6 +1475,7 @@ async function executeOneCall(
           content,
         } })
         events.push({ type: 'status', message: hook.message ?? 'stopped by hook' })
+        recordResult(outcome, true)
         return { messages: [msg], events, abortRest: true }
       }
     }
@@ -1449,6 +1492,7 @@ async function executeOneCall(
     })
     const success = makeToolMessage(call.id, true, content, formatted.persistPath)
     stampReadMtime(state.turn, callName, input, success)
+    recordResult(outcome, true)
     return {
       messages: [success],
       events,
@@ -1457,8 +1501,10 @@ async function executeOneCall(
   } catch (error) {
     events.push(...progress)
     if (!blockInterrupt && (isAbortError(error) || signal.aborted)) {
+      recordResult('cancelled', true)
       return { messages: pairMissing([call.id], 'aborted'), events, abortRest: true }
     }
+    recordResult('execution_error', true)
     const content = executeFailedText(errorMessage(error))
     events.push({
       type: 'tool_result',
@@ -1471,6 +1517,20 @@ async function executeOneCall(
       abortRest: false,
     }
   }
+}
+
+function executedToolOutcome(name: string, output: unknown, signal: AbortSignal): ResearchToolResult['outcome'] {
+  if (signal.aborted) return 'cancelled'
+  if (name === 'Bash' && output !== null && typeof output === 'object') {
+    // Inspect Bash's structured result without inspecting the command output.
+    try {
+      const exitCode = Object.getOwnPropertyDescriptor(output, 'exitCode')?.value
+      if (typeof exitCode === 'number' && exitCode !== 0) return 'execution_error'
+    } catch {
+      // Custom tool results may be proxies.
+    }
+  }
+  return 'success'
 }
 
 function isEmptyCompletion(state: LoopState): boolean {

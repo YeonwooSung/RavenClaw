@@ -1,4 +1,5 @@
 import type { PendingAsk, PendingAskAnswer } from './session/pending-asks'
+import type { ResearchModelAttempt, ResearchToolResult, ResearchTurnObserver } from './research/types'
 
 export type ApiMode = 'openai_compat' | 'anthropic_messages' | 'openai_responses'
 export type SystemTier = 'stable' | 'context' | 'volatile'
@@ -539,6 +540,7 @@ export interface SessionEngineOptions {
    * Child isolation=none writes stay on the parent's open turn.
    */
   fileHistoryOwnsTurn?: boolean
+  research?: ResearchTurnObserver
   askUser: (
     e: Extract<StreamEvent, { type: 'permission_ask' }>,
     signal: AbortSignal,
@@ -592,6 +594,10 @@ export interface QueryLoopOptions {
   system?: SystemPart[]
   hooks?: SessionEngineOptions['hooks']
   askUser: SessionEngineOptions['askUser']
+  research?: {
+    modelAttempt(event: ResearchModelAttempt): void
+    toolResult(event: ResearchToolResult): void
+  }
   /** Present when this loop is a child session. */
   parentSessionId?: string
   tasks?: import('./tasks/registry').TaskRegistry

@@ -127,8 +127,18 @@ function persistableLastEnd(end: RoundEnd): RoundEnd {
   return { reason: end.reason }
 }
 
+function collectResearch<T>(record: () => T): T | undefined {
+  try {
+    return record()
+  } catch {
+    // Research recording is best effort and must not affect chat.
+    return undefined
+  }
+}
+
 export async function createSessionEngine(opts: SessionEngineOptions): Promise<SessionEngine> {
   const session = { ...opts.session }
+  const research = session.parentSessionId === undefined ? opts.research : undefined
   let messages: Message[] = opts.messages ? [...opts.messages] : []
   let liveTurn: Turn | null = null
   const liveTurnIdleWaiters: Array<() => void> = []
@@ -811,14 +821,20 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         fileHistory.reset()
         steering.splice(0)
         userTurns = 0
+        let notice = 'session cleared'
+        try {
+          research?.clearSession(session.id)
+        } catch {
+          notice += '; research record cleanup failed, retry /clear'
+        }
         const root = getSessionWorktree(session.id)?.originalCwd ?? session.cwd
         try {
           projectSessionTodos(root, [])
         } catch (error) {
           const detail = error instanceof Error ? error.message : String(error)
-          return { ok: true as const, notice: `session cleared; todo.json write failed: ${detail}` }
+          notice += `; todo.json write failed: ${detail}`
         }
-        return { ok: true as const, notice: 'session cleared' }
+        return { ok: true as const, notice }
       } finally {
         release()
       }
@@ -951,16 +967,23 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         throw error
       }
 
-      if (session.title === undefined || session.title === '') {
-        const title = titleFromUserText(text)
-        if (title !== undefined) {
-          session.title = title
-          session.updatedAt = Date.now()
-          await opts.store.upsertSession(session)
-        }
-      }
+      const researchTurn = research && collectResearch(() => research.startTurn({
+        sessionId: session.id,
+        turnId: turn.id,
+        requestMessageId: userMsg.id,
+        startedAt: userMsg.createdAt,
+      }))
+      let researchEnd: RoundEnd['reason'] | undefined
 
       try {
+        if (session.title === undefined || session.title === '') {
+          const title = titleFromUserText(text)
+          if (title !== undefined) {
+            session.title = title
+            session.updatedAt = Date.now()
+            await opts.store.upsertSession(session)
+          }
+        }
         const loopOpts: QueryLoopOptions = {
           turn,
           tools: opts.tools,
@@ -973,6 +996,12 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
             if (answer === 'allow' || answer === 'allow_always') claimAsk(event.id)
             return answer
           },
+        }
+        if (research && researchTurn) {
+          loopOpts.research = {
+            modelAttempt: (event) => { collectResearch(() => research.modelAttempt(researchTurn, event)) },
+            toolResult: (event) => { collectResearch(() => research.toolResult(researchTurn, event)) },
+          }
         }
         if (session.parentSessionId !== undefined) loopOpts.parentSessionId = session.parentSessionId
         if (system !== undefined) loopOpts.system = system
@@ -1115,8 +1144,16 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
             instructionFiles,
           })
         }
+        researchEnd = end.reason
         return end
+      } catch (error) {
+        if (error instanceof PersistError) researchEnd = 'persist_failed'
+        throw error
       } finally {
+        if (research && researchTurn && researchEnd !== undefined) {
+          const reason = researchEnd
+          collectResearch(() => research.finishTurn(researchTurn, reason, Date.now()))
+        }
         if (ownsHistoryTurn) fileHistory.endTurn()
         setLiveTurn(null)
         if (compactQueued) {
