@@ -482,7 +482,7 @@ If `included.gatewayUrl` is a real URL and `GET /v1/entitlement` admits the sess
 ## Develop
 
 ```bash
-bun test
+bun run test
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for layout, how to add a CLI command, and how to cut a release. See [SECURITY.md](SECURITY.md) to report a vulnerability without pasting keys.

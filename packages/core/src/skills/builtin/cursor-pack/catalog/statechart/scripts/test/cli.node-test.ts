@@ -114,7 +114,8 @@ const launcherTools = () => {
 };
 
 const linkedLauncher = () => {
-  const links = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-links-"));
+  // Relative links resolve from the physical directory, which can be under /private/var on macOS.
+  const links = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "statechart-links-")));
   const [first, second] = [path.join(links, "a"), path.join(links, "b")];
   fs.mkdirSync(first);
   fs.mkdirSync(second);
@@ -133,6 +134,7 @@ for (const [how, command] of [
       command: [command()],
       env: { PATH: `${path.dirname(process.execPath)}${path.delimiter}${launcherTools()}` },
     });
+    assert.ifError(r.error);
     assert.equal(r.stderr, "");
     assert.equal(r.status, 1);
     assert.equal(read(path.join(r.out, "chart.mmd")), read(path.join(dir, "chart.mmd")));
@@ -224,13 +226,15 @@ function startCommand(
   {
     java = path.join(here, "java.ts"),
     tmpdir = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-tmpdir-")),
-  }: { java?: string; tmpdir?: string } = {},
+    preload,
+  }: { java?: string; tmpdir?: string; preload?: string } = {},
 ) {
   const name = path.basename(dir);
   const view = path.join(dir, "view.mjs");
   return spawn(
     process.execPath,
     [
+      ...(preload ? ["--require", preload] : []),
       path.join(here, "../statechart.ts"),
       path.join(dir, `${name}.tla`),
       ...(fs.existsSync(view) ? ["--view", view] : []),
@@ -252,19 +256,22 @@ function startCommand(
 
 async function signalWhile<T extends { dir: string; reached: (parent: string) => boolean }>(
   signal: NodeJS.Signals,
-  setup: (fakes: string) => T & { java?: string },
+  setup: (fakes: string) => T & { java?: string; preload?: string },
 ) {
   const fakes = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-fakes-"));
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-parent-"));
   const tmpdir = fs.mkdtempSync(path.join(os.tmpdir(), "statechart-tmpdir-"));
   const phase = setup(fakes);
-  const child = startCommand(phase.dir, parent, { java: phase.java, tmpdir });
+  const child = startCommand(phase.dir, parent, { java: phase.java, preload: phase.preload, tmpdir });
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => (stderr += chunk));
   const closed = once(child, "close");
   const end = Date.now() + 60_000;
-  while (!phase.reached(parent))
+  while (!phase.reached(parent)) {
+    assert.ok(child.exitCode === null && child.signalCode === null, `The command exited early. ${stderr}`);
     assert.ok(Date.now() < end, "The command did not reach the phase.");
+    await sleep(10);
+  }
   child.kill(signal);
   const [status] = await closed;
   assert.equal(stderr, `${signal} stopped the check, so the command wrote nothing.\n`);
@@ -298,26 +305,6 @@ async function assertGone(pid: number) {
 async function assertEmpty(dir: string) {
   for (let i = 0; i < 250 && fs.readdirSync(dir).length; i++) await sleep(20);
   assert.deepEqual(fs.readdirSync(dir), []);
-}
-
-function gridCase(n: number) {
-  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "statechart-case-")), "Grid");
-  fs.cpSync(path.join(here, "grid"), dir, { recursive: true });
-  for (const run of ["ChartRun.out", "verdict-1.out"])
-    fs.copyFileSync(path.join(corpus, "Login", run), path.join(dir, run));
-  const id = (x: number, y: number) => String(1_000_000 + x * n + y);
-  const lines = ["strict digraph DiskGraph {"];
-  for (let x = 0; x < n; x++)
-    for (let y = 0; y < n; y++) {
-      lines.push(
-        `${id(x, y)} [label="/\\\\ x = ${x}\\n/\\\\ y = ${y}"${x + y ? "" : ",style = filled"}]`,
-      );
-      if (x + 1 < n) lines.push(`${id(x, y)} -> ${id(x + 1, y)} [label="IncX"];`);
-      if (y + 1 < n) lines.push(`${id(x, y)} -> ${id(x, y + 1)} [label="IncY"];`);
-    }
-  lines.push("}");
-  fs.writeFileSync(path.join(dir, "graph.dot"), lines.join("\n"));
-  return dir;
 }
 
 function sleepyJava(fakes: string) {
@@ -418,7 +405,7 @@ for (const signal of ["SIGINT", "SIGTERM"] satisfies NodeJS.Signals[]) {
         return {
           dir: path.join(corpus, "DieHard"),
           ...fake,
-          reached: () => fs.existsSync(fake.pidFile),
+          reached: () => !!fs.statSync(fake.pidFile, { throwIfNoEntry: false })?.size,
         };
       });
       await assertGone(Number(read(pidFile)));
@@ -452,18 +439,35 @@ for (const signal of ["SIGINT", "SIGTERM"] satisfies NodeJS.Signals[]) {
     `${signal} while the command writes its files stops it, and it writes nothing`,
     { timeout: 60_000 },
     () =>
-      signalWhile(signal, () => ({
-        dir: gridCase(150),
-        reached: (parent) => {
-          for (const f of fs.readdirSync(parent, { recursive: true, encoding: "utf8" }))
-            if (
-              path.basename(f) === "chart.mmd" &&
-              fs.statSync(path.join(parent, f), { throwIfNoEntry: false })?.size
-            )
-              return true;
-          return false;
-        },
-      })),
+      signalWhile(signal, (fakes) => {
+        const ready = path.join(fakes, "chart-started");
+        const preload = path.join(fakes, "pause-chart-write.cjs");
+        // Pause the worker after the first real chart write so it cannot publish before we signal.
+        fs.writeFileSync(preload, `
+const fs = require("node:fs");
+const { basename } = require("node:path");
+if (basename(process.argv[1] ?? "") === "worker.ts") {
+  const open = fs.openSync;
+  const write = fs.writeSync;
+  let chart;
+  fs.openSync = (file, ...args) => {
+    const fd = open(file, ...args);
+    if (basename(String(file)) === "chart.mmd") chart = fd;
+    return fd;
+  };
+  fs.writeSync = (fd, ...args) => {
+    const bytes = write(fd, ...args);
+    if (fd === chart) {
+      chart = undefined;
+      fs.writeFileSync(${JSON.stringify(ready)}, "");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30_000);
+    }
+    return bytes;
+  };
+}
+`);
+        return { dir: path.join(corpus, "Login"), preload, reached: () => fs.existsSync(ready) };
+      }),
   );
 }
 

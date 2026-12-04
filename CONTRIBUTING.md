@@ -8,7 +8,7 @@ RavenClaw is a Bun/TypeScript monorepo. Bring your own API key. There is no Rave
 git clone https://github.com/YeonwooSung/RavenClaw.git
 cd RavenClaw
 bun install
-bun test
+bun run test
 bun run raven --help
 ```
 
@@ -20,7 +20,7 @@ bun run raven doctor
 bun run smoke
 ```
 
-`bun test` does not call a model. `bun run smoke` does, and is not part of CI.
+`bun run test` runs the unit suites. `bun run smoke` calls a live provider and runs separately.
 
 ## Layout
 
@@ -40,7 +40,7 @@ Architecture: [ARCHITECTURE.md](ARCHITECTURE.md) ([한국어](ARCHITECTURE.ko.md
 ## Tests
 
 ```bash
-bun test
+bun run test
 bun test packages/cli/src/doctor.test.ts
 ```
 
@@ -48,7 +48,8 @@ bun test packages/cli/src/doctor.test.ts
 - Pairing invariant tests in `packages/core/src/loop/` must stay green.
 - Ads isolation test must stay green: `@ravenclaw/ads` has no core/ink/react import.
 - Env-gated live provider tests skip unless `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OLLAMA_HOST` / `VLLM_BASE_URL` is set. Optional `OLLAMA_MODEL` / `VLLM_MODEL`.
-- CI (`scripts/ci-unit.sh`) runs `bun test packages/<name>` for every workspace package (`core`, `cli`, `providers`, `ads`, `sdk`, `acp`, `tui-opentui`, `durable`). Never `bun test` with no args (full-repo Docker hang).
+- `bun run test` and CI use `scripts/ci-unit.sh` to run the workspace packages individually. The script covers `packages/core`, `packages/cli`, `packages/providers`, `packages/ads`, `packages/sdk`, `packages/acp`, `packages/tui-opentui`, and `packages/durable`.
+- CI runs the vendored Statechart suite in a separate Node.js job. Run it locally with `bun run test:statechart` under Node.js 22.18 or newer in the 22.x series. The rendering tests download their pinned npm dependencies. Set `TLA2TOOLS` to a local TLC jar to include the Java-backed cases.
 - CI also runs no-key CLI commands (`--help`, `sessions`, `config`, `init`, `completions`). `raven smoke` is not run in CI.
 
 ## Adding a CLI command
@@ -95,7 +96,7 @@ Versions come from each package's `package.json` (`readPackageVersion`). Do not 
 
 1. Bump every workspace `package.json` to the same version.
 2. Add a `CHANGELOG.md` section and set the README version line.
-3. `bun test` then `bun run raven --version`.
+3. `bun run test` then `bun run raven --version`.
 4. Commit `chore: release x.y.z`, annotated tag `vx.y.z`, push branch and tag.
 5. `gh release create vx.y.z` with notes that match the changelog.
 

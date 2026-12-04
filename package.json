@@ -6,9 +6,13 @@
   "workspaces": [
     "packages/*"
   ],
+  "devDependencies": {
+    "fast-check": "4.5.3"
+  },
   "scripts": {
-    "test": "bun test",
-    "test:ci": "bun test",
+    "test": "bash scripts/ci-unit.sh",
+    "test:ci": "bash scripts/ci-unit.sh",
+    "test:statechart": "npm --prefix packages/core/src/skills/builtin/cursor-pack/catalog/statechart/scripts test",
     "raven": "bun packages/cli/src/index.ts",
     "smoke": "bun packages/cli/src/index.ts smoke"
   }

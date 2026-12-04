@@ -30,12 +30,15 @@ ALLOWED_EXT = {
     ".py",
     ".ts",
     ".js",
+    ".mjs",
     ".toml",
     ".html",
     ".css",
     ".sh",
     ".csv",
 }
+# Keep the recorded inputs and outputs used by the separate Node test suite.
+STATECHART_TEST_EXT = {".cfg", ".dot", ".exit", ".java", ".mmd", ".out", ".tla"}
 BUILTIN_NAMES = {
     "review",
     "test",
@@ -204,16 +207,32 @@ def copy_skill(src: Path, dest: Path, dest_name: str) -> None:
     for dirpath, _dirnames, filenames in os_walk(src):
         rel = dirpath.relative_to(src)
         for filename in filenames:
-            if Path(filename).suffix.lower() not in ALLOWED_EXT:
+            suffix = Path(filename).suffix.lower()
+            launcher = dest_name == "statechart" and rel == Path("scripts") and filename == "statechart"
+            statechart_test = dest_name == "statechart" and rel.is_relative_to(Path("scripts/test"))
+            if suffix not in ALLOWED_EXT and not launcher and not (
+                statechart_test and suffix in STATECHART_TEST_EXT
+            ):
                 continue
             source = dirpath / filename
+            if statechart_test and rel == Path("scripts/test") and filename.endswith(".test.ts"):
+                filename = filename.removesuffix(".test.ts") + ".node-test.ts"
             target = dest / rel / filename
             if filename == "SKILL.md" and rel == Path("."):
                 text = rewrite_skill(read_text(source), dest_name)
+            elif dest_name == "statechart" and rel == Path("scripts") and filename == "package.json":
+                manifest = json.loads(read_text(source))
+                manifest["scripts"]["test"] = manifest["scripts"]["test"].replace(
+                    "test/*.test.ts", "test/*.node-test.ts"
+                )
+                text = json.dumps(manifest, indent=2) + "\n"
             else:
                 text = read_text(source)
-            text = scrub(text)
+            if not statechart_test:
+                text = scrub(text)
             write_text(target, text)
+            if launcher or filename == "check-plan.mjs" or (statechart_test and filename == "java.ts"):
+                target.chmod(source.stat().st_mode & 0o777)
 
 
 def os_walk(root: Path):
