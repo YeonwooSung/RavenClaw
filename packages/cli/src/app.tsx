@@ -34,6 +34,7 @@ import { collectUserImages, readClipboardImage } from './image-paste'
 import { Composer } from './composer'
 import { formatCostNotice } from './cost-format'
 import { fireCronJob } from './cron-fire'
+import { createLiveEventBatch } from './live-event-batch'
 import {
   compactPolicyFromConfig,
   resumeRuntime,
@@ -100,6 +101,7 @@ export function App(props: AppProps) {
   const viewportNode = useRef<DOMElement>(null)
   const [viewportHeight, setViewportHeight] = useState(0)
   const runtimeRef = useRef(props.runtime)
+  const activeRef = useRef(true)
   const queueRef = useRef(createMessageQueue())
   const busyRef = useRef(false)
   const lastActivityAtRef = useRef(Date.now())
@@ -116,6 +118,7 @@ export function App(props: AppProps) {
   } | null>(null)
 
   const [rows, setRows] = useState<TranscriptRow[]>(() => rowsFromMessages(props.initialMessages ?? []))
+  const rowsRef = useRef(rows)
   const [draft, setDraft] = useState(promptDraft)
   const [historySearch, setHistorySearch] = useState<{ query: string; index: number }>()
   const [commandIndex, setCommandIndex] = useState(0)
@@ -140,7 +143,7 @@ export function App(props: AppProps) {
   const [todos, setTodos] = useState<TodoItem[]>(
     () => props.runtime.engine.session.todos ?? loadTodos(props.runtime.cwd),
   )
-  const [tasks, setTasks] = useState<TaskSnapshot[]>(() => props.runtime.engine.tasks.list())
+  const [tasks, setTasks] = useState<TaskSnapshot[]>(() => agentTasks(props.runtime.engine.tasks.list()))
   const [selectedIndex, setSelectedIndex] = useState<number | undefined>(undefined)
   const [transcriptAnchor, setTranscriptAnchor] = useState<TranscriptPosition>()
   const [panelOffset, setPanelOffset] = useState<{ key: string; line: number }>()
@@ -174,6 +177,52 @@ export function App(props: AppProps) {
     setModel(session.model)
     setFunding(session.funding)
   }, [])
+
+  const syncTasks = useCallback(() => {
+    const next = agentTasks(runtimeRef.current.engine.tasks.list())
+    setTasks((current) => sameDisplayedTasks(current, next) ? current : next)
+  }, [])
+
+  const commitRows = useCallback((update: (current: TranscriptRow[]) => TranscriptRow[]) => {
+    const current = rowsRef.current
+    const next = update(current)
+    if (next !== current) {
+      rowsRef.current = next
+      setRows(next)
+    }
+    return next
+  }, [])
+
+  const [liveEvents] = useState(() => createLiveEventBatch((events) => {
+    const boundary = events.at(-1)
+    if (boundary?.type === 'usage') {
+      const { usage } = boundary
+      setLastAssembleInput(usage.input)
+      setUsage((prev) => ({
+        input: prev.input + usage.input,
+        output: prev.output + usage.output,
+        cacheRead: prev.cacheRead + usage.cacheRead,
+        cacheWrite: prev.cacheWrite + usage.cacheWrite,
+      }))
+    }
+    const next = commitRows((current) => events.reduce(applyStreamEvent, current))
+    if (boundary?.type === 'tool_result') {
+      const tool = next.find((row) => row.kind === 'tool' && row.id === boundary.id)
+      if (tool?.kind === 'tool' && tool.name === 'TodoWrite') {
+        const runtime = runtimeRef.current
+        setTodos(runtime.engine.session.todos ?? loadTodos(runtime.cwd))
+      }
+      syncTasks()
+    }
+  }))
+
+  useLayoutEffect(() => {
+    activeRef.current = true
+    return () => {
+      activeRef.current = false
+      liveEvents.discard()
+    }
+  }, [liveEvents])
 
   const applyDiffView = useCallback((select?: number) => {
     const runtime = runtimeRef.current
@@ -257,11 +306,12 @@ export function App(props: AppProps) {
           return
         }
         signal.addEventListener('abort', onAbort, { once: true })
+        liveEvents.flush()
         askUserRef.current = pending
         setNotice(formatAskUserDialog(input))
       })
     })
-  }, [])
+  }, [liveEvents])
 
   const bindAsk = useCallback(() => {
     runtimeRef.current.ask.bind(async (event, signal) => {
@@ -290,45 +340,27 @@ export function App(props: AppProps) {
           return
         }
         signal.addEventListener('abort', onAbort, { once: true })
+        liveEvents.flush()
         askRef.current = pending
         setAsk(event)
       })
     })
     bindAskQuestions()
-  }, [bindAskQuestions])
-
-  const applyLiveEvent = useCallback((event: StreamEvent) => {
-    if (event.type === 'usage') {
-      setLastAssembleInput(event.usage.input)
-      setUsage((prev) => ({
-        input: prev.input + event.usage.input,
-        output: prev.output + event.usage.output,
-        cacheRead: prev.cacheRead + event.usage.cacheRead,
-        cacheWrite: prev.cacheWrite + event.usage.cacheWrite,
-      }))
-    }
-    setRows((prev) => {
-      const next = applyStreamEvent(prev, event)
-      if (event.type === 'tool_result') {
-        const name = next.find((row) => row.kind === 'tool' && row.id === event.id)?.name ?? ''
-        if (name === 'TodoWrite') {
-          setTodos(
-            runtimeRef.current.engine.session.todos ?? loadTodos(runtimeRef.current.cwd),
-          )
-        }
-        setTasks(runtimeRef.current.engine.tasks.list())
-      }
-      return next
-    })
-  }, [])
+  }, [bindAskQuestions, liveEvents])
 
   const replayPending = useCallback(async () => {
+    const runtime = runtimeRef.current
     const message = await replayPendingAsksTo(
-      () => runtimeRef.current.engine.replayPendingAsks(),
-      applyLiveEvent,
+      () => runtime.engine.replayPendingAsks(),
+      (event) => {
+        if (activeRef.current && runtime === runtimeRef.current) liveEvents.push(event)
+      },
     )
-    if (message !== undefined) setNotice(message)
-  }, [applyLiveEvent])
+    if (activeRef.current && runtime === runtimeRef.current) {
+      liveEvents.flush()
+      if (message !== undefined) setNotice(message)
+    }
+  }, [liveEvents])
 
   const takeQueued = useCallback(() => {
     const next = dequeue(queueRef.current)
@@ -343,37 +375,41 @@ export function App(props: AppProps) {
 
   const runTurn = useCallback(
     async (text: string) => {
+      if (!activeRef.current) return
       if (busyRef.current) {
         setQueuedCount(enqueue(queueRef.current, text))
         return
       }
-      runtimeRef.current.engine.bindDrainQueued(takeQueued)
+      const runtime = runtimeRef.current
+      const { engine } = runtime
+      const ownsView = () => activeRef.current && runtimeRef.current === runtime
+      engine.bindDrainQueued(() => ownsView() ? takeQueued() : undefined)
       busyRef.current = true
       setBusy(true)
       setNotice(undefined)
-      const expanded = expandMentions(text, runtimeRef.current.cwd)
-      const prompt = expanded.text
-      appendPrompt(text, runtimeRef.current.config.home)
-      historyRef.current = loadPrompts(runtimeRef.current.config.home)
-      setRows((prev) => [...prev, { kind: 'user', text }])
       let advanceLoop = false
       let followupRan = false
       try {
+        const prompt = expandMentions(text, runtime.cwd).text
+        appendPrompt(text, runtime.config.home)
+        historyRef.current = loadPrompts(runtime.config.home)
+        liveEvents.flush()
+        commitRows((prev) => [...prev, { kind: 'user', text }])
         const payload = collectUserImages(
           prompt,
-          runtimeRef.current.cwd,
+          runtime.cwd,
           readClipboardImage,
         )
         const queued =
           typeof payload === 'string'
             ? { text: payload, turnPolicy: 'queue' as const }
             : { ...payload, turnPolicy: 'queue' as const }
-        const engine = runtimeRef.current.engine
         const beforeLastEnd = engine.session.lastEnd
         const gen = engine.submitMessage(queued)
         while (true) {
           const next = await gen.next()
           if (next.done) {
+            if (ownsView()) liveEvents.flush()
             advanceLoop = shouldAdvanceLoop(next.value.reason)
             if (
               typeof engine.getFollowup === 'function' &&
@@ -382,7 +418,7 @@ export function App(props: AppProps) {
             ) {
               const flag = await runFollowupAfterSubmit({
                 engine,
-                store: runtimeRef.current.store,
+                store: runtime.store,
                 sessionId: engine.session.id,
                 beforeLastEnd,
               })
@@ -390,53 +426,60 @@ export function App(props: AppProps) {
             }
             break
           }
-          applyLiveEvent(next.value)
+          if (ownsView()) liveEvents.push(next.value)
         }
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        setRows((prev) => [...prev, { kind: 'error', message }])
-        loopRef.current = null
+        if (ownsView()) {
+          liveEvents.flush()
+          const message = error instanceof Error ? error.message : String(error)
+          commitRows((prev) => [...prev, { kind: 'error', message }])
+          loopRef.current = null
+        }
       } finally {
-        syncSession()
-        refreshDiff()
         busyRef.current = false
-        setBusy(false)
-        const leftover = runtimeRef.current.engine.drainSteering()
-        if (leftover.length > 0) void runTurn(leftover.join('\n'))
-        else if (!followupRan) {
-          const queued = takeQueued()
-          if (queued !== undefined) void runTurn(queued)
-          else if (advanceLoop) {
-            const looped = takeLoopTurn(loopRef.current)
-            loopRef.current = looped.next
-            if (looped.prompt !== undefined) void runTurn(looped.prompt)
-          } else {
-            loopRef.current = null
-            void runtimeRef.current.store
-              .peekAgentMail(runtimeRef.current.engine.session.id)
-              .then((mail) => {
-                if (mail.length > 0) void runTurn('[mailbox]')
+        if (activeRef.current) setBusy(false)
+        if (ownsView()) {
+          liveEvents.flush()
+          syncSession()
+          refreshDiff()
+          const leftover = engine.drainSteering()
+          if (leftover.length > 0) void runTurn(leftover.join('\n'))
+          else if (!followupRan) {
+            const queued = takeQueued()
+            if (queued !== undefined) void runTurn(queued)
+            else if (advanceLoop) {
+              const looped = takeLoopTurn(loopRef.current)
+              loopRef.current = looped.next
+              if (looped.prompt !== undefined) void runTurn(looped.prompt)
+            } else {
+              loopRef.current = null
+              void runtime.store.peekAgentMail(engine.session.id).then((mail) => {
+                if (ownsView() && mail.length > 0) void runTurn('[mailbox]')
               })
+            }
           }
         }
       }
     },
-    [syncSession, refreshDiff, applyLiveEvent, takeQueued],
+    [commitRows, liveEvents, refreshDiff, syncSession, takeQueued],
   )
 
   const applyResume = useCallback(
     async (id: string) => {
       try {
         const next = await resumeRuntime(runtimeRef.current, id)
-        if (props.onRuntimeChanged?.(next) === false) {
+        if (!activeRef.current || props.onRuntimeChanged?.(next) === false) {
           await next.engine.close()
           return
         }
+        liveEvents.discard()
         runtimeRef.current = next
         bindAsk()
-        setRows(rowsFromMessages((await next.store.loadSession(id)).messages))
+        const { messages } = await next.store.loadSession(id)
+        if (!activeRef.current || runtimeRef.current !== next) return
+        commitRows(() => rowsFromMessages(messages))
         setTodos(next.engine.session.todos ?? loadTodos(next.cwd))
-        setTasks(next.engine.tasks.list())
+        syncTasks()
         followTranscript()
         setExpandedIds(new Set())
         setLastAssembleInput(0)
@@ -448,7 +491,7 @@ export function App(props: AppProps) {
         setNotice(message)
       }
     },
-    [syncSession, bindAsk, followTranscript, replayPending, props.onRuntimeChanged],
+    [bindAsk, commitRows, followTranscript, liveEvents, replayPending, syncSession, syncTasks, props.onRuntimeChanged],
   )
 
   const submitLine = useCallback(
@@ -464,13 +507,16 @@ export function App(props: AppProps) {
       if (parsed.type === 'prompt') {
         if (parsed.text === '') {
           if (!readClipboardImage()) return
+          followTranscript()
           void runTurn('')
           return
         }
+        followTranscript()
         const bang = parseBangLine(parsed.text)
         if (bang.kind === 'bash') {
           const result = runBangCommand(bang.command, runtimeRef.current.cwd)
-          setRows((prev) => [
+          liveEvents.flush()
+          commitRows((prev) => [
             ...prev,
             { kind: 'user', text: parsed.text },
             { kind: 'status', message: result.text || `exit ${result.code}` },
@@ -484,7 +530,8 @@ export function App(props: AppProps) {
         runtime: () => runtimeRef.current,
         notice: setNotice,
         onBranched(messages) {
-          setRows(rowsFromMessages(messages))
+          liveEvents.discard()
+          commitRows(() => rowsFromMessages(messages))
           followTranscript()
           setExpandedIds(new Set())
         },
@@ -524,9 +571,10 @@ export function App(props: AppProps) {
                 return
               }
               const current = runtimeRef.current
-              setRows([])
+              liveEvents.discard()
+              commitRows(() => [])
               setTodos(current.engine.session.todos ?? loadTodos(current.cwd))
-              setTasks(current.engine.tasks.list())
+              syncTasks()
               followTranscript()
               setExpandedIds(new Set())
               setLastAssembleInput(0)
@@ -609,7 +657,8 @@ export function App(props: AppProps) {
               return
             }
             const result = runBangCommand(parsed.arg, runtimeRef.current.cwd)
-            setRows((prev) => [
+            liveEvents.flush()
+            commitRows((prev) => [
               ...prev,
               { kind: 'user', text: `!${parsed.arg}` },
               { kind: 'status', message: result.text || `exit ${result.code}` },
@@ -638,15 +687,13 @@ export function App(props: AppProps) {
         }
       })
     },
-    [applyResume, applyDiffView, closeDiff, exit, followTranscript, replaceDraft, runTurn],
+    [applyResume, applyDiffView, closeDiff, commitRows, exit, followTranscript, liveEvents, replaceDraft, runTurn, syncTasks],
   )
 
   useEffect(() => {
-    const id = setInterval(() => {
-      setTasks(runtimeRef.current.engine.tasks.list())
-    }, 500)
+    const id = setInterval(syncTasks, 500)
     return () => clearInterval(id)
-  }, [])
+  }, [syncTasks])
 
   useEffect(() => {
     let cancelled = false
@@ -941,7 +988,6 @@ export function App(props: AppProps) {
 
     if (key.return) {
       replaceDraft(promptDraft())
-      followTranscript()
       submitLine(draft.text)
       return
     }
@@ -1109,6 +1155,14 @@ function lastToolId(rows: TranscriptRow[]): string | undefined {
     if (row?.kind === 'tool') return row.id
   }
   return undefined
+}
+
+function sameDisplayedTasks(current: TaskSnapshot[], next: TaskSnapshot[]): boolean {
+  return current.length === next.length && current.every((task, index) => {
+    const update = next[index]
+    return update !== undefined && task.id === update.id &&
+      task.status === update.status && task.description === update.description
+  })
 }
 
 function ResumePicker(props: { sessions: SessionRecord[]; index: number }) {

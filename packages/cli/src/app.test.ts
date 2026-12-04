@@ -102,7 +102,8 @@ describe('app module', () => {
       const sent: string[] = []
       engine.submitMessage = async function* (message) {
         sent.push(typeof message === 'string' ? message : message.text ?? '')
-        yield { type: 'text_delta', text: 'Editor test response' }
+        yield { type: 'text_delta', text: 'Editor test ' }
+        yield { type: 'text_delta', text: 'response' }
         return { reason: 'completed' }
       }
       const input = new PassThrough()
