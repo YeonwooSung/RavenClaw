@@ -1,0 +1,49 @@
+import type { RoundEnd } from '../types'
+
+export interface ResearchTurnStart {
+  sessionId: string
+  turnId: string
+  requestMessageId: string
+  projectId: string
+  version: string
+  startedAt: number
+}
+
+export interface ResearchTurnHandle {
+  sessionId: string
+  turnId: string
+  generation: number
+}
+
+export interface ResearchModelAttempt {
+  round: number
+  attempt: number
+  model: string
+  outcome: 'completed' | 'retry' | 'fallback' | 'cancelled' | 'failed' | 'output_escalated' | 'context_retry'
+}
+
+export interface ResearchToolResult {
+  round: number
+  tool: string
+  outcome: 'success' | 'permission_denied' | 'cancelled' | 'execution_error'
+  executed: boolean
+}
+
+export interface ResearchTurnObserver {
+  startTurn(input: Omit<ResearchTurnStart, 'projectId' | 'version'>): ResearchTurnHandle | undefined
+  modelAttempt(handle: ResearchTurnHandle, event: ResearchModelAttempt): void
+  toolResult(handle: ResearchTurnHandle, event: ResearchToolResult): void
+  finishTurn(handle: ResearchTurnHandle, reason: RoundEnd['reason'], endedAt: number): void
+  clearSession(sessionId: string): void
+}
+
+export interface ResearchReport {
+  startedTurns: number
+  toolTurns: number
+  repeatedFailureTurns: number
+  unknownTurns: number
+  endReasons: Partial<Record<RoundEnd['reason'], number>>
+  toolOutcomes: Partial<Record<ResearchToolResult['outcome'], number>>
+  modelOutcomes: Partial<Record<ResearchModelAttempt['outcome'], number>>
+  samples: Array<{ sessionId: string; turnId: string }>
+}

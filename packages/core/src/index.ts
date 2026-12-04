@@ -43,6 +43,8 @@ export { resumeSession } from './session/resume'
 export { rebuildMessagesFts, searchMessages } from './session/search'
 export type { MessageSearchHit } from './session/search'
 export { ensureHomeDir, ravenclawHome } from './home'
+export { openResearchStore, RESEARCH_RETENTION_MS, type ResearchStore } from './research/store'
+export type { ResearchReport, ResearchTurnObserver } from './research/types'
 export { openRavenclawLog, wrapSessionEngineLog, RAVENCLAW_LOG_MAX_BYTES } from './log'
 export type { RavenclawLog, RavenclawLogEvent, WrapSessionEngineLogOpts } from './log'
 export {
