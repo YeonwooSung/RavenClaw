@@ -17,6 +17,7 @@ export interface ResearchTurnHandle {
 
 export interface ResearchModelAttempt {
   round: number
+  /** One-based ordinal across all model attempts in the turn, including grace. */
   attempt: number
   model: string
   outcome: 'completed' | 'retry' | 'fallback' | 'cancelled' | 'failed' | 'output_escalated' | 'context_retry'

@@ -267,8 +267,8 @@ describe('research recording', () => {
     expect(seen.attempts).toEqual([
       { round: 1, attempt: 1, model: 'dummy', outcome: 'fallback' },
       { round: 1, attempt: 2, model: 'fallback', outcome: 'completed' },
-      { round: 2, attempt: 1, model: 'fallback', outcome: 'completed' },
-      { round: 3, attempt: 1, model: 'fallback', outcome: 'completed' },
+      { round: 2, attempt: 3, model: 'fallback', outcome: 'completed' },
+      { round: 3, attempt: 4, model: 'fallback', outcome: 'completed' },
     ])
     expect(seen.tools).toEqual([
       { round: 1, tool: 'Echo', outcome: 'permission_denied', executed: false },
@@ -302,6 +302,33 @@ describe('research recording', () => {
       { round: 1, attempt: 2, model: 'dummy', outcome: 'completed' },
     ])
     expect(seen.endings).toEqual(['completed'])
+  })
+
+  test('gives the final grace attempt a distinct ordinal when it shares the tool round number', async () => {
+    const store = createMemoryStore()
+    const session = makeSession()
+    await store.createSession(session)
+    const seen = observeResearch()
+    const provider = createFakeProvider([
+      toolThenStop('first', 'Echo', { text: 'one' }),
+      toolThenStop('last', 'Echo', { text: 'two' }),
+      textThenStop('final answer'),
+    ])
+    const echo = createAskEcho()
+    const engine = await createSessionEngine({
+      ...engineOpts({ provider, store, session, tools: [echo] }),
+      askUser: async () => 'allow',
+      maxRounds: 2,
+      research: seen.observer,
+    })
+
+    expect(await finish(engine.submitMessage('use tools'))).toEqual({ reason: 'max_rounds', round: 2 })
+    expect(echo.executeCount).toBe(2)
+    expect(seen.attempts.map(({ round, attempt }) => [round, attempt])).toEqual([
+      [1, 1],
+      [2, 2],
+      [2, 3],
+    ])
   })
 
   test('leaves abandoned turns open and records explicit cancellation', async () => {

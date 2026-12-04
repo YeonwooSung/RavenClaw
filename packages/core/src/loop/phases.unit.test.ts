@@ -187,6 +187,7 @@ function state(over: Partial<LoopState> = {}): LoopState {
     overflowCompacted: false,
     lastStopReason: null,
     fallbackUsed: false,
+    modelAttempts: 0,
     outputEscalated: false,
     outputNudges: 0,
     schemaNudges: 0,

@@ -28,6 +28,7 @@ export async function* queryLoop(
     overflowCompacted: false,
     lastStopReason: null,
     fallbackUsed: false,
+    modelAttempts: 0,
     outputEscalated: false,
     outputNudges: 0,
     schemaNudges: 0,

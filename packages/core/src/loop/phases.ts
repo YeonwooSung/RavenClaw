@@ -66,6 +66,7 @@ export interface LoopState extends QueryLoopOptions {
   overflowCompacted: boolean
   lastStopReason: string | null
   fallbackUsed: boolean
+  modelAttempts: number
   outputEscalated: boolean
   outputNudges: number
   schemaNudges: number
@@ -522,7 +523,6 @@ export async function* streamModel(
   const baseMs = 500
   let compactRetried = false
   let current = req
-  let attemptNumber = 0
 
   for (let attempt = 0; attempt < maxTries; attempt++) {
     if (state.turn.abort.signal.aborted) {
@@ -538,7 +538,7 @@ export async function* streamModel(
     state.lastStopReason = null
 
     const model = current.model
-    const recordedAttempt = ++attemptNumber
+    const recordedAttempt = ++state.modelAttempts
     const recordAttempt = (outcome: ResearchModelAttempt['outcome']) => {
       state.research?.modelAttempt({ round: state.turn.round, attempt: recordedAttempt, model, outcome })
     }
