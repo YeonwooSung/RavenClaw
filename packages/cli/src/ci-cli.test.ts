@@ -1,19 +1,22 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdirSync, existsSync } from 'node:fs'
+import { mkdirSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createSqliteStore, type SessionStore } from '@ravenclaw/core'
+import { newSessionRecord } from './engine'
 
 const cli = fileURLToPath(new URL('./index.ts', import.meta.url))
 
 async function raven(
   args: string[],
-  opts?: { cwd?: string; home?: string },
+  opts?: { cwd?: string; home?: string; input?: string },
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const home = opts?.home ?? join(tmpdir(), `raven-ci-home-${Date.now()}-${Math.random()}`)
   mkdirSync(home, { recursive: true })
   const proc = Bun.spawn([process.execPath, cli, ...args], {
     cwd: opts?.cwd ?? process.cwd(),
+    ...(opts?.input === undefined ? {} : { stdin: new Blob([opts.input]) }),
     stdout: 'pipe',
     stderr: 'pipe',
     env: { ...process.env, RAVENCLAW_HOME: home },
@@ -47,6 +50,27 @@ describe('no-key CLI (CI smoke)', () => {
     const result = await raven(['sessions'])
     expect(result.code).toBe(0)
     expect(result.stdout).toContain('no sessions')
+  })
+
+  test('resume opens a saved session and /quit exits successfully', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'raven-ci-resume-'))
+    try {
+      const store = createSqliteStore(join(home, 'state.db')) as SessionStore & { close(): void }
+      const session = newSessionRecord({ cwd: home, model: 'llama3.2', permissionMode: 'default' })
+      try {
+        await store.createSession(session)
+      } finally {
+        store.close()
+      }
+      const result = await raven(['resume', session.id, '--provider', 'ollama', '--bare', '--tui', 'opentui'], {
+        cwd: home, home, input: '/quit\n',
+      })
+      expect(result.stderr).toBe('')
+      expect(result.code).toBe(0)
+      expect(result.stdout).toContain(`resumed ${session.id.slice(0, 8)}`)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 
   test('config prints redacted defaults', async () => {
