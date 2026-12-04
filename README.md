@@ -247,6 +247,8 @@ eval "$(bun run raven completions zsh)"
 Ink is the default. OpenTUI is `--tui opentui`.
 When you exit, Raven prints the `raven resume <session-id>` command for the
 session you had open.
+On an interactive ANSI terminal, Ink uses the alternate screen and repaints
+changed rows. Use the transcript keys below to navigate while it is open.
 
 In Ink, type `/` to browse commands. Use ↑↓ to select, Tab to complete, and
 Enter to submit. Use Ctrl+J to insert a newline, ←→ to move the cursor, and

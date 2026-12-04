@@ -43,6 +43,7 @@ import { handlePairingCli } from './pairing'
 import { runEvalCmd } from './eval-cmd'
 import { runChatGptAuthCommand } from './chatgpt-cmd'
 import { runResearchCommand } from './research-command'
+import { canPaintFrames, openTerminalFrame } from './terminal-frame'
 
 export { parseArgv } from './args'
 export { CLI_VERSION, HELP_TEXT, formatVersion } from './help'
@@ -448,21 +449,32 @@ async function runInteractive(
       ? await (runtime.store.loadMessages?.(runtime.engine.session.id) ??
         runtime.store.loadSession(runtime.engine.session.id).then((loaded) => loaded.messages))
       : []
-    const instance = render(createElement(App, {
-      runtime,
-      initialMessages,
-      onRuntimeChanged(next) {
-        if (exited) return false
-        current = next
-        return true
-      },
-    }))
-    await instance.waitUntilExit()
+    const env = process.env
+    const remoteMultiplexer = (env.SSH_CONNECTION || env.SSH_TTY || env.MOSH_IP) && (env.TMUX || env.STY || env.ZELLIJ)
+    const screen = canPaintFrames(process.stdin, process.stdout, env)
+      ? openTerminalFrame(process.stdout, !remoteMultiplexer)
+      : undefined
+    try {
+      const instance = render(createElement(App, {
+        runtime,
+        initialMessages,
+        onRuntimeChanged(next) {
+          if (exited) return false
+          current = next
+          return true
+        },
+      }), screen ? { stdout: screen.stdout, debug: true, patchConsole: false } : undefined)
+      await instance.waitUntilExit()
+    } finally {
+      screen?.close()
+    }
   } finally {
     exited = true
     await current.engine.close()
   }
-  process.stdout.write(formatResumeHint(current.engine.session.id, tui, flags))
+  await new Promise<void>((resolve) => {
+    process.stdout.write(formatResumeHint(current.engine.session.id, tui, flags), () => resolve())
+  })
   return 0
 }
 
