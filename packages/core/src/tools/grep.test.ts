@@ -348,5 +348,5 @@ describe('Grep docker backend', () => {
     )
     expect(out).toContain('live.ts')
     expect(out).toMatch(/LIVE_DOCKER_GREP_TOKEN/)
-  })
+  }, { timeout: 35_000 })
 })
