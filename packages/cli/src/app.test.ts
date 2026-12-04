@@ -15,7 +15,7 @@ describe('app module', () => {
     expect(typeof mod.App).toBe('function')
   })
 
-  test('renders the ChatGPT plan status line on first paint', async () => {
+  test('renders the ChatGPT plan status line and exits on Ctrl+C', async () => {
     const home = mkdtempSync(join(tmpdir(), 'raven-ink-'))
     try {
       const config = loadConfig({ home, flags: { provider: 'ollama', bare: true } })
@@ -24,11 +24,21 @@ describe('app module', () => {
       const ask = createAskBridge()
       const base = { config, provider, store, ask, cwd: home, lockHolderId: 'ink-test', lockHolderName: 'tui' as const }
       const { engine } = await openEngine({ ...base, askUser: ask.ask, funding: 'chatgpt_plan', tools: [] })
-      const stdin = Object.assign(new PassThrough(), {
+      const input = new PassThrough()
+      const rawModeReady = new Promise<void>((resolve) => input.once('raw-mode-ready', resolve))
+      const resume = input.resume.bind(input)
+      let reading = false
+      const stdin = Object.assign(input, {
         isTTY: true,
-        setRawMode() {},
+        setRawMode(enabled: boolean) {
+          if (enabled) input.emit('raw-mode-ready')
+        },
         ref() {},
         unref() {},
+        resume() {
+          reading = true
+          return resume()
+        },
       }) as unknown as NodeJS.ReadStream
       const stdout = Object.assign(new PassThrough(), { columns: 120 }) as unknown as NodeJS.WriteStream
       let output = ''
@@ -36,8 +46,17 @@ describe('app module', () => {
       const instance = render(createElement(App, { runtime: { ...base, engine } }), {
         stdin, stdout, debug: true, patchConsole: false,
       })
+      const waitUntilExit = instance.waitUntilExit()
       try {
         expect(output).toContain('ChatGPT plan')
+        const onInterrupt = rawModeReady.then(async () => {
+          expect(reading).toBe(true)
+          input.write('\u0003')
+          await waitUntilExit
+          return true
+        })
+        const exited = await Promise.race([onInterrupt, Bun.sleep(1000).then(() => false)])
+        expect(exited).toBe(true)
       } finally {
         instance.unmount()
         await engine.close()

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Box, Text, useApp, useInput } from 'ink'
+import { Box, Text, useApp, useInput, useStdin } from 'ink'
 import {
   createJsonCronStore,
   cyclePermissionMode,
@@ -79,6 +79,7 @@ type PendingAsk = {
 
 export function App(props: AppProps) {
   const { exit } = useApp()
+  const { stdin } = useStdin()
   const runtimeRef = useRef(props.runtime)
   const queueRef = useRef(createMessageQueue())
   const busyRef = useRef(false)
@@ -780,6 +781,11 @@ export function App(props: AppProps) {
     }
     if (input) setDraft((value) => value + input)
   })
+
+  useEffect(() => {
+    // Bun 1.1.29 can leave the TTY idle after useInput attaches its readable listener.
+    if (stdin.isTTY) stdin.resume()
+  }, [stdin])
 
   const compactSoon = nearCompact({
     estimatedTokens: lastAssembleInput,
