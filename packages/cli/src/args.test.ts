@@ -325,6 +325,17 @@ describe('parseArgv', () => {
     })
   })
 
+  test('research accepts a report window without adding it to the subcommand', () => {
+    const expected = { cmd: 'research', prompt: 'report', researchSince: '7d', flags: {} }
+    expect(parseArgv(['research', 'report', '--since', '7d'])).toEqual(expected)
+    expect(parseArgv(['research', 'report', '--since=7d'])).toEqual(expected)
+    expect(parseArgv(['research', 'purge', 'session-id'])).toEqual({
+      cmd: 'research', prompt: 'purge session-id', flags: {},
+    })
+    expect(() => parseArgv(['research', 'report', '--since'])).toThrow('--since requires a value')
+    expect(() => parseArgv(['search', '--since=7d', 'text'])).toThrow('unknown flag: --since')
+  })
+
   test('--help and -h select the help command', () => {
     expect(parseArgv(['--help'])).toEqual({ cmd: 'help', flags: {} })
     expect(parseArgv(['-h'])).toEqual({ cmd: 'help', flags: {} })

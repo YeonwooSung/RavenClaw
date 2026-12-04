@@ -64,6 +64,7 @@ import {
   createMemoryTool,
   createStructuredOutputTool,
   enterSessionWorktree,
+  getSessionWorktree,
   addDirectory,
   getAgentDefinition,
   getModelProfile,
@@ -100,6 +101,7 @@ import { probeEntitlement, type Entitlement } from '@ravenclaw/ads'
 import { includedCapReached, tryRecordIncludedSession } from './included-usage'
 import { loadConfiguredMcpTools, type McpSpawnFn } from './mcp'
 import { applyAuxCompactPolicy, byokProviderFactory, providerKindFromModelId } from './aux'
+import { createSessionResearch, researchDbPath, sessionResearchEnabled } from './research-runtime'
 
 export type IncludedAccess =
   | {
@@ -398,6 +400,7 @@ export interface CliRuntimeBase {
   lockHolderName: SessionLockHolderName
   verifyOnStop?: boolean
   askUserHost?: boolean
+  sessionResearch?: { enabled: boolean; path: string }
   /** One per opened engine; `/model` resolves through it. */
   modelResolver?: ModelResolver
   /** `config.model` at boot; the global contextWindow override stays on it. */
@@ -424,6 +427,7 @@ export async function openEngine(opts: {
   verifyOnStop?: boolean
   askUserHost?: boolean
   backgroundReview?: boolean
+  sessionResearch?: CliRuntimeBase['sessionResearch']
   configuredModel?: string
   /** Kind `provider` was built with. Default: `config.provider`. */
   liveKind?: ProviderKind
@@ -640,6 +644,16 @@ async function finishOpenEngine(
     }
   }
   const log = openRavenclawLog(opts.config.home)
+  const research = opts.sessionResearch !== undefined && session.parentSessionId === undefined
+    ? createSessionResearch({
+      ...opts.sessionResearch,
+      projectCwd: () => getSessionWorktree(session.id)?.originalCwd
+        ?? session.job?.originalCwd
+        ?? session.cwd,
+      logError: (event) => log.write(event),
+    })
+    : undefined
+  if (research) engineOpts.research = research
   for (const err of mcpErrors) {
     log.write({
       type: 'mcp_load_error',
@@ -648,7 +662,7 @@ async function finishOpenEngine(
     })
   }
   return {
-    engine: attachRavenclawLog(await createSessionEngine(engineOpts), log),
+    engine: attachRavenclawLog(await createSessionEngine(engineOpts), log, research),
     mcpCloser,
     askQuestions,
     mcpErrors,
@@ -875,6 +889,7 @@ export async function bootCli(
     | 'verifyOnStop'
     | 'askUserHost'
     | 'configuredModel'
+    | 'sessionResearch'
   > = {
     hasPaidCapacityPlan: paid,
     configuredModel: config.model,
@@ -885,6 +900,9 @@ export async function bootCli(
   if (opts.surface !== undefined) extras.surface = opts.surface
   if (opts.flags.verifyOnStop === true) extras.verifyOnStop = true
   if ((opts.surface ?? 'interactive') !== 'headless') extras.askUserHost = true
+  if (lockHolderName === 'tui' && opts.surface !== 'headless') {
+    extras.sessionResearch = { enabled: sessionResearchEnabled(home), path: researchDbPath() }
+  }
   if (access.admitted && access.remainingSessions !== undefined) {
     extras.remainingSessions = access.remainingSessions
   }
@@ -904,6 +922,7 @@ export async function bootCli(
   }
   if (opts.tools !== undefined) engineOpts.tools = opts.tools
   if (opts.maxRounds !== undefined) engineOpts.maxRounds = opts.maxRounds
+  if (extras.sessionResearch !== undefined) engineOpts.sessionResearch = extras.sessionResearch
   if ((opts.surface ?? 'interactive') !== 'headless' || opts.flags.verifyOnStop === true) {
     engineOpts.verifyOnStop = true
   }
@@ -1002,6 +1021,7 @@ export async function resumeRuntime(
     lockHolderId,
     lockHolderName,
     skipLock: true,
+    ...(runtime.sessionResearch !== undefined ? { sessionResearch: runtime.sessionResearch } : {}),
     ...(runtime.configuredModel !== undefined ? { configuredModel: runtime.configuredModel } : {}),
     ...((runtime.surface ?? 'interactive') !== 'headless' || runtime.verifyOnStop === true
       ? { verifyOnStop: true }
@@ -1081,6 +1101,7 @@ export async function openNewSession(
     session,
     lockHolderId,
     lockHolderName,
+    ...(runtime.sessionResearch !== undefined ? { sessionResearch: runtime.sessionResearch } : {}),
     ...(runtime.configuredModel !== undefined ? { configuredModel: runtime.configuredModel } : {}),
     ...((runtime.surface ?? 'interactive') !== 'headless' || runtime.verifyOnStop === true
       ? { verifyOnStop: true }
@@ -1175,7 +1196,11 @@ export function parsePermissionMode(raw: string): PermissionMode | undefined {
   return undefined
 }
 
-function attachRavenclawLog(engine: SessionEngine, log: RavenclawLog): SessionEngine {
+function attachRavenclawLog(
+  engine: SessionEngine,
+  log: RavenclawLog,
+  research?: ReturnType<typeof createSessionResearch>,
+): SessionEngine {
   return {
     get session() {
       return engine.session
@@ -1187,7 +1212,7 @@ function attachRavenclawLog(engine: SessionEngine, log: RavenclawLog): SessionEn
       return engine.fileHistory
     },
     submitMessage(input) {
-      return withPreventSleep(logSubmit(engine.submitMessage(input), engine.session.id, log))
+      return withPreventSleep(logSubmit(engine.submitMessage(input), engine.session.id, log, research))
     },
     applyAskAnswer(callId, answer) {
       return engine.applyAskAnswer(callId, answer)
@@ -1241,6 +1266,7 @@ function attachRavenclawLog(engine: SessionEngine, log: RavenclawLog): SessionEn
       try {
         await engine.close(closeOpts)
       } finally {
+        research?.close()
         log.close()
       }
     },
@@ -1262,7 +1288,9 @@ async function* logSubmit(
   gen: AsyncGenerator<StreamEvent, RoundEnd>,
   sessionId: string,
   log: RavenclawLog,
+  research?: ReturnType<typeof createSessionResearch>,
 ): AsyncGenerator<StreamEvent, RoundEnd> {
+  research?.prepare()
   const end = yield* gen
   log.write({ type: 'round_end', sessionId, reason: end.reason })
   if (end.reason === 'persist_failed' || end.reason === 'results_persist_failed') {
@@ -1273,6 +1301,8 @@ async function* logSubmit(
       ...(error !== undefined ? { error } : {}),
     })
   }
+  const warning = research?.takeWarning()
+  if (warning !== undefined) yield { type: 'status', message: warning }
   return end
 }
 

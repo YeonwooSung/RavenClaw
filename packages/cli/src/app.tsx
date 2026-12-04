@@ -483,7 +483,9 @@ export function App(props: AppProps) {
               setExpandedIds(new Set())
               setLastAssembleInput(0)
               syncSession()
-              setNotice(`cleared session ${shortSessionId(current.engine.session.id)}`)
+              setNotice(result.notice === 'session cleared'
+                ? `cleared session ${shortSessionId(current.engine.session.id)}`
+                : result.notice)
             })()
             return
           case 'loop': {

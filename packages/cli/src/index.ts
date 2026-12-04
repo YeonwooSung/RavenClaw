@@ -41,6 +41,7 @@ import { runDiscord } from './discord/run'
 import { handlePairingCli } from './pairing'
 import { runEvalCmd } from './eval-cmd'
 import { runChatGptAuthCommand } from './chatgpt-cmd'
+import { runResearchCommand } from './research-command'
 
 export { parseArgv } from './args'
 export { CLI_VERSION, HELP_TEXT, formatVersion } from './help'
@@ -68,6 +69,13 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     return 0
   }
   if (parsed.cmd === 'auth') return runChatGptAuthCommand(parsed.prompt)
+
+  if (parsed.cmd === 'research') {
+    const result = runResearchCommand(parsed.prompt, { since: parsed.researchSince })
+    const stream = result.code === 0 ? process.stdout : process.stderr
+    stream.write(`${result.text}\n`)
+    return result.code
+  }
 
   if (parsed.cmd === 'resume' && (parsed.prompt === undefined || parsed.prompt.trim() === '')) {
     parsed = { ...parsed, cmd: 'sessions' }

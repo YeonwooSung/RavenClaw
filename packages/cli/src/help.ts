@@ -34,6 +34,9 @@ Usage:
   raven discord
   raven pairing [list|approve <code>|revoke discord <userId>]
   raven eval [dir]
+  raven research status
+  raven research report [--since <days>d]
+  raven research purge <session-id>
   raven --help
   raven --version
 
@@ -65,6 +68,7 @@ Commands:
   discord       Discord Gateway bot (allowlist + DM pairing)
   pairing       Approve or revoke Discord DM pairing (no API key)
   eval          In-process fixture gates (no model; default core fixtures)
+  research      Inspect local experimental session records or purge a session
 
 Options:
   --provider <anthropic|openai_compat|ollama|vllm|orcarouter|chatgpt_plan>

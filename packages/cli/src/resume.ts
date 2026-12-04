@@ -5,6 +5,7 @@ import {
   type SessionRecord,
 } from '@ravenclaw/core'
 import { join } from 'node:path'
+import { deleteSessionResearch } from './research-command'
 
 function openStore(home: string) {
   return createSqliteStore(join(home, 'state.db')) as ReturnType<typeof createSqliteStore> & {
@@ -161,7 +162,7 @@ export async function exportCliSession(
 
 export async function deleteCliSession(
   prefix: string,
-  opts?: { home?: string },
+  opts?: { home?: string; researchPath?: string },
 ): Promise<{ id: string } | { error: string }> {
   const id = prefix.trim()
   if (id === '') return { error: 'usage: raven rm <session-id>' }
@@ -171,6 +172,13 @@ export async function deleteCliSession(
     const resolved = await resolveSessionId(store, id)
     if (typeof resolved !== 'string') return resolved
     await store.deleteSession(resolved)
+    try {
+      deleteSessionResearch(resolved, opts?.researchPath)
+    } catch {
+      return {
+        error: `Deleted session ${resolved}, but could not delete its research records.\nRetry with raven research purge ${resolved}`,
+      }
+    }
     return { id: resolved }
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) }

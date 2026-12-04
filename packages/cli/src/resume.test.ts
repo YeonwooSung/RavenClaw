@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdirSync } from 'node:fs'
+import { Database } from 'bun:sqlite'
+import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createSqliteStore, type SessionRecord } from '@ravenclaw/core'
+import { createSqliteStore, openResearchStore, type SessionRecord } from '@ravenclaw/core'
 import {
   formatMessageLine,
   formatResumeSessionLine,
@@ -15,6 +16,7 @@ import {
   showCliSession,
   titleCliSession,
 } from './resume'
+import { runResearchCommand } from './research-command'
 
 function session(over: Partial<SessionRecord> = {}): SessionRecord {
   return {
@@ -147,11 +149,50 @@ describe('deleteCliSession', () => {
     await store.upsertSession(rec)
     store.close()
 
-    const deleted = await deleteCliSession('rmid0000', { home })
+    const deleted = await deleteCliSession('rmid0000', { home, researchPath: join(home, 'research.db') })
     expect(deleted).toEqual({ id: 'rmid00001234' })
     expect(await showCliSession('rmid0000', { home })).toEqual({
       error: 'session not found: rmid0000',
     })
+  })
+
+  test('partial research deletion gives the full ID and can be retried after state deletion', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'raven-rm-research-'))
+    const id = 'full-session-id'
+    const state = createSqliteStore(join(home, 'state.db')) as ReturnType<
+      typeof createSqliteStore
+    > & { close(): void }
+    await state.upsertSession(session({ id }))
+    state.close()
+
+    const researchPath = join(home, 'research.db')
+    const research = openResearchStore(researchPath)!
+    const turn = {
+      sessionId: id, turnId: 'turn', requestMessageId: 'request',
+      projectId: 'project', version: 'test', startedAt: Date.now(),
+    }
+    research.startTurn(turn)
+    const lock = new Database(researchPath)
+    lock.run('BEGIN IMMEDIATE')
+
+    try {
+      const result = await deleteCliSession('full-session', { home, researchPath })
+      expect(result).toEqual({
+        error: `Deleted session ${id}, but could not delete its research records.\nRetry with raven research purge ${id}`,
+      })
+      expect(await showCliSession(id, { home })).toEqual({ error: `session not found: ${id}` })
+    } finally {
+      lock.run('ROLLBACK')
+      lock.close()
+    }
+
+    try {
+      expect(runResearchCommand(`purge ${id}`, { path: researchPath }).code).toBe(0)
+      expect(research.report(0).startedTurns).toBe(0)
+      expect(research.startTurn({ ...turn, turnId: 'later' })).toBeUndefined()
+    } finally {
+      research.close()
+    }
   })
 })
 

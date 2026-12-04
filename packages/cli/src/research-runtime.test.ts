@@ -1,0 +1,176 @@
+import { afterEach, beforeEach, expect, test } from 'bun:test'
+import { Database } from 'bun:sqlite'
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  createMemoryStore,
+  defaultConfig,
+  getModelProfile,
+  openRavenclawLog,
+  openResearchStore,
+  type Provider,
+} from '@ravenclaw/core'
+import { bootCli, openEngine } from './engine'
+import {
+  createSessionResearch,
+  lastSessionResearchError,
+  sessionResearchEnabled,
+} from './research-runtime'
+
+const FLAG = 'RAVENCLAW_EXPERIMENT_SESSION_COLLECT'
+let home: string
+let originalFlag: string | undefined
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'raven-research-runtime-'))
+  originalFlag = process.env[FLAG]
+  delete process.env[FLAG]
+})
+
+afterEach(() => {
+  if (originalFlag === undefined) delete process.env[FLAG]
+  else process.env[FLAG] = originalFlag
+  rmSync(home, { recursive: true, force: true })
+})
+
+test('requires exact true and honors even an empty process override', () => {
+  expect(sessionResearchEnabled(home)).toBe(false)
+  writeFileSync(join(home, '.env'), `${FLAG}=true\n`)
+  expect(sessionResearchEnabled(home)).toBe(true)
+  for (const value of ['', 'false', 'TRUE', '1']) {
+    process.env[FLAG] = value
+    expect(sessionResearchEnabled(home)).toBe(false)
+  }
+  writeFileSync(join(home, '.env'), `${FLAG}=false\n`)
+  process.env[FLAG] = 'true'
+  expect(sessionResearchEnabled(home)).toBe(true)
+})
+
+test('only TUI boot opts into research from the home configuration', async () => {
+  const previousRavenHome = process.env.RAVENCLAW_HOME
+  process.env.RAVENCLAW_HOME = home
+  try {
+    writeFileSync(join(home, 'config.yaml'), 'provider: ollama\n')
+    writeFileSync(join(home, '.env'), `${FLAG}=true\n`)
+    const options = { flags: {}, createSession: false, access: { admitted: false } } as const
+    const tui = await bootCli({ ...options, lockHolder: 'tui' })
+    const headless = await bootCli({ ...options, surface: 'headless', lockHolder: 'exec' })
+    expect(tui.sessionResearch?.enabled).toBe(true)
+    expect(headless.sessionResearch).toBeUndefined()
+  } finally {
+    if (previousRavenHome === undefined) delete process.env.RAVENCLAW_HOME
+    else process.env.RAVENCLAW_HOME = previousRavenHome
+  }
+})
+
+test('reports collection failures without leaking errors or preventing subsequent turns', () => {
+  const path = join(home, 'research.db')
+  mkdirSync(path, { recursive: true })
+  const log = openRavenclawLog(home)
+  const runtime = createSessionResearch({ enabled: true, projectCwd: () => home, path, logError: log.write })
+  try {
+    runtime.prepare()
+    expect(runtime.startTurn({
+      sessionId: 'session', turnId: 'failed', requestMessageId: 'request', startedAt: Date.now(),
+    })).toBeUndefined()
+    expect(runtime.takeWarning()).toContain('Session research recording failed')
+    expect(lastSessionResearchError(home)).toBe(true)
+
+    rmSync(path, { recursive: true })
+    const now = Date.now()
+    runtime.prepare()
+    const handle = runtime.startTurn({
+      sessionId: 'session', turnId: 'recovered', requestMessageId: 'request', startedAt: now,
+    })
+    expect(handle).toBeDefined()
+    if (handle) runtime.finishTurn(handle, 'completed', now)
+    const reader = openResearchStore(path, { create: false })
+    try {
+      expect(reader?.report(now).endReasons).toEqual({ completed: 1 })
+    } finally {
+      reader?.close()
+    }
+    expect(runtime.takeWarning()).toBeUndefined()
+  } finally {
+    runtime.close()
+    log.close()
+  }
+})
+
+test('records typed events through the CLI engine and clears earlier collection when disabled', async () => {
+  const path = join(home, 'research.db')
+  const store = createMemoryStore()
+  const defaultValues = defaultConfig()
+  const profile = getModelProfile(defaultValues.model)
+  const provider: Provider = {
+    id: 'research-runtime-test',
+    apiMode: 'openai_compat',
+    profile: () => profile,
+    async *stream() {
+      yield { type: 'thinking_delta', text: 'private reasoning' }
+      yield { type: 'text_delta', text: 'private response' }
+      yield { type: 'stop', reason: 'stop' }
+    },
+  }
+  const options = {
+    cwd: home,
+    config: { ...defaultValues, home, profile, env: {} },
+    provider,
+    store,
+    askUser: async () => 'deny' as const,
+    tools: [],
+  }
+  const consumeTurn = async (engine: Awaited<ReturnType<typeof openEngine>>['engine']) => {
+    const stream = engine.submitMessage('private user request')
+    while (true) {
+      const next = await stream.next()
+      if (next.done) {
+        expect(next.value.reason).toBe('completed')
+        return
+      }
+    }
+  }
+
+  const off = await openEngine({ ...options, sessionResearch: { enabled: false, path } })
+  try {
+    await consumeTurn(off.engine)
+    expect(existsSync(path)).toBe(false)
+  } finally {
+    await off.engine.close()
+  }
+
+  const on = await openEngine({ ...options, sessionResearch: { enabled: true, path } })
+  const session = on.engine.session
+  try {
+    await consumeTurn(on.engine)
+    const db = new Database(path, { readonly: true })
+    try {
+      const turns = db.query('SELECT * FROM turns').all()
+      expect(turns).toEqual([expect.objectContaining({
+        session_id: session.id, end_reason: 'completed',
+      })])
+      const attempts = db.query('SELECT model, outcome FROM model_attempts').all()
+      expect(attempts).toEqual([{ model: profile.id, outcome: 'completed' }])
+      expect(JSON.stringify({ turns, attempts })).not.toContain('private')
+      expect(JSON.stringify(turns)).not.toContain(home)
+    } finally {
+      db.close()
+    }
+  } finally {
+    await on.engine.close()
+  }
+
+  const reopened = await openEngine({ ...options, session, sessionResearch: { enabled: false, path } })
+  try {
+    expect((await reopened.engine.clearKeepId()).ok).toBe(true)
+    const reader = openResearchStore(path, { create: false })
+    try {
+      expect(reader?.report(0).startedTurns).toBe(0)
+    } finally {
+      reader?.close()
+    }
+  } finally {
+    await reopened.engine.close()
+  }
+})

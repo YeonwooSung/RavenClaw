@@ -46,12 +46,14 @@ export interface ParsedArgv {
     | 'discord'
     | 'pairing'
     | 'eval'
+    | 'research'
     | 'durable'
   prompt?: string
   json?: boolean
   all?: boolean
   project?: boolean
   path?: string
+  researchSince?: string
   flags: ConfigFlags
   tui?: TuiKind
 }
@@ -65,6 +67,7 @@ export function parseArgv(argv: string[]): ParsedArgv {
   let toolsPreset: HeadlessToolsPreset | undefined
   let path: string | undefined
   let sawPath = false
+  let researchSince: string | undefined
   const flags: ConfigFlags = {}
   const positional: string[] = []
 
@@ -120,6 +123,10 @@ export function parseArgv(argv: string[]): ParsedArgv {
         path = eq.value
         continue
       }
+      if (eq.key === 'since') {
+        researchSince = eq.value
+        continue
+      }
       applyFlag(flags, eq.key, eq.value)
       continue
     }
@@ -160,6 +167,15 @@ export function parseArgv(argv: string[]): ParsedArgv {
       } else {
         path = undefined
       }
+      continue
+    }
+    if (arg === '--since') {
+      const value = argv[i + 1]
+      if (value === undefined || value.startsWith('-')) {
+        throw new Error('--since requires a value')
+      }
+      researchSince = value
+      i++
       continue
     }
     if (
@@ -220,7 +236,8 @@ export function parseArgv(argv: string[]): ParsedArgv {
         arg === 'slack' ||
         arg === 'discord' ||
         arg === 'pairing' ||
-        arg === 'eval') &&
+        arg === 'eval' ||
+        arg === 'research') &&
       cmd === 'interactive' &&
       positional.length === 0
     ) {
@@ -236,6 +253,9 @@ export function parseArgv(argv: string[]): ParsedArgv {
   if (sawPath && (path === undefined || path === '')) {
     throw new Error('--path requires a value')
   }
+  if (researchSince !== undefined && cmd !== 'research') {
+    throw new Error('unknown flag: --since')
+  }
 
   if (cmd === 'exec' || cmd === 'durable' || cmd === 'smoke' || cmd === 'serve') flags.dontAsk = true
   if (flags.allowedTools === undefined && toolsPreset !== undefined) {
@@ -248,6 +268,7 @@ export function parseArgv(argv: string[]): ParsedArgv {
   if (project) out.project = true
   if (tui !== undefined) out.tui = tui
   if (path !== undefined) out.path = path
+  if (researchSince !== undefined) out.researchSince = researchSince
   if (positional.length > 0) out.prompt = positional.join(' ')
   return out
 }
