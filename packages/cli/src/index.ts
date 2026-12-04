@@ -2,18 +2,19 @@
 import { createInterface } from 'node:readline'
 import { createElement } from 'react'
 import { render } from 'ink'
-import { ensureHomeDir } from '@ravenclaw/core'
-import { parseArgv } from './args'
+import { ensureHomeDir, type ConfigFlags } from '@ravenclaw/core'
+import { parseArgv, type TuiKind } from './args'
 import { HELP_TEXT, formatVersion } from './help'
 import { runAcpStdio } from './acp-stdio'
 import { App } from './app'
-import { bootCli, resumeRuntime } from './engine'
+import { bootCli, resumeRuntime, type CliRuntime } from './engine'
 import { runExec } from './exec'
 import { SETUP_HINT, providerConfigured, runFirstRun } from './first-run'
 import { readSecretLine } from './secret-input'
 import {
   deleteCliSession,
   exportCliSession,
+  formatResumeHint,
   formatResumeSessionLine,
   listCliSessions,
   resolveCliSessionId,
@@ -129,14 +130,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       const booted = await bootCli({ flags: parsed.flags, createSession: false, lockHolder: 'tui' })
       const runtime = await resumeRuntime(booted, resolved)
       process.stdout.write(`resumed ${resolved.slice(0, 8)}\n`)
-      try {
-        if (parsed.tui === 'opentui') return await runOpenTuiApp(runtime)
-        const instance = render(createElement(App, { runtime }))
-        await instance.waitUntilExit()
-        return 0
-      } finally {
-        await runtime.engine.close?.()
-      }
+      return await runInteractive(runtime, parsed.tui ?? 'ink', parsed.flags, true)
     } catch (error) {
       process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
       return 1
@@ -432,20 +426,44 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       if (!(await promptFirstRun(home))) return 1
     }
     const runtime = await bootCli({ flags: parsed.flags, lockHolder: 'tui' })
-    try {
-      if (parsed.cmd === 'interactive' && parsed.tui === 'opentui') {
-        return await runOpenTuiApp(runtime)
-      }
-      const instance = render(createElement(App, { runtime }))
-      await instance.waitUntilExit()
-      return 0
-    } finally {
-      await runtime.engine.close?.()
-    }
+    return await runInteractive(runtime, parsed.tui ?? 'ink', parsed.flags)
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
     return 1
   }
+}
+
+async function runInteractive(
+  runtime: CliRuntime,
+  tui: TuiKind,
+  flags: ConfigFlags,
+  restoring = false,
+): Promise<number> {
+  if (tui === 'opentui') return await runOpenTuiApp(runtime, { resumeFlags: flags })
+
+  let current = runtime
+  let exited = false
+  try {
+    const initialMessages = restoring
+      ? await (runtime.store.loadMessages?.(runtime.engine.session.id) ??
+        runtime.store.loadSession(runtime.engine.session.id).then((loaded) => loaded.messages))
+      : []
+    const instance = render(createElement(App, {
+      runtime,
+      initialMessages,
+      onRuntimeChanged(next) {
+        if (exited) return false
+        current = next
+        return true
+      },
+    }))
+    await instance.waitUntilExit()
+  } finally {
+    exited = true
+    await current.engine.close()
+  }
+  process.stdout.write(formatResumeHint(current.engine.session.id, tui, flags))
+  return 0
 }
 
 async function promptFirstRun(home: string): Promise<boolean> {

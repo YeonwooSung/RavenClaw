@@ -33,7 +33,7 @@ export function windowedRows(
   if (selectedIndex !== undefined && selectedIndex < start) {
     start = Math.max(0, selectedIndex)
   }
-  return { rows: rows.slice(start), offset: start }
+  return { rows: rows.slice(start, start + window), offset: start }
 }
 
 export function isCompactTool(name: string): boolean {
@@ -73,7 +73,7 @@ export function visibleToolResult(
 ): string | undefined {
   const content = row.result?.content
   if (!content) return undefined
-  if (isCompactTool(row.name) && expandedIds?.has(row.id) !== true) return undefined
+  if (row.result?.ok && isCompactTool(row.name) && expandedIds?.has(row.id) !== true) return undefined
   return clipToolResult(content)
 }
 
@@ -218,25 +218,34 @@ function TranscriptItem(props: {
   const { row, selected } = props
   switch (row.kind) {
     case 'user':
-      return <Text inverse={selected}>{`you  ${row.text}`}</Text>
+      return (
+        <Box marginTop={1} flexDirection="column">
+          <Text bold color="cyan">You</Text>
+          <Text inverse={selected}>{row.text}</Text>
+        </Box>
+      )
     case 'assistant':
-      return <Text inverse={selected}>{row.text}</Text>
+      return <Box marginTop={1}><Text inverse={selected}>{row.text}</Text></Box>
     case 'thinking':
       return <Text dimColor inverse={selected}>{row.text}</Text>
     case 'tool': {
-      const compact = isCompactTool(row.name)
-      const mark = row.result ? (row.result.ok ? '✓' : '✗') : '•'
       const result = visibleToolResult(row, props.expandedIds)
+      const collapsed = result === undefined && Boolean(row.result?.ok && row.result.content)
+      const mark = row.result ? (row.result.ok ? '✓' : '✗') : '…'
       const header = (
-        <Text dimColor={compact} inverse={selected}>
-          {`${mark} ${formatToolRow(row.name, row.input)}`}
+        <Text inverse={selected}>
+          <Text color={row.result ? (row.result.ok ? 'green' : 'red') : 'cyan'}>{mark}</Text>
+          {` ${formatToolRow(row.name, row.input)}`}
+          {collapsed ? <Text dimColor>{selected ? '  (Ctrl+O to expand)' : '  …'}</Text> : null}
         </Text>
       )
       if (result === undefined) return header
       return (
         <Box flexDirection="column">
           {header}
-          <Text dimColor>{result}</Text>
+          <Box paddingLeft={2}>
+            {row.result?.ok ? <Text dimColor>{result}</Text> : <Text color="red">{result}</Text>}
+          </Box>
         </Box>
       )
     }

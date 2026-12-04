@@ -136,6 +136,10 @@ describe('visibleToolResult', () => {
     expect(visibleToolResult(toolRow('Bash', 'pending'))).toBeUndefined()
     expect(visibleToolResult(toolRow('Read', 'empty', ''))).toBeUndefined()
   })
+
+  test('shows failures from compact tools immediately', () => {
+    expect(visibleToolResult(toolRow('Read', 'failed', 'file not found', false))).toBe('file not found')
+  })
 })
 
 describe('windowedRows', () => {
@@ -157,6 +161,7 @@ describe('windowedRows', () => {
 
     const selected = windowedRows(many, 5)
     expect(selected.offset).toBe(5)
+    expect(selected.rows).toHaveLength(TRANSCRIPT_WINDOW)
     expect(selected.rows[0]?.kind === 'user' && selected.rows[0].text).toBe('u5')
   })
 })

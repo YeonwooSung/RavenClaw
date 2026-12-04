@@ -19,7 +19,7 @@ export function shortSessionId(sessionId: string): string {
   return sessionId.length > 8 ? sessionId.slice(0, 8) : sessionId
 }
 
-export function formatStatusLine(opts: {
+type StatusLineProps = {
   model: string
   mode: string
   usage: TokenUsage
@@ -28,11 +28,11 @@ export function formatStatusLine(opts: {
   funding?: Funding
   profile?: ModelProfile
   compactSoon?: boolean
-}): string {
+}
+
+function usageParts(opts: StatusLineProps): string[] {
   const cache = opts.usage.cacheRead + opts.usage.cacheWrite
   const parts = [
-    shortModelName(opts.model),
-    opts.mode,
     `${formatCount(opts.usage.input)}↑`,
     `${formatCount(opts.usage.output)}↓`,
     `${formatCount(cache)}c`,
@@ -40,6 +40,11 @@ export function formatStatusLine(opts: {
   const usd = resolveUsd(opts)
   if (usd !== undefined) parts.push(usd)
   parts.push(`sess ${shortSessionId(opts.sessionId)}`)
+  return parts
+}
+
+export function formatStatusLine(opts: StatusLineProps): string {
+  const parts = [shortModelName(opts.model), opts.mode, ...usageParts(opts)]
   if (opts.compactSoon) parts.push('compact soon')
   return parts.join('  ')
 }
@@ -61,15 +66,13 @@ function resolveUsd(opts: {
   return undefined
 }
 
-export function StatusLine(props: {
-  model: string
-  mode: string
-  usage: TokenUsage
-  sessionId: string
-  usd?: string
-  funding?: Funding
-  profile?: ModelProfile
-  compactSoon?: boolean
-}) {
-  return <Text dimColor>{formatStatusLine(props)}</Text>
+export function StatusLine(props: StatusLineProps) {
+  return (
+    <Text>
+      <Text bold>{shortModelName(props.model)}</Text>
+      <Text color={props.mode === 'default' ? 'gray' : 'yellow'}>{`  ${props.mode}`}</Text>
+      <Text dimColor>{`  ·  ${usageParts(props).join('  ')}`}</Text>
+      {props.compactSoon ? <Text color="yellow">  compact soon</Text> : null}
+    </Text>
+  )
 }

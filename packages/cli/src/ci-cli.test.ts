@@ -87,6 +87,7 @@ describe('no-key CLI (CI smoke)', () => {
       expect(result.stderr).toBe('')
       expect(result.code).toBe(0)
       expect(result.stdout).toContain(`resumed ${session.id.slice(0, 8)}`)
+      expect(result.stdout).toContain(`raven resume ${session.id} --tui opentui --provider ollama --bare`)
     } finally {
       rmSync(home, { recursive: true, force: true })
     }

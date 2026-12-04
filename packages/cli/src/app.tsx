@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Box, Text, useApp, useInput, useStdin } from 'ink'
+import { homedir } from 'node:os'
+import { sep } from 'node:path'
 import {
   createJsonCronStore,
   cyclePermissionMode,
@@ -12,6 +14,7 @@ import {
   formatLoopStatus,
   shouldAdvanceLoop,
   type LoopState,
+  type Message,
   maybePruneSkillsOnIdle,
   runFollowupAfterSubmit,
   type Funding,
@@ -42,6 +45,7 @@ import { ChildAgentList } from './child-agents'
 import { TodoPanel } from './todo-panel'
 import { parseBangLine, runBangCommand } from './bash-line'
 import { appendPrompt, loadPrompts } from './prompt-history'
+import { editPrompt, movePromptLine, promptDraft, slashSuggestions } from './prompt-editor'
 import { expandMentions } from './mentions'
 import {
   createMessageQueue,
@@ -69,6 +73,8 @@ import {
 
 export interface AppProps {
   runtime: CliRuntime
+  initialMessages?: Message[]
+  onRuntimeChanged?: (runtime: CliRuntime) => boolean
 }
 
 type PendingAsk = {
@@ -85,8 +91,10 @@ export function App(props: AppProps) {
   const busyRef = useRef(false)
   const lastActivityAtRef = useRef(Date.now())
   const askRef = useRef<PendingAsk | null>(null)
-  const historyRef = useRef<string[]>(loadPrompts(props.runtime.config.home))
+  const [initialHistory] = useState(() => loadPrompts(props.runtime.config.home))
+  const historyRef = useRef(initialHistory)
   const historyIndexRef = useRef<number | null>(null)
+  const draftBeforeHistory = useRef(promptDraft())
   const loopRef = useRef<LoopState | null>(null)
   const askUserRef = useRef<{
     input: AskUserInput
@@ -94,9 +102,13 @@ export function App(props: AppProps) {
     reject: (error: unknown) => void
   } | null>(null)
 
-  const [rows, setRows] = useState<TranscriptRow[]>([])
-  const [draft, setDraft] = useState('')
+  const [rows, setRows] = useState<TranscriptRow[]>(() => rowsFromMessages(props.initialMessages ?? []))
+  const [draft, setDraft] = useState(promptDraft)
+  const [historySearch, setHistorySearch] = useState<{ query: string; index: number }>()
+  const [commandIndex, setCommandIndex] = useState(0)
+  const [menuDismissed, setMenuDismissed] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [queuedCount, setQueuedCount] = useState(0)
   const [notice, setNotice] = useState<string | undefined>(props.runtime.status)
   const [mode, setMode] = useState<PermissionMode>(props.runtime.engine.session.permissionMode)
   const [diffOpen, setDiffOpen] = useState(false)
@@ -119,6 +131,13 @@ export function App(props: AppProps) {
   const [selectedIndex, setSelectedIndex] = useState<number | undefined>(undefined)
   const [expandedIds, setExpandedIds] = useState(() => new Set<string>())
   const [lastAssembleInput, setLastAssembleInput] = useState(0)
+
+  const replaceDraft = useCallback((next: ReturnType<typeof promptDraft>) => {
+    historyIndexRef.current = null
+    setDraft(next)
+    setCommandIndex(0)
+    setMenuDismissed(false)
+  }, [])
 
   const syncSession = useCallback(() => {
     const session = runtimeRef.current.engine.session
@@ -284,10 +303,10 @@ export function App(props: AppProps) {
     if (message !== undefined) setNotice(message)
   }, [applyLiveEvent])
 
-  useEffect(() => {
-    return () => {
-      void runtimeRef.current.engine.close()
-    }
+  const takeQueued = useCallback(() => {
+    const next = dequeue(queueRef.current)
+    setQueuedCount(queueRef.current.items.length)
+    return next
   }, [])
 
   useEffect(() => {
@@ -298,11 +317,10 @@ export function App(props: AppProps) {
   const runTurn = useCallback(
     async (text: string) => {
       if (busyRef.current) {
-        const n = enqueue(queueRef.current, text)
-        setNotice(`queued (${n})`)
+        setQueuedCount(enqueue(queueRef.current, text))
         return
       }
-      runtimeRef.current.engine.bindDrainQueued(() => dequeue(queueRef.current))
+      runtimeRef.current.engine.bindDrainQueued(takeQueued)
       busyRef.current = true
       setBusy(true)
       setNotice(undefined)
@@ -310,7 +328,6 @@ export function App(props: AppProps) {
       const prompt = expanded.text
       appendPrompt(text, runtimeRef.current.config.home)
       historyRef.current = loadPrompts(runtimeRef.current.config.home)
-      historyIndexRef.current = null
       setRows((prev) => [...prev, { kind: 'user', text }])
       let advanceLoop = false
       let followupRan = false
@@ -360,7 +377,7 @@ export function App(props: AppProps) {
         const leftover = runtimeRef.current.engine.drainSteering()
         if (leftover.length > 0) void runTurn(leftover.join('\n'))
         else if (!followupRan) {
-          const queued = dequeue(queueRef.current)
+          const queued = takeQueued()
           if (queued !== undefined) void runTurn(queued)
           else if (advanceLoop) {
             const looped = takeLoopTurn(loopRef.current)
@@ -377,13 +394,17 @@ export function App(props: AppProps) {
         }
       }
     },
-    [syncSession, refreshDiff, applyLiveEvent],
+    [syncSession, refreshDiff, applyLiveEvent, takeQueued],
   )
 
   const applyResume = useCallback(
     async (id: string) => {
       try {
         const next = await resumeRuntime(runtimeRef.current, id)
+        if (props.onRuntimeChanged?.(next) === false) {
+          await next.engine.close()
+          return
+        }
         runtimeRef.current = next
         bindAsk()
         setRows(rowsFromMessages((await next.store.loadSession(id)).messages))
@@ -400,7 +421,7 @@ export function App(props: AppProps) {
         setNotice(message)
       }
     },
-    [syncSession, bindAsk, replayPending],
+    [syncSession, bindAsk, replayPending, props.onRuntimeChanged],
   )
 
   const submitLine = useCallback(
@@ -526,7 +547,7 @@ export function App(props: AppProps) {
             void (async () => {
               const rewound = await runtimeRef.current.engine.rewindLast()
               setNotice(rewound.notice)
-              if (rewound.droppedText !== undefined) setDraft(rewound.droppedText)
+              if (rewound.droppedText !== undefined) replaceDraft(promptDraft(rewound.droppedText))
               if (!rewound.ok) return
               if (parsed.arg !== undefined && parsed.arg.trim() !== '') {
                 void runTurn(parsed.arg)
@@ -542,11 +563,13 @@ export function App(props: AppProps) {
             }
             if (action.action === 'clear') {
               queueRef.current.items.length = 0
+              setQueuedCount(0)
               setNotice('queue empty')
               return
             }
             if (action.action === 'drop') {
               const removed = removeAt(queueRef.current, action.index - 1)
+              setQueuedCount(queueRef.current.items.length)
               setNotice(removed === undefined ? `unknown queue item ${action.index}` : formatQueue(queueRef.current))
               return
             }
@@ -588,7 +611,7 @@ export function App(props: AppProps) {
         }
       })
     },
-    [applyResume, applyDiffView, closeDiff, exit, runTurn],
+    [applyResume, applyDiffView, closeDiff, exit, replaceDraft, runTurn],
   )
 
   useEffect(() => {
@@ -658,10 +681,46 @@ export function App(props: AppProps) {
     }
   }, [])
 
+  const promptActive = !ask && !picker
+  const suggestions = promptActive && !askUserRef.current && !historySearch && !menuDismissed
+    ? slashSuggestions(draft.text)
+    : []
+  const selectedCommand = suggestions[commandIndex]
+  const searchQuery = historySearch?.query.toLowerCase()
+  const searchMatches = searchQuery !== undefined
+    ? historyRef.current.filter((text) => text.toLowerCase().includes(searchQuery)).reverse()
+    : []
+  const searchIndex = Math.min(historySearch?.index ?? 0, Math.max(0, searchMatches.length - 1))
+  const searchMatch = searchMatches[searchIndex]
+
   useInput((input, key) => {
     lastActivityAtRef.current = Date.now()
     if (key.ctrl && input === 'c') {
       exit()
+      return
+    }
+
+    if (historySearch && !askRef.current && !askUserRef.current && !picker) {
+      if (key.escape) {
+        setHistorySearch(undefined)
+      } else if (key.return || (key.tab && !key.shift)) {
+        if (searchMatch !== undefined) {
+          replaceDraft(promptDraft(searchMatch))
+          setHistorySearch(undefined)
+        }
+      } else if (key.upArrow || (key.ctrl && input === 'r')) {
+        setHistorySearch({ ...historySearch, index: Math.min(searchIndex + 1, Math.max(0, searchMatches.length - 1)) })
+      } else if (key.downArrow) {
+        setHistorySearch({ ...historySearch, index: Math.max(0, searchIndex - 1) })
+      } else {
+        const edited = editPrompt(promptDraft(historySearch.query), input, key)
+        setHistorySearch({ query: edited.text.replace(/\s+/g, ' '), index: 0 })
+      }
+      return
+    }
+
+    if (key.escape && selectedCommand && !askRef.current && !askUserRef.current) {
+      setMenuDismissed(true)
       return
     }
 
@@ -700,11 +759,11 @@ export function App(props: AppProps) {
         setNotice(formatKilledBackgroundNotice(killed.length))
       }
       if (picker) setPicker(undefined)
-      else if (!busy && !pending) setDraft('')
+      else if (!busy && !pending) replaceDraft(promptDraft())
       return
     }
 
-    if (diffOpen && diffView?.kind === 'files') {
+    if (diffOpen && diffView?.kind === 'files' && !draft.text && !askRef.current && !picker) {
       if (key.leftArrow) {
         setDiffSelected((index) => Math.max(0, index - 1))
         return
@@ -715,7 +774,7 @@ export function App(props: AppProps) {
       }
     }
 
-    if (key.tab && key.shift) {
+    if (key.tab && key.shift && !askRef.current && !askUserRef.current && !picker) {
       const next = cyclePermissionMode(runtimeRef.current.engine.session.permissionMode)
       if (next === runtimeRef.current.engine.session.permissionMode) return
       void runtimeRef.current.engine.setPermissionMode(next).then(() => {
@@ -725,9 +784,9 @@ export function App(props: AppProps) {
       return
     }
 
-    if (ask) {
-      const answer = keyToPermission(input)
-      if (answer && askRef.current) askRef.current.resolve(answer)
+    if (askRef.current) {
+      const answer = !key.ctrl && !key.meta ? keyToPermission(input) : undefined
+      if (answer) askRef.current.resolve(answer)
       return
     }
 
@@ -748,40 +807,67 @@ export function App(props: AppProps) {
       return
     }
 
-    if (key.upArrow) {
+    if (key.ctrl && input === 'r' && !askUserRef.current) {
+      setHistorySearch({ query: '', index: 0 })
+      return
+    }
+
+    if (selectedCommand) {
+      if (key.upArrow || key.downArrow) {
+        const direction = key.upArrow ? -1 : 1
+        setCommandIndex((current) => (current + direction + suggestions.length) % suggestions.length)
+        return
+      }
+      const command = `/${selectedCommand.name}`
+      if (key.tab || (key.return && draft.text.toLowerCase() !== command)) {
+        replaceDraft(promptDraft(`${command} `))
+        return
+      }
+    }
+
+    if (key.upArrow || key.downArrow) {
+      const direction = key.upArrow ? -1 : 1
+      const moved = movePromptLine(draft, direction)
+      if (moved) {
+        setDraft(moved)
+        return
+      }
+      if (askUserRef.current) return
       const history = historyRef.current
       if (history.length === 0) return
       const idx = historyIndexRef.current
-      const next = idx === null ? history.length - 1 : Math.max(0, idx - 1)
-      historyIndexRef.current = next
-      setDraft(history[next] ?? '')
-      return
-    }
-    if (key.downArrow) {
-      const history = historyRef.current
-      const idx = historyIndexRef.current
-      if (idx === null) return
-      if (idx >= history.length - 1) {
+      if (idx === null) {
+        // On the first line, Up recalls history; Down leaves the draft in place.
+        if (direction > 0) return
+        draftBeforeHistory.current = draft
+      }
+      const next = idx === null ? history.length - 1 : Math.max(0, idx + direction)
+      setCommandIndex(0)
+      setMenuDismissed(true)
+      if (next >= history.length) {
         historyIndexRef.current = null
-        setDraft('')
+        setDraft(draftBeforeHistory.current)
         return
       }
-      historyIndexRef.current = idx + 1
-      setDraft(history[idx + 1] ?? '')
+      historyIndexRef.current = next
+      const entry = promptDraft(history[next] ?? '')
+      const firstLineEnd = entry.text.indexOf('\n')
+      setDraft(direction < 0 && firstLineEnd !== -1 ? { ...entry, cursor: firstLineEnd } : entry)
       return
     }
 
     if (key.return) {
-      const line = draft
-      setDraft('')
-      submitLine(line)
+      replaceDraft(promptDraft())
+      setSelectedIndex(undefined)
+      submitLine(draft.text)
       return
     }
-    if (key.backspace || key.delete) {
-      setDraft((value) => value.slice(0, -1))
-      return
+    const edited = editPrompt(draft, input, key)
+    if (edited.text !== draft.text) {
+      replaceDraft(edited)
+    } else if (edited.cursor !== draft.cursor) {
+      setDraft(edited)
     }
-    if (input) setDraft((value) => value + input)
   })
 
   useEffect(() => {
@@ -789,15 +875,26 @@ export function App(props: AppProps) {
     if (stdin.isTTY) stdin.resume()
   }, [stdin])
 
+  const runtime = runtimeRef.current
+  const profile = runtime.modelResolver?.profile(model) ?? runtime.config.profile
   const compactSoon = nearCompact({
     estimatedTokens: lastAssembleInput,
-    model: runtimeRef.current.config.profile,
-    compact: compactPolicyFromConfig(runtimeRef.current.config.compact),
+    model: profile,
+    compact: compactPolicyFromConfig(runtime.config.compact),
     usage: { input: lastAssembleInput },
   })
+  const cwd = runtime.engine.session.job?.worktreePath ?? runtime.cwd
+  const home = homedir()
+  const displayPath = cwd === home || cwd.startsWith(home + sep) ? `~${cwd.slice(home.length)}` : cwd
+  const searching = historySearch !== undefined && promptActive && !askUserRef.current
+  const menuStart = Math.max(0, commandIndex - 4)
 
   return (
     <Box flexDirection="column">
+      <Box marginBottom={1}>
+        <Box flexShrink={0}><Text color="cyan" bold>Raven</Text></Box>
+        <Box flexShrink={1}><Text dimColor wrap="truncate-middle">{`  ${displayPath}`}</Text></Box>
+      </Box>
       <Transcript
         rows={rows}
         selectedIndex={selectedIndex}
@@ -820,7 +917,31 @@ export function App(props: AppProps) {
           hasPaidCapacityPlan={runtimeRef.current.hasPaidCapacityPlan === true}
         />
       ) : null}
-      <Composer value={draft} busy={busy} {...(notice !== undefined ? { notice } : {})} />
+      {notice ? <Text dimColor>{notice}</Text> : null}
+      {busy || queuedCount > 0 ? (
+        <Text color="cyan">
+          {busy ? (ask ? 'Waiting for permission' : askUserRef.current ? 'Waiting for an answer' : 'Working…') : 'Queue'}
+          {queuedCount > 0 ? `  ·  ${queuedCount} queued` : ''}
+        </Text>
+      ) : null}
+      <Composer
+        draft={searching ? promptDraft(historySearch.query) : draft}
+        focused={promptActive}
+        placeholder={searching ? 'Search previous prompts' : askUserRef.current ? 'Type an answer' : 'Ask Raven, or type / for commands'}
+        {...(searching ? { label: 'Prompt history' } : {})}
+      >
+        {searching ? (
+          <Text dimColor wrap="truncate-end">
+            {searchMatch !== undefined
+              ? `${searchIndex + 1}/${searchMatches.length}  ${searchMatch.replace(/\s+/g, ' ')}`
+              : 'No matching prompts'}
+          </Text>
+        ) : suggestions.slice(menuStart, menuStart + 5).map(({ name, summary }, i) => (
+          <Text key={name} inverse={menuStart + i === commandIndex} wrap="truncate-end">
+            {`/${name}  ${summary}`}
+          </Text>
+        ))}
+      </Composer>
       <StatusLine
         model={model}
         mode={mode}
@@ -830,11 +951,19 @@ export function App(props: AppProps) {
         compactSoon={compactSoon}
         usd={formatCostNotice({
           usage,
-          profile: runtimeRef.current.config.profile,
+          profile,
           funding,
           remaining: runtimeRef.current.remainingSessions,
         })}
       />
+      {promptActive ? (
+        <Text dimColor>
+          {searching ? '↑↓ select · Enter recall · Esc close'
+            : selectedCommand ? '↑↓ select · Tab complete · Esc close'
+            : askUserRef.current ? 'Enter answer · Esc cancel'
+            : `Ctrl+J newline · Ctrl+R history${busy ? ' · Esc stop' : ' · Shift+Tab permissions'}`}
+        </Text>
+      ) : null}
     </Box>
   )
 }

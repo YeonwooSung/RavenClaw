@@ -8,6 +8,7 @@ import { render } from 'ink'
 import { createMemoryStore, loadConfig, type StreamEvent } from '@ravenclaw/core'
 import { App, replayPendingAsksTo } from './app'
 import { createAskBridge, openEngine, providerFromConfig } from './engine'
+import { appendPrompt } from './prompt-history'
 
 describe('app module', () => {
   test('exports App', async () => {
@@ -85,5 +86,78 @@ describe('app module', () => {
     expect(events.some((event) => event.type === 'permission_ask' && event.id === 'call_1')).toBe(
       true,
     )
+  })
+
+  test('completes commands and submits an edited multiline draft after browsing history', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'raven-ink-editor-'))
+    try {
+      appendPrompt('older prompt', home)
+      appendPrompt('last prompt', home)
+      const config = loadConfig({ home, flags: { provider: 'ollama', bare: true } })
+      const provider = await providerFromConfig(config)
+      const store = createMemoryStore()
+      const ask = createAskBridge()
+      const base = { config, provider, store, ask, cwd: home, lockHolderId: 'ink-editor', lockHolderName: 'tui' as const }
+      const { engine } = await openEngine({ ...base, askUser: ask.ask, tools: [] })
+      const sent: string[] = []
+      engine.submitMessage = async function* (message) {
+        sent.push(typeof message === 'string' ? message : message.text ?? '')
+        yield { type: 'text_delta', text: 'Editor test response' }
+        return { reason: 'completed' }
+      }
+      const input = new PassThrough()
+      const ready = new Promise<void>((resolve) => input.once('raw-mode-ready', resolve))
+      const stdin = Object.assign(input, {
+        isTTY: true,
+        setRawMode(enabled: boolean) {
+          if (enabled) input.emit('raw-mode-ready')
+        },
+        ref() {},
+        unref() {},
+      }) as unknown as NodeJS.ReadStream
+      const stdout = Object.assign(new PassThrough(), { columns: 60 }) as unknown as NodeJS.WriteStream
+      let output = ''
+      stdout.on('data', (chunk) => { output += chunk.toString() })
+      const instance = render(createElement(App, { runtime: { ...base, engine } }), {
+        stdin, stdout, debug: true, patchConsole: false,
+      })
+      const press = async (key: string) => {
+        const consumed = new Promise<void>((resolve) => input.once('readable', resolve))
+        input.write(key)
+        await consumed
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      }
+      try {
+        await ready
+        await press('/he')
+        expect(output).toContain('/help')
+        await press('\t')
+        await press('\r')
+        expect(output).toContain('/resume [id]')
+        expect(sent).toEqual([])
+
+        await press('가👩‍💻나')
+        await press('\x1b[D')
+        await press('\x7f')
+        await press('\x1b[A')
+        await press('\x1b[B')
+        await press('\x12')
+        await press('older')
+        expect(output).toContain('1/1  older prompt')
+        await press('\x1b')
+        await press('\x05')
+        await press('\n')
+        await press('second line')
+        await press('\r')
+
+        expect(sent).toEqual(['가나\nsecond line'])
+        expect(output).toContain('Editor test response')
+      } finally {
+        instance.unmount()
+        await engine.close()
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 })

@@ -245,11 +245,23 @@ eval "$(bun run raven completions zsh)"
 ## TUI
 
 Ink is the default. OpenTUI is `--tui opentui`.
+When you exit, Raven prints the `raven resume <session-id>` command for the
+session you had open.
+
+In Ink, type `/` to browse commands. Use ↑↓ to select, Tab to complete, and
+Enter to submit. Use Ctrl+J to insert a newline, ←→ to move the cursor, and
+Ctrl+A / Ctrl+E to jump to the start or end of a line.
+
+- ↑↓ moves between input lines and browses prompt history at the edges. Down
+  past the newest entry restores the draft.
+- Ctrl+R searches prompt history. Enter recalls the match into the composer,
+  and Escape returns to the draft.
+- Shift+↑↓ selects a transcript row. Ctrl+O expands or collapses a compact
+  tool result.
 
 - Shift+Tab cycles `default → acceptEdits → plan → default`.
 - Escape aborts the current turn.
 - `!cmd` or `/bash cmd` runs a local shell without the model.
-- ↑↓ walks prompt history (`~/.ravenclaw/prompt-history.jsonl`).
 - `@path` / `@agent` expands file contents or names a specialist.
 - Empty submit pastes a clipboard image on macOS (PNG).
 - Mid-turn text is queued for the next turn (`/queue`). `/steer <text>` injects into the live turn.

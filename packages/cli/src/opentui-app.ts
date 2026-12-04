@@ -16,6 +16,7 @@ import {
   runFollowupAfterSubmit,
   createSecondAbortGate,
   formatKilledBackgroundNotice,
+  type ConfigFlags,
   type PendingAskAnswer,
   type StreamEvent,
 } from '@ravenclaw/core'
@@ -46,7 +47,7 @@ import {
 } from './diff-cmd'
 import { formatAskUserDialog, parseAskUserAnswer } from './ask-host'
 import { loadIncludedDockLines } from './included-ads'
-import { formatResumeSessionLine } from './resume'
+import { formatResumeHint, formatResumeSessionLine } from './resume'
 import { formatStatusLine, shortSessionId } from './status-line'
 
 export interface OpenTuiAppIo {
@@ -55,6 +56,7 @@ export interface OpenTuiAppIo {
   resumeRuntime?: (runtime: CliRuntime, sessionId: string) => Promise<CliRuntime>
   openNewSession?: (runtime: CliRuntime) => Promise<CliRuntime>
   loadGitDiff?: (cwd: string) => GitDiffView
+  resumeFlags?: Pick<ConfigFlags, 'provider' | 'bare'>
 }
 
 export async function runOpenTuiApp(
@@ -72,7 +74,13 @@ export async function runOpenTuiApp(
   const readLine = lineReader(input)
   const view = createOpenTuiView()
   let current = runtime
+  let interrupted = false
   const abortGate = createSecondAbortGate()
+  const interrupt = () => {
+    interrupted = true
+    current.engine.abort('interrupt')
+    close()
+  }
 
   const writeDiffPanel = () => {
     const writePanel = () => {
@@ -151,6 +159,7 @@ export async function runOpenTuiApp(
   let loopState: import('@ravenclaw/core').LoopState | null = null
 
   const runTurn = async (text: string) => {
+    if (interrupted) return
     if (turnBusy) {
       const n = enqueue(queue, text)
       write(`queued (${n})\n`)
@@ -280,14 +289,15 @@ export async function runOpenTuiApp(
     })()
   }, 15_000)
 
+  if (!io.input) process.once('SIGINT', interrupt)
   try {
     await writeIncludedAds(current)
     await replayPending()
-    while (true) {
+    while (!interrupted) {
       if (diffOpen) writeDiffPanel()
       write(`${composerLine(draft)}\n`)
       const line = await readLine()
-      if (line === undefined) return 0
+      if (line === undefined) break
       const restored = draft
       draft = ''
       lastActivityAt = Date.now()
@@ -313,6 +323,7 @@ export async function runOpenTuiApp(
         continue
       }
 
+      if (parsed.name === 'quit') break
       const shared = await dispatchSharedSlash(parsed, {
         runtime: () => current,
         notice: (text) => {
@@ -328,8 +339,6 @@ export async function runOpenTuiApp(
       })
       if (shared === 'handled') continue
       switch (parsed.name) {
-        case 'quit':
-          return 0
         case 'stop': {
           const wasLive = current.engine.liveTurnId() !== null
           current.engine.abort('cancel')
@@ -468,11 +477,13 @@ export async function runOpenTuiApp(
       }
     }
   } finally {
+    if (!io.input) process.off('SIGINT', interrupt)
     clearInterval(cronTimer)
-    await current.engine.close()
     close()
-    await current.engine.close?.()
+    await current.engine.close()
   }
+  write(formatResumeHint(current.engine.session.id, 'opentui', io.resumeFlags))
+  return 0
 }
 
 function openInput(source?: AsyncIterable<string>): {

@@ -1,10 +1,12 @@
 import {
   createSqliteStore,
   ravenclawHome,
+  type ConfigFlags,
   type Message,
   type SessionRecord,
 } from '@ravenclaw/core'
 import { join } from 'node:path'
+import type { TuiKind } from './args'
 import { deleteSessionResearch } from './research-command'
 
 function openStore(home: string) {
@@ -21,6 +23,18 @@ export function formatResumeSessionLine(session: SessionRecord): string {
   const label =
     session.title !== undefined && session.title !== '' ? session.title : session.model
   return `${session.id.slice(0, 8)}  ${label}  ${formatSessionWhen(session.updatedAt)}`
+}
+
+export function formatResumeHint(
+  sessionId: string,
+  tui: TuiKind,
+  flags?: Pick<ConfigFlags, 'provider' | 'bare'>,
+): string {
+  const parts = ['raven', 'resume', sessionId]
+  if (tui === 'opentui') parts.push('--tui', tui)
+  if (flags?.provider) parts.push('--provider', flags.provider)
+  if (flags?.bare) parts.push('--bare')
+  return `Resume this session\n  ${parts.join(' ')}\n`
 }
 
 export async function listCliSessions(opts?: {

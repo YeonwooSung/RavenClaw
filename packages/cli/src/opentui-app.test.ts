@@ -406,6 +406,7 @@ describe('runOpenTuiApp', () => {
     expect(ids).toEqual(['abcdef12-9999-0000'])
     expect(written.join('')).toContain('resumed abcdef12')
     expect(written.join('')).toContain('from resumed')
+    expect(written.at(-1)).toBe('Resume this session\n  raven resume abcdef12-9999-0000 --tui opentui\n')
     expect(submitted).toEqual(['resumed:hello'])
   })
 
