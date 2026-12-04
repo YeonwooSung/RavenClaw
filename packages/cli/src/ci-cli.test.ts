@@ -1,25 +1,44 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdirSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createSqliteStore, type SessionStore } from '@ravenclaw/core'
 import { newSessionRecord } from './engine'
 
 const cli = fileURLToPath(new URL('./index.ts', import.meta.url))
+const root = fileURLToPath(new URL('../../../', import.meta.url))
 
 async function raven(
   args: string[],
-  opts?: { cwd?: string; home?: string; input?: string },
+  opts?: {
+    cwd?: string
+    home?: string
+    input?: string
+    entry?: string
+    preload?: string
+    env?: Record<string, string>
+  },
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const home = opts?.home ?? join(tmpdir(), `raven-ci-home-${Date.now()}-${Math.random()}`)
   mkdirSync(home, { recursive: true })
-  const proc = Bun.spawn([process.execPath, cli, ...args], {
+  const preload = opts?.preload === undefined ? [] : ['--preload', opts.preload]
+  const proc = Bun.spawn([process.execPath, ...preload, opts?.entry ?? cli, ...args], {
     cwd: opts?.cwd ?? process.cwd(),
     ...(opts?.input === undefined ? {} : { stdin: new Blob([opts.input]) }),
     stdout: 'pipe',
     stderr: 'pipe',
-    env: { ...process.env, RAVENCLAW_HOME: home },
+    env: { ...process.env, ...opts?.env, RAVENCLAW_HOME: home },
   })
   const [stdout, stderr, code] = await Promise.all([
     new Response(proc.stdout).text(),
@@ -115,6 +134,69 @@ describe('publishable CLI package', () => {
         private?: boolean
       }
       expect(dep.private).toBeUndefined()
+    }
+  })
+
+  test('the packed CLI runs durable with only published runtime dependencies', async () => {
+    const temp = mkdtempSync(join(tmpdir(), 'raven-ci-pack-'))
+    try {
+      const packed = Bun.spawnSync([process.execPath, 'scripts/pack-cli.ts', temp], { cwd: root })
+      if (packed.exitCode !== 0) throw new Error(packed.stderr.toString())
+      const [archive] = readdirSync(temp)
+      expect(archive).toMatch(/^ravenclaw-cli-.+\.tgz$/)
+      if (archive === undefined) throw new Error('Missing CLI tarball')
+
+      const unpacked = Bun.spawnSync(['tar', '-xf', join(temp, archive), '-C', temp])
+      if (unpacked.exitCode !== 0) throw new Error(unpacked.stderr.toString())
+      const modules = join(temp, 'node_modules')
+      const scope = join(modules, '@ravenclaw')
+      const installed = join(scope, 'cli')
+      mkdirSync(scope, { recursive: true })
+      renameSync(join(temp, 'package'), installed)
+
+      const manifest: { bin: { raven: string }; dependencies: Record<string, string> } =
+        JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8'))
+      expect(manifest.dependencies['@ravenclaw/sdk']).toBeUndefined()
+      expect(manifest.dependencies['@ravenclaw/durable']).toBeUndefined()
+      expect(existsSync(join(installed, 'NOTICE'))).toBe(true)
+      for (const [name, version] of Object.entries(manifest.dependencies)) {
+        expect(version.startsWith('workspace:')).toBe(false)
+        const dependency = join(modules, name)
+        mkdirSync(dirname(dependency), { recursive: true })
+        symlinkSync(join(root, 'node_modules', name), dependency, 'dir')
+      }
+
+      const preload = join(temp, 'provider.ts')
+      writeFileSync(preload, `
+        globalThis.fetch = async (input) => {
+          if (String(input) !== 'https://raven-test.invalid/v1/chat/completions') {
+            throw new Error('Unexpected provider URL')
+          }
+          const event = { choices: [{ delta: { content: 'packed durable reply' }, finish_reason: 'stop' }] }
+          return new Response('data: ' + JSON.stringify(event) + '\\n\\ndata: [DONE]\\n\\n', {
+            headers: { 'content-type': 'text/event-stream' },
+          })
+        }
+      `)
+      const database = join(temp, 'durable.db')
+      const home = join(temp, 'home')
+      const result = await raven(
+        ['durable', '--path', database, '--provider', 'openai_compat', '--model', 'gpt-4o-mini', 'hello'],
+        {
+          cwd: temp,
+          home,
+          entry: join(installed, manifest.bin.raven),
+          preload,
+          env: { OPENAI_API_KEY: 'local-test-key', OPENAI_BASE_URL: 'https://raven-test.invalid/v1' },
+        },
+      )
+      expect(result.stderr).toBe('')
+      expect(result.code).toBe(0)
+      expect(result.stdout).toBe('packed durable reply\n')
+      expect(existsSync(database)).toBe(true)
+      expect(existsSync(join(home, 'state.db'))).toBe(false)
+    } finally {
+      rmSync(temp, { recursive: true, force: true })
     }
   })
 })

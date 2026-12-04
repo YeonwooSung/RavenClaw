@@ -7,7 +7,7 @@ import {
   type Provider,
   type ResolvedConfig,
 } from '@ravenclaw/core'
-import { createDurableSession, type CreateDurableSessionOptions } from '@ravenclaw/sdk'
+import { createDurableSession, type CreateDurableSessionOptions } from './durable-runtime'
 import { providerFromConfig } from './engine'
 import { SETUP_HINT, providerConfigured } from './first-run'
 

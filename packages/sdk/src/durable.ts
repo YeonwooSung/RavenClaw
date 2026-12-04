@@ -3,11 +3,14 @@ import {
   bashTool,
   decidePermission,
   editTool,
+  formatSettledOutput,
   globTool,
   grepTool,
   isReadOnlyToolName,
   loadPermissionRules,
+  markReadPath,
   matchesDangerousPattern,
+  matchesDestructiveGit,
   readTool,
   writeTool,
   type PermissionMode,
@@ -18,9 +21,6 @@ import {
   type ToolContext,
   type Turn,
 } from '@ravenclaw/core'
-import { formatSettledOutput } from '../../core/src/loop/format-output.ts'
-import { matchesDestructiveGit } from '../../core/src/tools/bash.ts'
-import { markReadPath } from '../../core/src/tools/read-files.ts'
 import {
   DurableClosed,
   openDurable,
