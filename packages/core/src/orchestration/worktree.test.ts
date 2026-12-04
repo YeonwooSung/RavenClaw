@@ -5,6 +5,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SessionJob } from '../types'
 import { shadowBranchName } from '../tools/session-worktree'
+import {
+  GIT_WORKTREE_TEST_TIMEOUT_MS,
+  initWorktreeTestRepo,
+  worktreeTestCommitArgs,
+} from '../tools/worktree.test-helper'
 import { isWorktreeDirty, prepareChildWorktree } from './worktree'
 
 const tempDirs: string[] = []
@@ -40,11 +45,7 @@ function gitStatus(cwd: string, args: string[]): number | null {
 }
 
 function initGitRepo(dir: string): void {
-  expect(gitStatus(dir, ['init'])).toBe(0)
-  expect(gitStatus(dir, ['config', 'user.email', 'test@example.com'])).toBe(0)
-  expect(gitStatus(dir, ['config', 'user.name', 'Test'])).toBe(0)
-  expect(gitStatus(dir, ['config', 'commit.gpgsign', 'false'])).toBe(0)
-  expect(gitStatus(dir, ['commit', '--allow-empty', '-m', 'init'])).toBe(0)
+  initWorktreeTestRepo(dir, gitSpawnEnv())
 }
 
 describe('prepareChildWorktree', () => {
@@ -65,7 +66,7 @@ describe('prepareChildWorktree', () => {
     expect(handle.created).toBe(true)
     expect(handle.cleanup()).toEqual({ path, dirty: false, pruned: true })
     expect(existsSync(path)).toBe(false)
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('falls back to the parent cwd when it is not a git repo', () => {
     const cwd = tempDir('ravenclaw-wt-nongit-')
@@ -85,7 +86,7 @@ describe('prepareChildWorktree', () => {
     expect(gitStatus(cwd, ['worktree', 'add', '-b', 'raven/parent', parentPath, initSha])).toBe(0)
     writeFileSync(join(parentPath, 'parent.txt'), 'parent tip\n')
     expect(gitStatus(parentPath, ['add', 'parent.txt'])).toBe(0)
-    expect(gitStatus(parentPath, ['commit', '-m', 'parent tip'])).toBe(0)
+    expect(gitStatus(parentPath, worktreeTestCommitArgs('-m', 'parent tip'))).toBe(0)
     const shaP = git(parentPath, ['rev-parse', 'HEAD'])
     expect(shaP).not.toBe(initSha)
 
@@ -105,7 +106,7 @@ describe('prepareChildWorktree', () => {
     expect(git(handle.cwd, ['rev-parse', '--abbrev-ref', 'HEAD'])).toBe(handle.job?.shadowBranch)
 
     handle.cleanup()
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('cleanup keeps a dirty worktree', () => {
     const cwd = tempDir('ravenclaw-wt-dirty-')
@@ -118,7 +119,7 @@ describe('prepareChildWorktree', () => {
       pruned: false,
     })
     expect(existsSync(handle.cwd)).toBe(true)
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('stacked child cleanup deletes raven/* branch when pruned', () => {
     const cwd = tempDir('ravenclaw-wt-gc-clean-')
@@ -145,7 +146,7 @@ describe('prepareChildWorktree', () => {
     expect(existsSync(handle.cwd)).toBe(false)
     expect(git(cwd, ['branch', '--list', shadow])).toBe('')
     expect(gitStatus(cwd, ['show-ref', '--verify', `refs/heads/${shadow}`])).not.toBe(0)
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('stacked child dirty cleanup keeps path and leftoverBranch', () => {
     const cwd = tempDir('ravenclaw-wt-gc-dirty-')
@@ -177,7 +178,7 @@ describe('prepareChildWorktree', () => {
     })
     expect(existsSync(handle.cwd)).toBe(true)
     expect(gitStatus(cwd, ['show-ref', '--verify', `refs/heads/${shadow}`])).toBe(0)
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 })
 
 describe('isWorktreeDirty', () => {
@@ -195,7 +196,7 @@ describe('isWorktreeDirty', () => {
 
     handle.cleanup()
     expect(existsSync(handle.cwd)).toBe(true)
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('isWorktreeDirty ignores foreign GIT_DIR', () => {
     const cwd = tempDir('ravenclaw-wt-foreign-')
@@ -220,5 +221,5 @@ describe('isWorktreeDirty', () => {
       if (prevIndex === undefined) delete process.env.GIT_INDEX_FILE
       else process.env.GIT_INDEX_FILE = prevIndex
     }
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 })

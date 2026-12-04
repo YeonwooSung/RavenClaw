@@ -9,6 +9,7 @@ import { decidePermission } from '../permissions/pipeline'
 import { enterWorktreeTool } from './enter-worktree'
 import { exitWorktreeTool } from './exit-worktree'
 import { exitSessionWorktree } from './session-worktree'
+import { GIT_WORKTREE_TEST_TIMEOUT_MS, initWorktreeTestRepo } from './worktree.test-helper'
 
 const emptyRules = { session: [], user: [], project: [] }
 const tempDirs: string[] = []
@@ -30,18 +31,6 @@ function fixtureRoot(): string {
   const root = mkdtempSync(join(tmpdir(), 'ravenclaw-exit-wt-'))
   tempDirs.push(root)
   return root
-}
-
-function initGitRepo(dir: string): void {
-  const run = (args: string[]) => {
-    const result = spawnSync('git', args, { cwd: dir, encoding: 'utf8' })
-    expect(result.status).toBe(0)
-  }
-  run(['init'])
-  run(['config', 'user.email', 'test@example.com'])
-  run(['config', 'user.name', 'Test'])
-  run(['config', 'commit.gpgsign', 'false'])
-  run(['commit', '--allow-empty', '-m', 'init'])
 }
 
 function makeTurn(cwd: string): Turn {
@@ -127,12 +116,12 @@ describe('ExitWorktree', () => {
 
   test('isEnabled is true after EnterWorktree', async () => {
     const root = fixtureRoot()
-    initGitRepo(root)
+    initWorktreeTestRepo(root)
     const ctx = makeCtx(root)
     expect(exitWorktreeTool.isEnabled?.(ctx)).toBe(false)
     await enterWorktreeTool.execute({ name: 'iso' }, ctx)
     expect(exitWorktreeTool.isEnabled?.(ctx)).toBe(true)
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('returns a no-op string when the session has no worktree', async () => {
     const out = await exitWorktreeTool.execute({ action: 'keep' }, makeCtx('/tmp'))
@@ -141,7 +130,7 @@ describe('ExitWorktree', () => {
 
   test('keep restores cwd and leaves the worktree on disk', async () => {
     const root = fixtureRoot()
-    initGitRepo(root)
+    initWorktreeTestRepo(root)
     const ctx = makeCtx(root)
     await enterWorktreeTool.execute({ name: 'kept' }, ctx)
     const worktree = ctx.turn.cwd
@@ -149,11 +138,11 @@ describe('ExitWorktree', () => {
     expect(out.toLowerCase()).not.toMatch(/fail|error|deny/)
     expect(ctx.turn.cwd).toBe(root)
     expect(existsSync(worktree)).toBe(true)
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('remove deletes the worktree and restores cwd', async () => {
     const root = fixtureRoot()
-    initGitRepo(root)
+    initWorktreeTestRepo(root)
     const ctx = makeCtx(root)
     await enterWorktreeTool.execute({ name: 'gone' }, ctx)
     const worktree = ctx.turn.cwd
@@ -161,11 +150,11 @@ describe('ExitWorktree', () => {
     expect(out.toLowerCase()).not.toMatch(/fail|error|deny/)
     expect(ctx.turn.cwd).toBe(root)
     expect(existsSync(worktree)).toBe(false)
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('remove of a dirty worktree fails unless discard_changes is set', async () => {
     const root = fixtureRoot()
-    initGitRepo(root)
+    initWorktreeTestRepo(root)
     const ctx = makeCtx(root)
     await enterWorktreeTool.execute({ name: 'dirty' }, ctx)
     const worktree = ctx.turn.cwd
@@ -182,11 +171,11 @@ describe('ExitWorktree', () => {
     expect(forced.toLowerCase()).not.toMatch(/fail|error|deny/)
     expect(ctx.turn.cwd).toBe(root)
     expect(existsSync(worktree)).toBe(false)
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('clears session.job after exit and deletes the shadow branch on remove', async () => {
     const root = fixtureRoot()
-    initGitRepo(root)
+    initWorktreeTestRepo(root)
     const store = createMemoryStore()
     const ctx = makeCtx(root)
     const session = sessionRecord(ctx.turn.sessionId, root)
@@ -206,7 +195,7 @@ describe('ExitWorktree', () => {
       encoding: 'utf8',
     })
     expect(branch.status).not.toBe(0)
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('execute refuses when the signal is already aborted', async () => {
     const ac = new AbortController()

@@ -10,6 +10,7 @@ import {
   exitSessionWorktree,
   getSessionWorktree,
 } from './session-worktree'
+import { GIT_WORKTREE_TEST_TIMEOUT_MS, initWorktreeTestRepo } from './worktree.test-helper'
 
 const tempDirs: string[] = []
 const sessionIds: string[] = []
@@ -49,20 +50,6 @@ function nextSession(): string {
   return id
 }
 
-function initGitRepo(dir: string): void {
-  const run = (args: string[]) => {
-    const result = spawnSync('git', args, { cwd: dir, encoding: 'utf8' })
-    expect(result.status).toBe(0)
-  }
-  run(['init', '--template='])
-  run([
-    '-c', 'user.email=test@example.com',
-    '-c', 'user.name=Test',
-    '-c', 'commit.gpgsign=false',
-    'commit', '--allow-empty', '-m', 'init',
-  ])
-}
-
 function sessionRecord(id: string, cwd: string): SessionRecord {
   return {
     id,
@@ -80,7 +67,7 @@ function sessionRecord(id: string, cwd: string): SessionRecord {
 describe('session worktree map', () => {
   test('enter creates a named worktree under .ravenclaw/worktrees', () => {
     const cwd = tempDir('ravenclaw-swt-enter-')
-    initGitRepo(cwd)
+    initWorktreeTestRepo(cwd)
     const sessionId = nextSession()
     const result = enterSessionWorktree(sessionId, cwd, 'iso')
     expect(result.ok).toBe(true)
@@ -95,11 +82,11 @@ describe('session worktree map', () => {
     })
     expect(branch.stdout.trim()).not.toBe('HEAD')
     expect(branch.stdout.trim()).toBe(result.job?.shadowBranch)
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('enter creates a named raven/* branch and records baseSha', () => {
     const cwd = tempDir('ravenclaw-swt-job-')
-    initGitRepo(cwd)
+    initWorktreeTestRepo(cwd)
     const sessionId = nextSession()
     const result = enterSessionWorktree(sessionId, cwd)
     expect(result.ok).toBe(true)
@@ -110,12 +97,12 @@ describe('session worktree map', () => {
     expect(branch.stdout.trim()).toBe(result.job?.shadowBranch)
     const head = spawnSync('git', ['-C', result.cwd, 'rev-parse', 'HEAD'], { encoding: 'utf8' })
     expect(head.stdout.trim()).toBe(result.job?.baseCommitSha)
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('EnterWorktree then loadSession still knows base/shadow/baseSha', async () => {
     const store = createMemoryStore()
     const cwd = tempDir('ravenclaw-swt-persist-')
-    initGitRepo(cwd)
+    initWorktreeTestRepo(cwd)
     const session = sessionRecord(nextSession(), cwd)
     await store.createSession(session)
     const result = enterSessionWorktree(session.id, cwd)
@@ -127,11 +114,11 @@ describe('session worktree map', () => {
     expect(loaded.session.job?.shadowBranch).toBe(result.job?.shadowBranch)
     expect(loaded.session.job?.baseCommitSha).toBe(result.job?.baseCommitSha)
     expect(loaded.session.job?.worktreePath).toBe(result.cwd)
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('uses a short session id when name is omitted', () => {
     const cwd = tempDir('ravenclaw-swt-short-')
-    initGitRepo(cwd)
+    initWorktreeTestRepo(cwd)
     const sessionId = nextSession()
     const result = enterSessionWorktree(sessionId, cwd)
     expect(result.ok).toBe(true)
@@ -139,17 +126,17 @@ describe('session worktree map', () => {
     expect(mapped?.name.length).toBeGreaterThan(0)
     expect(mapped?.name.length).toBeLessThanOrEqual(8)
     expect(result.cwd).toBe(join(cwd, '.ravenclaw', 'worktrees', mapped?.name ?? ''))
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('refuses a second enter for the same session', () => {
     const cwd = tempDir('ravenclaw-swt-dup-')
-    initGitRepo(cwd)
+    initWorktreeTestRepo(cwd)
     const sessionId = nextSession()
     expect(enterSessionWorktree(sessionId, cwd, 'a').ok).toBe(true)
     const again = enterSessionWorktree(sessionId, cwd, 'b')
     expect(again.ok).toBe(false)
     expect(again.error).toMatch(/already/)
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('fails when parent is not a git repo', () => {
     const cwd = tempDir('ravenclaw-swt-nongit-')
@@ -158,11 +145,11 @@ describe('session worktree map', () => {
     expect(result.ok).toBe(false)
     expect(result.cwd).toBe(cwd)
     expect(getSessionWorktree(sessionId)).toBeUndefined()
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('keep restores original cwd and leaves the worktree', () => {
     const cwd = tempDir('ravenclaw-swt-keep-')
-    initGitRepo(cwd)
+    initWorktreeTestRepo(cwd)
     const sessionId = nextSession()
     const entered = enterSessionWorktree(sessionId, cwd, 'kept')
     expect(entered.ok).toBe(true)
@@ -171,11 +158,11 @@ describe('session worktree map', () => {
     expect(exited.cwd).toBe(cwd)
     expect(getSessionWorktree(sessionId)).toBeUndefined()
     expect(existsSync(entered.cwd)).toBe(true)
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('remove deletes a clean worktree', () => {
     const cwd = tempDir('ravenclaw-swt-rm-')
-    initGitRepo(cwd)
+    initWorktreeTestRepo(cwd)
     const sessionId = nextSession()
     const entered = enterSessionWorktree(sessionId, cwd, 'gone')
     expect(entered.ok).toBe(true)
@@ -184,11 +171,11 @@ describe('session worktree map', () => {
     expect(exited.cwd).toBe(cwd)
     expect(existsSync(entered.cwd)).toBe(false)
     expect(getSessionWorktree(sessionId)).toBeUndefined()
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('remove of a dirty worktree fails without discard', () => {
     const cwd = tempDir('ravenclaw-swt-dirty-')
-    initGitRepo(cwd)
+    initWorktreeTestRepo(cwd)
     const sessionId = nextSession()
     const entered = enterSessionWorktree(sessionId, cwd, 'dirty')
     expect(entered.ok).toBe(true)
@@ -202,5 +189,5 @@ describe('session worktree map', () => {
     const forced = exitSessionWorktree(sessionId, 'remove', true)
     expect(forced.ok).toBe(true)
     expect(existsSync(entered.cwd)).toBe(false)
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 })

@@ -42,6 +42,11 @@ import { writeTool } from '../tools/write'
 import * as catalogModule from '../agent/catalog'
 import * as engineModule from '../loop/session-engine'
 import { generalAgent } from '../agent/general'
+import {
+  GIT_WORKTREE_TEST_TIMEOUT_MS,
+  initWorktreeTestRepo,
+  worktreeTestCommitArgs,
+} from '../tools/worktree.test-helper'
 
 const RESULT_BOUND = 32_000
 const tempDirs: string[] = []
@@ -1119,7 +1124,7 @@ describe('createAgentTool', () => {
   test('isolation worktree stacks the child job on the parent shadow', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'ravenclaw-agent-stack-'))
     tempDirs.push(cwd)
-    initGitRepo(cwd)
+    initWorktreeTestRepo(cwd)
     const initSha = spawnSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).stdout.trim()
     const parentPath = join(cwd, '.ravenclaw', 'worktrees', 'parent')
     mkdirSync(join(cwd, '.ravenclaw', 'worktrees'), { recursive: true })
@@ -1131,7 +1136,7 @@ describe('createAgentTool', () => {
     expect(added.status).toBe(0)
     writeFileSync(join(parentPath, 'parent.txt'), 'parent tip\n')
     expect(spawnSync('git', ['add', 'parent.txt'], { cwd: parentPath }).status).toBe(0)
-    expect(spawnSync('git', ['commit', '-m', 'parent tip'], { cwd: parentPath }).status).toBe(0)
+    expect(spawnSync('git', worktreeTestCommitArgs('-m', 'parent tip'), { cwd: parentPath }).status).toBe(0)
     const shaP = spawnSync('git', ['rev-parse', 'HEAD'], {
       cwd: parentPath,
       encoding: 'utf8',
@@ -1183,12 +1188,12 @@ describe('createAgentTool', () => {
     expect(texts.some((text) => text.includes('PARENT_SECRET'))).toBe(false)
     expect(texts.some((text) => text.includes('stack on parent shadow'))).toBe(true)
     expect(provider.requests[0]?.messages).toHaveLength(1)
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('isolation worktree creates then removes a git worktree', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'ravenclaw-agent-wt-'))
     tempDirs.push(cwd)
-    initGitRepo(cwd)
+    initWorktreeTestRepo(cwd)
 
     const store = createMemoryStore()
     const session = makeSession({ cwd })
@@ -1237,7 +1242,7 @@ describe('createAgentTool', () => {
     const loaded = await resumeSession(store, child!.id)
     expect(loaded.session.cwd).toBe(cwd)
     expect(existsSync(loaded.session.cwd)).toBe(true)
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('isolation worktree child sees parent project skills and permissions', async () => {
     const home = mkdtempSync(join(tmpdir(), 'ravenclaw-agent-wt-home-'))
@@ -1245,7 +1250,7 @@ describe('createAgentTool', () => {
     tempDirs.push(home, cwd)
     const savedHome = process.env.RAVENCLAW_HOME
     process.env.RAVENCLAW_HOME = home
-    initGitRepo(cwd)
+    initWorktreeTestRepo(cwd)
 
     const skillDir = join(cwd, '.ravenclaw', 'skills', 'from-parent')
     mkdirSync(skillDir, { recursive: true })
@@ -1339,7 +1344,7 @@ describe('createAgentTool', () => {
       if (savedHome === undefined) delete process.env.RAVENCLAW_HOME
       else process.env.RAVENCLAW_HOME = savedHome
     }
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('parent skillAllowedTools binds the child tool list and turn', async () => {
     const store = createMemoryStore()
@@ -2250,7 +2255,7 @@ describe('createAgentTool', () => {
   test('isolation worktree dirty reports path and keeps the tree', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'ravenclaw-agent-wt-dirty-'))
     tempDirs.push(cwd)
-    initGitRepo(cwd)
+    initWorktreeTestRepo(cwd)
     const store = createMemoryStore()
     const session = makeSession({ cwd })
     await store.createSession(session)
@@ -2282,7 +2287,7 @@ describe('createAgentTool', () => {
     expect(parsed.worktree.pruned).toBe(false)
     expect(existsSync(parsed.worktree.path)).toBe(true)
     expect(existsSync(join(parsed.worktree.path, 'scratch.txt'))).toBe(true)
-  })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('isolation none does not append a worktree line', async () => {
     const store = createMemoryStore()
@@ -2295,18 +2300,6 @@ describe('createAgentTool', () => {
     expect(result).not.toContain('{"worktree"')
   })
 })
-
-function initGitRepo(dir: string): void {
-  const run = (args: string[]) => {
-    const result = spawnSync('git', args, { cwd: dir, encoding: 'utf8' })
-    expect(result.status).toBe(0)
-  }
-  run(['init'])
-  run(['config', 'user.email', 'test@example.com'])
-  run(['config', 'user.name', 'Test'])
-  run(['config', 'commit.gpgsign', 'false'])
-  run(['commit', '--allow-empty', '-m', 'init'])
-}
 
 function writeDiskAgent(cwd: string, name: string, frontmatter: string): void {
   mkdirSync(join(cwd, '.ravenclaw', 'agents'), { recursive: true })
