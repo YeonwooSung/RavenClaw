@@ -472,6 +472,10 @@ export async function runOpenTuiApp(
           write(`${sessions.map(formatResumeSessionLine).join('\n')}\n`)
           continue
         }
+        case 'logs':
+        case 'terminal':
+          write(`The /${parsed.name} pane is available in the default Ink TUI.\n`)
+          continue
         default:
           write(`unknown command: /${parsed.name}\n`)
       }

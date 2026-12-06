@@ -5,7 +5,7 @@ export type TranscriptRow =
   | { kind: 'user'; text: string }
   | { kind: 'assistant'; text: string }
   | { kind: 'thinking'; text: string }
-  | { kind: 'tool'; id: string; name: string; input: unknown; result?: ToolResult }
+  | { kind: 'tool'; id: string; name: string; input: unknown; result?: ToolResult; progress?: string }
   | { kind: 'status'; message: string }
   | { kind: 'compact'; summary: string }
   | { kind: 'error'; message: string }
@@ -125,9 +125,17 @@ export function applyStreamEvent(rows: TranscriptRow[], event: StreamEvent): Tra
         ...rows,
         { kind: 'tool', id: event.id, name: event.name, input: event.input },
       ]
+    case 'tool_progress': {
+      const index = rows.findLastIndex((row) => row.kind === 'tool' && row.id === event.id)
+      const row = rows[index]
+      if (row?.kind !== 'tool' || row.name !== 'Bash' || row.result) return rows
+      return rows.with(index, { ...row, progress: ((row.progress ?? '') + event.text).slice(-24_000) })
+    }
     case 'tool_result':
       return rows.map((row) =>
-        row.kind === 'tool' && row.id === event.id ? { ...row, result: event.result } : row,
+        row.kind === 'tool' && row.id === event.id
+          ? { kind: 'tool', id: row.id, name: row.name, input: row.input, result: event.result }
+          : row,
       )
     case 'status':
       return [...rows, { kind: 'status', message: event.message }]

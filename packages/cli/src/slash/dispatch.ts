@@ -57,6 +57,8 @@ const HOST_ONLY = new Set([
   'clear',
   'resume',
   'diff',
+  'logs',
+  'terminal',
   'retry',
   'queue',
   'loop',

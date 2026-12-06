@@ -167,6 +167,8 @@ describe('handleSlashCommand', () => {
       'model',
       'permissions',
       'tasks',
+      'logs',
+      'terminal',
       'undo',
       'rewind',
       'branch',

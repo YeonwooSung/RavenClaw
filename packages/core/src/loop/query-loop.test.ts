@@ -285,6 +285,36 @@ function engineOpts(over: {
 }
 
 describe('queryLoop via SessionEngine', () => {
+  test('delivers tool progress while the tool is still executing', async () => {
+    let finish!: () => void
+    const blocked = new Promise<void>((resolve) => { finish = resolve })
+    const tool = createEcho({ async onExecute(input, ctx) {
+      ctx.onProgress('first chunk')
+      await blocked
+      return input.text
+    } })
+    const store = createMemoryStore()
+    const session = makeSession()
+    await store.createSession(session)
+    const engine = await createSessionEngine(engineOpts({
+      provider: createFakeProvider([toolThenStop('progress-call', tool.name, { text: 'done' }), textThenStop('ok')]),
+      store, session, tools: [tool],
+    }))
+    const events = engine.submitMessage('show progress')
+    const progress = consumeUntil(events, (event) => event.type === 'tool_progress')
+    try {
+      const beforeFinish = await Promise.race([progress, Bun.sleep(150).then(() => undefined)])
+      expect(beforeFinish?.events.at(-1)).toEqual({ type: 'tool_progress', id: 'progress-call', text: 'first chunk' })
+    } finally {
+      finish()
+      await progress
+      const rest = await collect(events)
+      expect(rest.events.filter((event) => event.type === 'tool_progress')).toEqual([])
+      expect(rest.events.some((event) => event.type === 'tool_result')).toBe(true)
+      await engine.close()
+    }
+  })
+
   test('1. completed (no tools) persists user + assistant only', async () => {
     const store = createMemoryStore()
     const session = makeSession()

@@ -163,8 +163,11 @@ describe('publishable CLI package', () => {
       for (const [name, version] of Object.entries(manifest.dependencies)) {
         expect(version.startsWith('workspace:')).toBe(false)
         const dependency = join(modules, name)
+        const cliDependency = join(root, 'packages', 'cli', 'node_modules', name)
+        const source = existsSync(cliDependency) ? cliDependency : join(root, 'node_modules', name)
+        expect(existsSync(source)).toBe(true)
         mkdirSync(dirname(dependency), { recursive: true })
-        symlinkSync(join(root, 'node_modules', name), dependency, 'dir')
+        symlinkSync(source, dependency, 'dir')
       }
 
       const preload = join(temp, 'provider.ts')

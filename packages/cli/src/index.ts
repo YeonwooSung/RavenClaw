@@ -463,7 +463,7 @@ async function runInteractive(
           current = next
           return true
         },
-      }), screen ? { stdout: screen.stdout, debug: true, patchConsole: false } : undefined)
+      }), screen ? { stdout: screen.stdout, debug: true, patchConsole: false, exitOnCtrlC: false } : { exitOnCtrlC: false })
       await instance.waitUntilExit()
     } finally {
       screen?.close()

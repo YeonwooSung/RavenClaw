@@ -1,10 +1,16 @@
 import { Box, Text } from 'ink'
-import { wrapDisplayText } from './terminal-layout'
+import { displayText, wrapDisplayText } from './terminal-layout'
 import { formatToolRow, visibleToolResult, type TranscriptRow } from './transcript'
 
 export interface TranscriptPosition {
   row: number
   line: number
+}
+
+interface TranscriptMatch extends TranscriptPosition {
+  start: number
+  endLine: number
+  end: number
 }
 
 type Line = {
@@ -18,15 +24,7 @@ type RowLines = (row: number) => readonly Line[]
 
 const wrapped = new WeakMap<TranscriptRow, { columns: number; expanded: boolean; lines: Line[] }>()
 
-function linesForRow(
-  row: TranscriptRow,
-  columns: number,
-  expandedIds: ReadonlySet<string>,
-): Line[] {
-  const expanded = row.kind === 'tool' && expandedIds.has(row.id)
-  const cached = wrapped.get(row)
-  if (cached?.columns === columns && cached.expanded === expanded) return cached.lines
-
+function sourceLines(row: TranscriptRow, expandedIds: ReadonlySet<string>): Line[] {
   let source: Line[]
   switch (row.kind) {
     case 'user':
@@ -62,11 +60,48 @@ function linesForRow(
       break
   }
 
-  const lines = source.flatMap((line) =>
+  return source
+}
+
+function linesForRow(row: TranscriptRow, columns: number, expandedIds: ReadonlySet<string>): Line[] {
+  const expanded = row.kind === 'tool' && expandedIds.has(row.id)
+  const cached = wrapped.get(row)
+  if (cached?.columns === columns && cached.expanded === expanded) return cached.lines
+  const lines = sourceLines(row, expandedIds).flatMap((line) =>
     wrapDisplayText(line.text, columns).map((text) => ({ ...line, text })),
   )
   wrapped.set(row, { columns, expanded, lines })
   return lines
+}
+
+export function findTranscriptMatches(rows: readonly TranscriptRow[], columns: number, query: string): TranscriptMatch[] {
+  if (!query) return []
+  const pattern = new RegExp(query.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g, '\\$&'), 'giu')
+  const matches: TranscriptMatch[] = []
+  rows.forEach((row, index) => {
+    const expanded = new Set(row.kind === 'tool' ? [row.id] : [])
+    let line = 0
+    for (const source of sourceLines(row, expanded)) {
+      for (const logical of displayText(source.text).split('\n')) {
+        const parts = wrapDisplayText(logical, columns)
+        const offsets = [0]
+        for (const part of parts) offsets.push(offsets[offsets.length - 1]! + part.length)
+        let first = 0
+        let last = 0
+        for (const hit of logical.matchAll(pattern)) {
+          const start = hit.index
+          const end = start + hit[0].length
+          while (offsets[first + 1]! <= start) first++
+          last = Math.max(first, last)
+          while (offsets[last + 1]! < end) last++
+          matches.push({ row: index, line: line + first, start: start - offsets[first]!,
+            endLine: line + last, end: end - offsets[last]! })
+        }
+        line += parts.length
+      }
+    }
+  })
+  return matches
 }
 
 function earlier(a: TranscriptPosition, b: TranscriptPosition): boolean {
@@ -127,14 +162,19 @@ export function transcriptPage(opts: {
 export function TranscriptViewport(props: {
   page: ReturnType<typeof transcriptPage>
   selectedIndex: number | undefined
+  match?: TranscriptMatch | undefined
 }) {
   return (
     <Box flexDirection="column">
       {props.page.lines.map(({ row, line, view }) => {
         const { text, ...style } = view
+        const { match } = props
+        const highlight = match && row === match.row && line >= match.line && line <= match.endLine
+        const start = match?.line === line ? match.start : 0
+        const end = match?.endLine === line ? match.end : text.length
         return (
-          <Text key={`${row}:${line}`} {...style} inverse={row === props.selectedIndex} wrap="truncate-end">
-            {text || ' '}
+          <Text key={`${row}:${line}`} {...style} inverse={!match && row === props.selectedIndex} wrap="truncate-end">
+            {highlight ? <>{text.slice(0, start)}<Text inverse>{text.slice(start, end)}</Text>{text.slice(end)}</> : text || ' '}
           </Text>
         )
       })}

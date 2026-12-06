@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Box, measureElement, Text, useApp, useInput, useStdin, type DOMElement, type Key } from 'ink'
 import { homedir } from 'node:os'
 import { sep } from 'node:path'
@@ -62,12 +62,15 @@ import { DiffPanel } from './diff-panel'
 import type { AskUserInput } from '@ravenclaw/core'
 import {
   keyToPermission,
-  permissionAskChildLabel,
+  permissionAskDetails,
   PermissionDialog,
   PERMISSION_KEYS,
   type PermissionAsk,
 } from './permission-dialog'
 import { panelPage, PanelViewport, type SessionPanel } from './session-panel'
+import { readShellLog, shellLogs } from './shell-logs'
+import { openInteractiveTerminal, type OpenTerminal } from './interactive-terminal'
+import { TerminalPane, useTerminalPane } from './terminal-pane'
 import { StatusLine, shortSessionId } from './status-line'
 import { useTerminalSize, wrapDisplayText } from './terminal-layout'
 import {
@@ -79,12 +82,13 @@ import {
   Transcript,
   type TranscriptRow,
 } from './transcript'
-import { transcriptPage, TranscriptViewport, type TranscriptPosition } from './transcript-viewport'
+import { findTranscriptMatches, transcriptPage, TranscriptViewport, type TranscriptPosition } from './transcript-viewport'
 
 export interface AppProps {
   runtime: CliRuntime
   initialMessages?: Message[]
   onRuntimeChanged?: (runtime: CliRuntime) => boolean
+  openTerminal?: OpenTerminal
 }
 
 type PendingAsk = {
@@ -95,9 +99,12 @@ type PendingAsk = {
 
 export function App(props: AppProps) {
   const { exit } = useApp()
-  const { stdin } = useStdin()
+  const { stdin, internal_eventEmitter } = useStdin()
   const size = useTerminalSize()
   const screenHeight = size.rows === undefined ? undefined : Math.max(1, size.rows - 1)
+  const bounded = screenHeight !== undefined
+  const sideWidth = bounded && size.columns >= 96 ? Math.floor(size.columns * 0.42) : 0
+  const panelColumns = sideWidth ? sideWidth - 2 : size.columns
   const viewportNode = useRef<DOMElement>(null)
   const [viewportHeight, setViewportHeight] = useState(0)
   const runtimeRef = useRef(props.runtime)
@@ -121,6 +128,7 @@ export function App(props: AppProps) {
   const rowsRef = useRef(rows)
   const [draft, setDraft] = useState(promptDraft)
   const [historySearch, setHistorySearch] = useState<{ query: string; index: number }>()
+  const [find, setFind] = useState<{ draft: ReturnType<typeof promptDraft>; index: number }>()
   const [commandIndex, setCommandIndex] = useState(0)
   const [menuDismissed, setMenuDismissed] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -128,6 +136,9 @@ export function App(props: AppProps) {
   const [notice, setNotice] = useState<string | undefined>(props.runtime.status)
   const [mode, setMode] = useState<PermissionMode>(props.runtime.engine.session.permissionMode)
   const [diffOpen, setDiffOpen] = useState(false)
+  const [logsOpen, setLogsOpen] = useState(false)
+  const [logId, setLogId] = useState<string>()
+  const [logTail, setLogTail] = useState<{ id: string; text: string }>()
   const [diffView, setDiffView] = useState<GitDiffView | undefined>()
   const [diffLines, setDiffLines] = useState<string[] | undefined>()
   const [diffSelected, setDiffSelected] = useState(0)
@@ -138,15 +149,21 @@ export function App(props: AppProps) {
   const [model, setModel] = useState(props.runtime.engine.session.model)
   const [funding, setFunding] = useState<Funding>(props.runtime.engine.session.funding)
   const [ask, setAsk] = useState<PermissionAsk | undefined>(undefined)
+  const [permissionOffset, setPermissionOffset] = useState(0)
   const [picker, setPicker] = useState<SessionRecord[] | undefined>(undefined)
   const [pickerIndex, setPickerIndex] = useState(0)
   const [todos, setTodos] = useState<TodoItem[]>(
     () => props.runtime.engine.session.todos ?? loadTodos(props.runtime.cwd),
   )
-  const [tasks, setTasks] = useState<TaskSnapshot[]>(() => agentTasks(props.runtime.engine.tasks.list()))
+  const [tasks, setTasks] = useState<TaskSnapshot[]>(() => props.runtime.engine.tasks.list())
   const [selectedIndex, setSelectedIndex] = useState<number | undefined>(undefined)
   const [transcriptAnchor, setTranscriptAnchor] = useState<TranscriptPosition>()
   const [panelOffset, setPanelOffset] = useState<{ key: string; line: number }>()
+  const [sideFocused, setSideFocused] = useState(false)
+  const {
+    terminal, visible: terminalVisible, screen: terminalScreen,
+    show: showTerminal, close: closeTerminal, hide: hideTerminal,
+  } = useTerminalPane(props.openTerminal ?? openInteractiveTerminal)
   const [expandedIds, setExpandedIds] = useState(() => new Set<string>())
   const [lastAssembleInput, setLastAssembleInput] = useState(0)
 
@@ -179,7 +196,7 @@ export function App(props: AppProps) {
   }, [])
 
   const syncTasks = useCallback(() => {
-    const next = agentTasks(runtimeRef.current.engine.tasks.list())
+    const next = runtimeRef.current.engine.tasks.list()
     setTasks((current) => sameDisplayedTasks(current, next) ? current : next)
   }, [])
 
@@ -227,7 +244,10 @@ export function App(props: AppProps) {
   const applyDiffView = useCallback((select?: number) => {
     const runtime = runtimeRef.current
     const apply = () => {
+      if (!activeRef.current || runtimeRef.current !== runtime) return
       const panel = loadSessionDiff(runtime.engine.session, runtime.cwd)
+      setLogsOpen(false)
+      hideTerminal()
       diffOpenRef.current = true
       setDiffOpen(true)
       if (panel.kind === 'job') {
@@ -250,9 +270,10 @@ export function App(props: AppProps) {
       return
     }
     apply()
-  }, [])
+  }, [hideTerminal])
 
   const closeDiff = useCallback(() => {
+    setSideFocused(false)
     diffOpenRef.current = false
     setDiffOpen(false)
   }, [])
@@ -261,6 +282,7 @@ export function App(props: AppProps) {
     if (!diffOpenRef.current) return
     const runtime = runtimeRef.current
     const apply = () => {
+      if (!activeRef.current || runtimeRef.current !== runtime || !diffOpenRef.current) return
       const panel = loadSessionDiff(runtime.engine.session, runtime.cwd)
       if (panel.kind === 'job') {
         setDiffLines(panel.lines)
@@ -342,6 +364,7 @@ export function App(props: AppProps) {
         signal.addEventListener('abort', onAbort, { once: true })
         liveEvents.flush()
         askRef.current = pending
+        setPermissionOffset(0)
         setAsk(event)
       })
     })
@@ -473,10 +496,15 @@ export function App(props: AppProps) {
           return
         }
         liveEvents.discard()
+        closeTerminal()
+        closeDiff()
         runtimeRef.current = next
         bindAsk()
         const { messages } = await next.store.loadSession(id)
         if (!activeRef.current || runtimeRef.current !== next) return
+        setFind(undefined)
+        setLogId(undefined)
+        setLogTail(undefined)
         commitRows(() => rowsFromMessages(messages))
         setTodos(next.engine.session.todos ?? loadTodos(next.cwd))
         syncTasks()
@@ -491,7 +519,7 @@ export function App(props: AppProps) {
         setNotice(message)
       }
     },
-    [bindAsk, commitRows, followTranscript, liveEvents, replayPending, syncSession, syncTasks, props.onRuntimeChanged],
+    [bindAsk, closeDiff, closeTerminal, commitRows, followTranscript, liveEvents, replayPending, syncSession, syncTasks, props.onRuntimeChanged],
   )
 
   const submitLine = useCallback(
@@ -618,6 +646,45 @@ export function App(props: AppProps) {
             applyDiffView(action.action === 'select' ? action.index : undefined)
             return
           }
+          case 'logs':
+            if (parsed.arg || !bounded) {
+              setNotice(parsed.arg ? 'usage: /logs' : 'The logs pane requires an interactive terminal.')
+              return
+            }
+            closeDiff()
+            hideTerminal()
+            syncTasks()
+            setLogsOpen((open) => !open)
+            setNotice(undefined)
+            return
+          case 'terminal': {
+            if (parsed.arg === 'close') {
+              closeTerminal()
+              setSideFocused(false)
+              return
+            }
+            if (parsed.arg || !bounded) {
+              setNotice(parsed.arg ? 'usage: /terminal [close]' : 'The terminal pane requires an interactive terminal.')
+              return
+            }
+            if (terminalVisible) {
+              hideTerminal()
+              setSideFocused(false)
+              return
+            }
+            const runtime = runtimeRef.current
+            try {
+              showTerminal(runtime.engine.session.job?.worktreePath ?? runtime.engine.session.cwd,
+                panelColumns, Math.max(1, viewportHeight - 1))
+              closeDiff()
+              setLogsOpen(false)
+              setSideFocused(true)
+              setNotice(undefined)
+            } catch (error) {
+              setNotice(error instanceof Error ? error.message : String(error))
+            }
+            return
+          }
           case 'retry': {
             void (async () => {
               const rewound = await runtimeRef.current.engine.rewindLast()
@@ -687,7 +754,8 @@ export function App(props: AppProps) {
         }
       })
     },
-    [applyResume, applyDiffView, closeDiff, commitRows, exit, followTranscript, liveEvents, replaceDraft, runTurn, syncTasks],
+    [applyResume, applyDiffView, bounded, closeDiff, closeTerminal, commitRows, exit, followTranscript, hideTerminal,
+      liveEvents, panelColumns, replaceDraft, runTurn, showTerminal, syncTasks, terminalVisible, viewportHeight],
   )
 
   useEffect(() => {
@@ -756,7 +824,7 @@ export function App(props: AppProps) {
   }, [])
 
   const promptActive = !ask && !picker
-  const suggestions = promptActive && !askUserRef.current && !historySearch && !menuDismissed
+  const suggestions = promptActive && !askUserRef.current && !historySearch && !find && !menuDismissed
     ? slashSuggestions(draft.text)
     : []
   const selectedCommand = suggestions[commandIndex]
@@ -766,49 +834,158 @@ export function App(props: AppProps) {
     : []
   const searchIndex = Math.min(historySearch?.index ?? 0, Math.max(0, searchMatches.length - 1))
   const searchMatch = searchMatches[searchIndex]
-  const noticeLines = screenHeight !== undefined && notice ? wrapDisplayText(notice, size.columns) : []
+  const noticeLines = screenHeight !== undefined && notice && !ask ? wrapDisplayText(notice, size.columns) : []
+  const permissionLines = useMemo(
+    () => bounded && ask ? wrapDisplayText(permissionAskDetails(ask), size.columns) : [],
+    [ask, bounded, size.columns],
+  )
+  // Reserve room for the transcript and approval keys even for multi-line commands.
+  const permissionHeight = screenHeight === undefined || screenHeight < 2 ? 0
+    : screenHeight === 2 ? 1 : 1 + Math.max(1, Math.min(5, Math.floor(screenHeight / 4)))
+  const permissionPanel = ask && permissionHeight > 0 ? {
+    key: `permission:${ask.id}`,
+    title: `Allow ${ask.tool}?`,
+    lines: permissionLines,
+  } : undefined
+  const permissionPage = permissionPanel && panelPage(permissionPanel, permissionHeight, permissionOffset)
+  const scrollPermission = permissionPage && permissionPage.length > 0 && permissionPage.lastOffset > 0
+  const permissionScrollHint = scrollPermission ? '  ↑↓ details' : ''
+  const permissionKeys = Bun.stringWidth(PERMISSION_KEYS + permissionScrollHint) <= size.columns
+    ? PERMISSION_KEYS : 'y/n/a/i · Esc'
   let panel: SessionPanel | undefined
-  if (screenHeight !== undefined) {
-    if (ask) {
-      const child = permissionAskChildLabel(ask)
-      panel = {
-        key: `permission:${ask.id}`,
-        title: `Allow ${ask.tool}?`,
-        lines: wrapDisplayText(child ? `${child}\n${ask.message}` : ask.message, size.columns),
+  let sidePanel: 'diff' | 'logs' | 'terminal' | undefined
+  const logs = useMemo(() => logsOpen ? shellLogs(rows, tasks, busy) : [], [logsOpen, rows, tasks, busy])
+  const logIndex = logs.findIndex((entry) => entry.id === logId)
+  const log = logIndex === -1 ? logs.at(-1) : logs[logIndex]
+  const logPath = log?.path
+  const selectedLogId = log?.id
+  useEffect(() => {
+    if (!logsOpen) return
+    const refresh = () => {
+      syncTasks()
+      if (logPath && selectedLogId) {
+        const text = readShellLog(logPath)
+        setLogTail((prior) => prior?.id === selectedLogId && prior.text === text ? prior : { id: selectedLogId, text })
       }
-    } else if (askUserRef.current) {
+    }
+    refresh()
+    const timer = setInterval(refresh, 250)
+    return () => clearInterval(timer)
+  }, [logsOpen, logPath, selectedLogId, syncTasks])
+  if (screenHeight !== undefined && !ask) {
+    if (askUserRef.current) {
       const question = formatAskUserDialog(askUserRef.current.input)
       panel = { key: question, title: 'Question', lines: wrapDisplayText(question, size.columns) }
     } else if (picker) {
       panel = { key: 'resume', title: 'Resume session', lines: picker.map(resumePickerLabel), selected: pickerIndex }
     } else if (diffOpen && (diffLines || diffView)) {
+      sidePanel = 'diff'
       const lines = diffLines ?? (diffView ? formatDiffPanel(diffView, diffSelected) : [])
-      panel = { key: `diff:${diffSelected}`, title: 'Changes', lines: wrapDisplayText(lines.join('\n'), size.columns) }
+      panel = { key: `diff:${diffSelected}`, title: 'Changes', lines: wrapDisplayText(lines.join('\n'), panelColumns) }
+    } else if (logsOpen) {
+      sidePanel = 'logs'
+      const output = log?.path && logTail?.id === log.id ? logTail.text : log?.output
+      panel = {
+        key: `logs:${log?.id ?? ''}`,
+        title: log ? `Bash & tasks · ${log.label}` : 'Bash & tasks',
+        lines: wrapDisplayText(output || (log ? 'Waiting for output' : 'No Bash commands or tasks yet'), panelColumns),
+      }
+    } else if (terminalVisible) {
+      sidePanel = 'terminal'
     } else if (notice && noticeLines.length > 1) {
       panel = { key: notice, title: 'Command output', lines: noticeLines }
     }
   }
-  const currentPanel = panel && panelPage(panel, viewportHeight, panelOffset?.key === panel.key ? panelOffset.line : 0)
-  const currentTranscript = screenHeight !== undefined && !panel
-    ? transcriptPage({ rows, columns: size.columns, height: viewportHeight, anchor: transcriptAnchor, expandedIds })
+  const split = sideWidth > 0 && sidePanel !== undefined
+  const transcriptColumns = split ? size.columns - sideWidth : size.columns
+  const currentPanel = panel && panelPage(panel, viewportHeight,
+    panelOffset?.key === panel.key ? panelOffset.line : sidePanel === 'logs' ? Infinity : 0)
+  const showTranscript = bounded && ((!panel && !sidePanel) || split)
+  const findDraft = showTranscript && !ask ? find?.draft : undefined
+  const findQuery = findDraft?.text.trim() ?? ''
+  const matches = useMemo(() => findTranscriptMatches(rows, transcriptColumns, findQuery), [rows, transcriptColumns, findQuery])
+  const matchIndex = Math.min(find?.index ?? 0, Math.max(0, matches.length - 1))
+  const match = matches[matchIndex]
+  const matchRow = match && rows[match.row]
+  const visibleExpandedIds = matchRow?.kind === 'tool' ? new Set([...expandedIds, matchRow.id]) : expandedIds
+  const currentTranscript = showTranscript
+    ? transcriptPage({ rows, columns: transcriptColumns, height: viewportHeight, anchor: match ?? transcriptAnchor, expandedIds: visibleExpandedIds })
     : undefined
+  const showTerminalPane = sidePanel === 'terminal'
+  const terminalFocused = showTerminalPane && sideFocused && !findDraft && terminalScreen?.exitCode === undefined
+  useLayoutEffect(() => {
+    if (showTerminalPane && viewportHeight > 1) terminal.current?.resize(panelColumns, viewportHeight - 1)
+  }, [panelColumns, showTerminalPane, terminal, viewportHeight])
+
+  // Forward the original byte sequences for shell key handling and pasted input.
+  const terminalConsumed = useRef(false)
+  const terminalFocusRef = useRef(terminalFocused)
+  useLayoutEffect(() => { terminalFocusRef.current = terminalFocused }, [terminalFocused])
+  useEffect(() => {
+    const routeInput = (chunk: string | Buffer) => {
+      terminalConsumed.current = false
+      const shell = terminal.current
+      if (!shell || !terminalFocusRef.current || askRef.current || askUserRef.current) return
+      terminalConsumed.current = true
+      const input = String(chunk)
+      if (input === '\x07') setSideFocused(false)
+      else if (input === '\x1b[5;2~' || input === '\x1b[6;2~') shell.scroll(input === '\x1b[5;2~' ? -1 : 1)
+      else shell.write(input)
+    }
+    internal_eventEmitter.prependListener('input', routeInput)
+    return () => { internal_eventEmitter.removeListener('input', routeInput) }
+  }, [internal_eventEmitter, terminal])
 
   const handleInput = (input: string, key: Key) => {
     lastActivityAtRef.current = Date.now()
+    if (terminalConsumed.current) return
     if (key.ctrl && input === 'c') {
       exit()
       return
     }
 
+    if (key.ctrl && input === 'g' && (split || showTerminalPane) && !findDraft && !askRef.current) {
+      setSideFocused((focused) => !focused)
+      return
+    }
+
+    if (key.ctrl && input === 'f' && showTranscript && !askRef.current && !askUserRef.current) {
+      setHistorySearch(undefined)
+      setFind((current) => current ?? { draft: promptDraft(), index: 0 })
+      return
+    }
+
+    if (find && findDraft && !askRef.current) {
+      if (key.escape || (key.ctrl && input === 'l')) {
+        setFind(undefined)
+        if (!key.escape) followTranscript()
+        else if (match) {
+          setSelectedIndex(undefined)
+          setTranscriptAnchor(match)
+          setExpandedIds(visibleExpandedIds)
+        }
+      } else if (key.upArrow || key.downArrow || key.return) {
+        if (matches.length > 0) {
+          const step = key.upArrow || key.shift ? -1 : 1
+          setFind({ ...find, index: (matchIndex + step + matches.length) % matches.length })
+        }
+      } else {
+        const edited = editPrompt(findDraft, input, key)
+        const text = edited.text.replace(/\n/g, ' ')
+        setFind({ draft: { ...edited, text }, index: text === findDraft.text ? matchIndex : 0 })
+      }
+      return
+    }
+
     if ((key.pageUp || key.pageDown) && (currentPanel || currentTranscript)) {
       const direction = key.pageUp ? -1 : 1
-      if (panel && currentPanel) {
+      if (panel && currentPanel && (!split || sideFocused)) {
         const step = Math.max(1, currentPanel.length - 1)
         if (picker && panel.selected !== undefined) {
           setPickerIndex((i) => Math.max(0, Math.min(picker.length - 1, i + direction * step)))
         } else {
           const line = Math.max(0, Math.min(currentPanel.lastOffset, currentPanel.start + direction * step))
-          setPanelOffset({ key: panel.key, line })
+          setPanelOffset({ key: panel.key, line: sidePanel === 'logs' && line === currentPanel.lastOffset ? Infinity : line })
         }
       } else if (currentTranscript) {
         setSelectedIndex(undefined)
@@ -848,12 +1025,12 @@ export function App(props: AppProps) {
       return
     }
 
-    if (shouldToggleExpand(input, key) && !panel) {
+    if (shouldToggleExpand(input, key) && (currentTranscript || !bounded)) {
       const id = selectedToolId(rows, selectedIndex) ?? lastToolId(rows)
       if (id !== undefined) setExpandedIds((prev) => toggleExpanded(prev, id))
       return
     }
-    if (key.shift && (key.upArrow || key.downArrow) && !panel) {
+    if (key.shift && (key.upArrow || key.downArrow) && (currentTranscript || !bounded)) {
       if (rows.length === 0) return
       const index = selectedIndex === undefined
         ? (key.upArrow ? rows.length - 1 : 0)
@@ -862,7 +1039,7 @@ export function App(props: AppProps) {
       if (currentTranscript && !currentTranscript.lines.some((line) => line.row === index)) {
         const selected = { row: index, line: 0 }
         setTranscriptAnchor(transcriptPage({
-          rows, columns: size.columns, height: viewportHeight, anchor: selected, expandedIds,
+          rows, columns: transcriptColumns, height: viewportHeight, anchor: selected, expandedIds,
         }).top)
       }
       return
@@ -875,6 +1052,16 @@ export function App(props: AppProps) {
       }
       if (diffOpenRef.current && !askRef.current && !askUserRef.current) {
         closeDiff()
+        return
+      }
+      if (logsOpen && !askRef.current && !askUserRef.current) {
+        setLogsOpen(false)
+        setSideFocused(false)
+        return
+      }
+      if (showTerminalPane && !askRef.current && !askUserRef.current) {
+        hideTerminal()
+        setSideFocused(false)
         return
       }
       if (panel && panel.key === notice && !askUserRef.current) {
@@ -904,6 +1091,13 @@ export function App(props: AppProps) {
       }
     }
 
+    if (sidePanel === 'logs' && !askRef.current && (!split || sideFocused) && !draft.text && (key.leftArrow || key.rightArrow)) {
+      const index = logIndex === -1 ? logs.length - 1 : logIndex
+      const next = index + (key.leftArrow ? -1 : 1)
+      if (logs[next]) setLogId(logs[next].id)
+      return
+    }
+
     if (key.tab && key.shift && !askRef.current && !askUserRef.current && !picker) {
       const next = cyclePermissionMode(runtimeRef.current.engine.session.permissionMode)
       if (next === runtimeRef.current.engine.session.permissionMode) return
@@ -915,6 +1109,12 @@ export function App(props: AppProps) {
     }
 
     if (askRef.current) {
+      if (scrollPermission && (key.upArrow || key.downArrow)) {
+        const direction = key.upArrow ? -1 : 1
+        const lastOffset = permissionPage.lastOffset
+        setPermissionOffset((offset) => Math.max(0, Math.min(lastOffset, Math.min(offset, lastOffset) + direction)))
+        return
+      }
       const answer = !key.ctrl && !key.meta ? keyToPermission(input) : undefined
       if (answer) askRef.current.resolve(answer)
       return
@@ -1020,7 +1220,6 @@ export function App(props: AppProps) {
   const home = homedir()
   const displayPath = cwd === home || cwd.startsWith(home + sep) ? `~${cwd.slice(home.length)}` : cwd
   const searching = historySearch !== undefined && promptActive && !askUserRef.current
-  const bounded = screenHeight !== undefined
   const height = screenHeight ?? Infinity
   const composerViewport = bounded ? {
     columns: size.columns,
@@ -1033,12 +1232,16 @@ export function App(props: AppProps) {
   const taskSummary = height >= 20 ? agentTasks(tasks) : []
   const activeTask = taskSummary.find((task) => task.status === 'running') ?? taskSummary.at(-1)
   const activeTodo = height >= 20 ? (todos.find((todo) => todo.status === 'in_progress') ?? todos.at(-1)) : undefined
-  const hint = searching ? '↑↓ select · Enter recall · Esc close'
+  const hint = findDraft ? '↑↓/Enter next or previous · Esc close'
+    : searching ? '↑↓ select · Enter recall · Esc close'
     : selectedCommand ? '↑↓ select · Tab complete · Esc close'
+    : showTerminalPane ? (terminalFocused ? 'Ctrl+G composer · Shift+PgUp/PgDn scrollback' : 'Ctrl+G terminal · Esc hide')
+    : split ? `Ctrl+G switch pane · PgUp/PgDn ${sideFocused ? (sidePanel === 'logs' ? 'logs · ←→ select' : 'changes') : 'conversation'}`
+    : sidePanel === 'logs' ? '←→ select task · PgUp/PgDn scroll · Esc close'
     : currentPanel && currentPanel.lastOffset > 0 ? 'PgUp/PgDn page'
     : askUserRef.current ? 'Enter answer · Esc cancel'
     : transcriptAnchor ? 'PgUp/PgDn scroll · Ctrl+L latest · Shift+↑↓ select'
-    : currentTranscript?.hasEarlier ? 'PgUp/PgDn scroll · Ctrl+J newline · Ctrl+R history'
+    : currentTranscript?.hasEarlier ? 'PgUp/PgDn scroll · Ctrl+F find · Ctrl+R history'
     : `Ctrl+J newline · Ctrl+R history${busy ? ' · Esc stop' : ' · Shift+Tab permissions'}`
 
   return (
@@ -1050,9 +1253,19 @@ export function App(props: AppProps) {
         </Box>
       ) : null}
       {bounded ? (
-        <Box ref={viewportNode} flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} overflowY="hidden">
-          {panel && currentPanel && viewportHeight > 0 ? <PanelViewport panel={panel} page={currentPanel} /> : null}
-          {currentTranscript ? <TranscriptViewport page={currentTranscript} selectedIndex={selectedIndex} /> : null}
+        <Box ref={viewportNode} flexDirection={split ? 'row' : 'column'} flexGrow={1} flexBasis={0} minHeight={0} overflowY="hidden">
+          {currentTranscript ? (
+            <Box width={transcriptColumns} flexDirection="column" overflowY="hidden">
+              <TranscriptViewport page={currentTranscript} selectedIndex={selectedIndex} match={match} />
+            </Box>
+          ) : null}
+          {(showTerminalPane || (panel && currentPanel)) && viewportHeight > 0 ? (
+            <Box width={split ? sideWidth : size.columns} flexDirection="column" {...(split ? { borderStyle: 'single' as const } : {})}
+              borderLeft={split} borderRight={false} borderTop={false} borderBottom={false} paddingLeft={split ? 1 : 0} overflowY="hidden">
+              {showTerminalPane ? <TerminalPane screen={terminalScreen} focused={terminalFocused} height={viewportHeight} />
+                : panel && currentPanel ? <PanelViewport panel={panel} page={currentPanel} /> : null}
+            </Box>
+          ) : null}
         </Box>
       ) : (
         <>
@@ -1063,7 +1276,6 @@ export function App(props: AppProps) {
           <TodoPanel items={todos} />
           <ChildAgentList tasks={tasks} />
           {picker ? <ResumePicker sessions={picker} index={pickerIndex} /> : null}
-          {ask ? <PermissionDialog event={ask} /> : null}
         </>
       )}
       <Box flexDirection="column" flexShrink={0}>
@@ -1078,9 +1290,9 @@ export function App(props: AppProps) {
             />
           </Box>
         ) : null}
-        {activeTodo && !panel ? <Text dimColor wrap="truncate-end">{`Todo ${todos.length} · ${formatTodoLine(activeTodo)}`}</Text> : null}
-        {activeTask && !panel ? <Text dimColor wrap="truncate-end">{formatChildAgentLine(activeTask)}</Text> : null}
-        {notice && (!bounded || (!panel && height >= 8)) ? (
+        {activeTodo && !panel && !ask ? <Text dimColor wrap="truncate-end">{`Todo ${todos.length} · ${formatTodoLine(activeTodo)}`}</Text> : null}
+        {activeTask && !panel && !ask ? <Text dimColor wrap="truncate-end">{formatChildAgentLine(activeTask)}</Text> : null}
+        {notice && (!bounded || ((!panel || split) && !ask && height >= 8)) ? (
           <Text dimColor wrap={bounded ? 'truncate-end' : 'wrap'}>{bounded ? noticeLines[0] : notice}</Text>
         ) : null}
         {(busy || queuedCount > 0) && height >= 8 && !ask ? (
@@ -1089,17 +1301,26 @@ export function App(props: AppProps) {
             {queuedCount > 0 ? `  ·  ${queuedCount} queued` : ''}
           </Text>
         ) : null}
-        {ask && bounded ? (
-          <Text color="yellow" wrap="truncate-end">{size.columns >= 48 ? PERMISSION_KEYS : 'y/n/a/i · Esc'}</Text>
+        {ask ? (
+          bounded ? (
+            <>
+              {permissionPanel && permissionPage ? <PanelViewport panel={permissionPanel} page={permissionPage} /> : null}
+              <Text color="yellow" wrap="truncate-end">
+                {permissionKeys}{permissionScrollHint}
+              </Text>
+            </>
+          ) : <PermissionDialog event={ask} />
         ) : (
           <Composer
-            draft={searching ? promptDraft(historySearch.query) : draft}
-            focused={promptActive}
-            placeholder={searching ? 'Search previous prompts' : askUserRef.current ? 'Type an answer' : 'Ask Raven, or type / for commands'}
+            draft={findDraft ?? (searching ? promptDraft(historySearch.query) : draft)}
+            focused={promptActive && !terminalFocused}
+            placeholder={findDraft ? 'Find in conversation' : searching ? 'Search previous prompts' : askUserRef.current ? 'Type an answer' : 'Ask Raven, or type / for commands'}
             {...(searching && height >= 10 ? { label: 'Prompt history' } : {})}
             {...(composerViewport ? { viewport: composerViewport } : {})}
           >
-            {searching && height >= 5 ? (
+            {findDraft && findQuery && height >= 5 ? (
+              <Text dimColor wrap="truncate-end">{match ? `${matchIndex + 1}/${matches.length} matches` : 'No matches'}</Text>
+            ) : searching && height >= 5 ? (
               <Text dimColor wrap="truncate-end">
                 {searchMatch !== undefined
                   ? `${searchIndex + 1}/${searchMatches.length}  ${searchMatch.replace(/\s+/g, ' ')}`
@@ -1112,7 +1333,7 @@ export function App(props: AppProps) {
             ))}
           </Composer>
         )}
-        {height >= 3 ? (
+        {height >= (ask ? 8 : 3) ? (
           <StatusLine
             model={model}
             mode={mode}
@@ -1128,6 +1349,9 @@ export function App(props: AppProps) {
               ...(runtime.remainingSessions === undefined ? {} : { remaining: runtime.remainingSessions }),
             })}
           />
+        ) : null}
+        {ask && currentTranscript && (currentTranscript.hasEarlier || currentTranscript.hasLater) && height >= 7 ? (
+          <Text dimColor wrap="truncate-end">PgUp/PgDn conversation · Ctrl+L latest</Text>
         ) : null}
         {height >= 7 && (promptActive || currentPanel) ? (
           <Text dimColor wrap={bounded ? 'truncate-end' : 'wrap'}>{hint}</Text>

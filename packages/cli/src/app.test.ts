@@ -88,6 +88,99 @@ describe('app module', () => {
     )
   })
 
+  test('keeps conversation and permission details independently scrollable during a Bash request', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'raven-ink-permission-'))
+    try {
+      const config = loadConfig({ home, flags: { provider: 'ollama', bare: true } })
+      const provider = await providerFromConfig(config)
+      const store = createMemoryStore()
+      const ask = createAskBridge()
+      const base = { config, provider, store, ask, cwd: home, lockHolderId: 'ink-permission', lockHolderName: 'tui' as const }
+      const { engine } = await openEngine({ ...base, askUser: ask.ask, tools: [] })
+      const input = new PassThrough()
+      const ready = new Promise<void>((resolve) => input.once('raw-mode-ready', resolve))
+      const stdin = Object.assign(input, {
+        isTTY: true,
+        setRawMode(enabled: boolean) {
+          if (enabled) input.emit('raw-mode-ready')
+        },
+        ref() {},
+        unref() {},
+      }) as unknown as NodeJS.ReadStream
+      const screen = Object.assign(new PassThrough(), { columns: 60, rows: 18, isTTY: true })
+      const stdout = screen as unknown as NodeJS.WriteStream
+      let frame = ''
+      stdout.on('data', (chunk) => { frame = chunk.toString() })
+      const initialMessages = [{
+        id: 'old-turn',
+        role: 'assistant' as const,
+        blocks: [{ type: 'text' as const, text: Array.from({ length: 30 }, (_, i) => `progress line ${i + 1}`).join('\n') }],
+        createdAt: 0,
+      }]
+      const instance = render(createElement(App, { runtime: { ...base, engine }, initialMessages }), {
+        stdin, stdout, debug: true, patchConsole: false,
+      })
+      const settleFrame = () => new Promise<void>((resolve) => setImmediate(resolve))
+      const press = async (key: string) => {
+        const consumed = new Promise<void>((resolve) => input.once('readable', resolve))
+        input.write(key)
+        await consumed
+        await settleFrame()
+      }
+      const abort = new AbortController()
+      try {
+        await ready
+        await press('unfinished draft')
+        const answer = ask.ask({
+          type: 'permission_ask', id: 'call_1', tool: 'Bash', childSessionId: 'sess_child',
+          input: { command: "printf '%s\\n' 'first'\nprintf '%s\\n' 'second'\nprintf '%s\\n' 'final argument'" },
+          message: 'Run this command?',
+        }, abort.signal)
+        void answer.catch(() => undefined)
+        await settleFrame()
+        expect(frame).toContain('progress line 30')
+        expect(frame).toContain('Allow Bash?')
+        expect(frame).toContain('child sess_child')
+        expect(frame).toContain('Run this command?')
+        expect(frame).not.toContain('final argument')
+        expect(frame).not.toContain('unfinished draft')
+
+        await press('\x1b[5~')
+        expect(frame).not.toContain('progress line 30')
+        expect(frame).toContain('Allow Bash?')
+        expect(frame).toContain('child sess_child')
+        await press('\x1b[B')
+        expect(frame).toContain('final argument')
+        await press('\x1b[6~')
+        expect(frame).toContain('progress line 30')
+        expect(frame).toContain('final argument')
+        await press('\x1b[5~')
+        await press('\x0c')
+        expect(frame).toContain('progress line 30')
+        expect(frame).toContain('final argument')
+
+        screen.rows = 8
+        screen.columns = 34
+        screen.emit('resize')
+        await settleFrame()
+        expect(frame.split('\n')).toHaveLength(7)
+        expect(frame).toContain('progress line 30')
+        expect(frame).toContain('Allow Bash?')
+        expect(frame).toContain('y/n/a/i')
+        await press('y')
+        expect(await answer).toBe('allow')
+        expect(frame).not.toContain('Allow Bash?')
+        expect(frame).toContain('unfinished draft')
+      } finally {
+        abort.abort()
+        instance.unmount()
+        await engine.close()
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   test('completes commands and submits an edited multiline draft after browsing history', async () => {
     const home = mkdtempSync(join(tmpdir(), 'raven-ink-editor-'))
     try {

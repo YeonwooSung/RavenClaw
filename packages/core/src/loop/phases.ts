@@ -1291,12 +1291,12 @@ async function executeOneCall(
     }
   }
 
-  const progress: StreamEvent[] = []
+  let executing = false
   const ctx: ToolContext = {
     turn: state.turn,
     signal,
     onProgress: (text) => {
-      progress.push({ type: 'tool_progress', id: call.id, text })
+      if (executing) emit({ type: 'tool_progress', id: call.id, text })
     },
   }
   if (state.tasks) ctx.tasks = state.tasks
@@ -1435,8 +1435,9 @@ async function executeOneCall(
   const executeCtx: ToolContext = { ...ctx, signal: executeSignal }
 
   try {
+    executing = true
     const output = await tool.execute(input, executeCtx)
-    events.push(...progress)
+    executing = false
     const formatted = formatSettledOutput(tool, output)
     if (
       callName === 'TodoWrite' &&
@@ -1499,7 +1500,7 @@ async function executeOneCall(
       abortRest: false,
     }
   } catch (error) {
-    events.push(...progress)
+    executing = false
     if (!blockInterrupt && (isAbortError(error) || signal.aborted)) {
       recordResult('cancelled', true)
       return { messages: pairMissing([call.id], 'aborted'), events, abortRest: true }

@@ -260,6 +260,8 @@ Ctrl+A / Ctrl+E to jump to the start or end of a line.
   and Escape returns to the draft.
 - Page Up / Page Down scroll the transcript or the active panel. Ctrl+L
   returns to live output.
+- Ctrl+F searches the current transcript. ↑↓ moves between matches, Enter
+  advances, and Escape returns to the draft at the last match.
 - Shift+↑↓ selects a transcript row. Ctrl+O expands or collapses a compact
   tool result.
 
@@ -269,6 +271,18 @@ Ctrl+A / Ctrl+E to jump to the start or end of a line.
 - `@path` / `@agent` expands file contents or names a specialist.
 - Empty submit pastes a clipboard image on macOS (PNG).
 - Mid-turn text is queued for the next turn (`/queue`). `/steer <text>` injects into the live turn.
+
+`/diff`, `/logs`, and `/terminal` open alongside the transcript in terminals
+at least 96 columns wide. On narrower screens the panel takes the full content
+width. Ctrl+G switches keyboard focus. In `/logs`, use ←→ to select a Bash call
+or background task. The selected log follows new output until you page up.
+
+`/terminal` opens an interactive shell in the session directory. It requires
+Bun 1.3.14 or newer.
+Use Shift+Page Up or Shift+Page Down for terminal scrollback. With the terminal
+focused, Ctrl+C goes to the shell. To hide the pane, return to the composer with
+Ctrl+G and press Escape or run `/terminal` again. Use `/terminal close` to end
+the shell.
 
 ### Slash commands
 

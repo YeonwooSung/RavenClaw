@@ -1,0 +1,231 @@
+import { expect, test } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
+import { createElement } from 'react'
+import { render } from 'ink'
+import { createMemoryStore, loadConfig, type Message } from '@ravenclaw/core'
+import { App, type AppProps } from './app'
+import { createAskBridge, openEngine, providerFromConfig } from './engine'
+import { findTranscriptMatches } from './transcript-viewport'
+
+async function withApp(
+  run: (app: {
+    home: string
+    engine: Awaited<ReturnType<typeof openEngine>>['engine']
+    frame: () => string
+    press: (keys: string) => Promise<void>
+    resize: (columns: number) => Promise<void>
+    paint: () => Promise<void>
+    permit: ReturnType<typeof createAskBridge>['ask']
+  }) => Promise<void>,
+  opts?: Pick<AppProps, 'openTerminal'>,
+) {
+  const home = mkdtempSync(join(tmpdir(), 'raven-workspace-panels-'))
+  try {
+    const config = loadConfig({ home, flags: { provider: 'ollama', bare: true } })
+    const provider = await providerFromConfig(config)
+    const store = createMemoryStore()
+    const ask = createAskBridge()
+    const base = { config, provider, store, ask, cwd: home, lockHolderId: 'panels-test', lockHolderName: 'tui' as const }
+    const { engine } = await openEngine({ ...base, askUser: ask.ask, tools: [] })
+    const input = new PassThrough()
+    const ready = new Promise<void>((resolve) => input.once('raw-mode-ready', resolve))
+    const stdin = Object.assign(input, {
+      isTTY: true,
+      setRawMode(enabled: boolean) {
+        if (enabled) input.emit('raw-mode-ready')
+      },
+      ref() {},
+      unref() {},
+    }) as unknown as NodeJS.ReadStream
+    const screen = Object.assign(new PassThrough(), { columns: 108, rows: 16, isTTY: true })
+    let frame = ''
+    screen.on('data', (chunk) => { frame = chunk.toString() })
+    const initialMessages: Message[] = [{
+      id: 'old-turn',
+      role: 'assistant',
+      blocks: [{ type: 'text', text: Array.from({ length: 30 }, (_, i) => `saved line ${i + 1}`).join('\n') }],
+      createdAt: 0,
+    }]
+    const instance = render(createElement(App, { runtime: { ...base, engine }, initialMessages, ...opts }), {
+      stdin, stdout: screen as unknown as NodeJS.WriteStream, debug: true, patchConsole: false, exitOnCtrlC: false,
+    })
+    const paint = () => new Promise<void>((resolve) => setImmediate(resolve))
+    try {
+      await ready
+      await run({
+        home, engine, paint, permit: ask.ask, frame: () => frame,
+        async press(keys) {
+          const consumed = new Promise<void>((resolve) => input.once('readable', resolve))
+          input.write(keys)
+          await consumed
+          await paint()
+        },
+        async resize(columns) {
+          screen.columns = columns
+          screen.emit('resize')
+          await paint()
+        },
+      })
+    } finally {
+      instance.unmount()
+      await engine.close()
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+}
+
+test('diff shares a wide viewport and falls back to a full-width panel on resize', async () => {
+  await withApp(async ({ home, frame, press, resize }) => {
+    expect(Bun.spawnSync(['git', 'init', '-q'], { cwd: home }).exitCode).toBe(0)
+    writeFileSync(join(home, 'example.txt'), 'staged addition\n')
+    expect(Bun.spawnSync(['git', 'add', 'example.txt'], { cwd: home }).exitCode).toBe(0)
+    await press('/diff')
+    await press('\r')
+    for (let i = 0; i < 100 && !frame().includes('Changes'); i++) await Bun.sleep(5)
+    expect(frame()).toContain('saved line 30')
+    expect(frame()).toContain('Changes')
+    expect(frame()).toContain('example.txt')
+
+    await press('\x1b[5~')
+    expect(frame()).not.toContain('saved line 30')
+    expect(frame()).toContain('example.txt')
+    await press('\x07')
+    await press('\x1b[6~')
+    expect(frame()).toContain('+staged addition')
+    await resize(60)
+    expect(frame()).toContain('Changes')
+    expect(frame()).not.toContain('saved line')
+    await press('\x1b')
+    await press('\x0c')
+    expect(frame()).toContain('saved line 30')
+    expect(frame()).not.toContain('Changes')
+  })
+})
+
+test('find highlights matches and jumps backward and forward without consuming the draft', async () => {
+  await withApp(async ({ frame, press }) => {
+    await press('unfinished prompt')
+    await press('\x06')
+    await press('saved line 1')
+    expect(frame()).toContain('1/11 matches')
+    expect(frame()).toContain('saved line 1\n')
+    expect(frame()).not.toContain('saved line 30')
+    await press('\x1b[B')
+    expect(frame()).toContain('2/11 matches')
+    expect(frame()).toContain('saved line 10')
+    await press('\x1b[A')
+    expect(frame()).toContain('1/11 matches')
+    await press('\x1b')
+    expect(frame()).toContain('unfinished prompt')
+    expect(frame()).not.toContain('saved line 30')
+  })
+})
+
+test('find retains separate matches within a row and finds literal text across a wrap', () => {
+  const rows = [{ kind: 'assistant' as const, text: 'ab AB a.b c' }]
+  expect(findTranscriptMatches(rows, 8, 'ab')).toEqual([
+    { row: 0, line: 1, start: 0, endLine: 1, end: 2 },
+    { row: 0, line: 1, start: 3, endLine: 1, end: 5 },
+  ])
+  expect(findTranscriptMatches(rows, 8, 'a.b')).toEqual([
+    { row: 0, line: 1, start: 6, endLine: 2, end: 1 },
+  ])
+})
+
+test('logs display Bash progress and background task status beside the conversation', async () => {
+  await withApp(async ({ home, engine, frame, press }) => {
+    let finish!: () => void
+    const blocked = new Promise<void>((resolve) => { finish = resolve })
+    engine.submitMessage = async function* () {
+      yield { type: 'tool_call', name: 'Bash', id: 'bash_1', input: { command: 'run checks' } }
+      yield { type: 'tool_progress', id: 'bash_1', text: 'checks are still running\n' }
+      await blocked
+      yield { type: 'tool_result', id: 'bash_1', result: { toolUseId: 'bash_1', ok: true, content: 'checks finished\nexit_code=0\ncwd=/tmp' } }
+      return { reason: 'completed' }
+    }
+    try {
+      await press('/logs')
+      await press('\r')
+      expect(frame()).toContain('Bash & tasks')
+      await press('check the project')
+      await press('\r')
+      for (let i = 0; i < 100 && !frame().includes('checks are still running'); i++) await Bun.sleep(5)
+      expect(frame()).toContain('saved line 30')
+      expect(frame()).toContain('checks are still running')
+      expect(frame()).toContain('running · run checks')
+
+      const outputFile = join(home, 'background.log')
+      writeFileSync(outputFile, 'background output\n')
+      const task = engine.tasks.register({ command: 'watch project', outputFile, kill() {} })
+      for (let i = 0; i < 120 && !frame().includes('background output'); i++) await Bun.sleep(5)
+      expect(frame()).toContain('running · watch project')
+      expect(frame()).toContain('background output')
+      engine.tasks.complete(task.id, 2)
+      for (let i = 0; i < 120 && !frame().includes('exit 2'); i++) await Bun.sleep(5)
+      expect(frame()).toContain('exit 2')
+      finish()
+      await press('\x07')
+      await press('\x1b[D')
+      expect(frame()).toContain('exit 0 · run checks')
+      expect(frame()).toContain('checks finished')
+    } finally {
+      finish()
+    }
+  })
+})
+
+test('terminal owns input only while focused, resizes and preserves the shell when hidden', async () => {
+  const writes: string[] = []
+  const dimensions: number[] = []
+  let opened = 0
+  let closed = 0
+  await withApp(async ({ frame, press, resize, paint, permit }) => {
+    await press('/terminal')
+    await press('\r')
+    expect(frame()).toContain('shell ready')
+    expect(frame()).toContain('saved line 30')
+    await press('command input')
+    await press('\x1b[A')
+    await press('\x03')
+    expect(writes).toEqual(['command input', '\x1b[A', '\x03'])
+    await resize(70)
+    expect(dimensions.at(-1)).toBe(70)
+
+    const answer = permit({ type: 'permission_ask', id: 'call', tool: 'Bash', input: { command: 'echo hi' }, message: 'Run?' }, new AbortController().signal)
+    await paint()
+    await press('n')
+    expect(await answer).toBe('deny')
+    expect(writes).not.toContain('n')
+
+    await press('\x07')
+    await press('/terminal')
+    await press('\r')
+    expect(frame()).not.toContain('shell ready')
+    expect(closed).toBe(0)
+    await press('/terminal')
+    await press('\r')
+    expect(frame()).toContain('shell ready')
+    expect(opened).toBe(1)
+    await press('\x07')
+    await press('/terminal close')
+    await press('\r')
+    expect(closed).toBe(1)
+    expect(frame()).not.toContain('shell ready')
+  }, {
+    openTerminal({ columns, onScreen }) {
+      opened++
+      dimensions.push(columns)
+      onScreen({ lines: ['shell ready'] })
+      return {
+        write: (input) => { writes.push(input) },
+        resize: (cols) => { dimensions.push(cols) },
+        scroll() {},
+        close() { closed++ },
+      }
+    },
+  })
+})
