@@ -31,7 +31,6 @@ async function raven(
   },
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const home = opts?.home ?? join(tmpdir(), `raven-ci-home-${Date.now()}-${Math.random()}`)
-  mkdirSync(home, { recursive: true })
   const preload = opts?.preload === undefined ? [] : ['--preload', opts.preload]
   const proc = Bun.spawn([process.execPath, ...preload, opts?.entry ?? cli, ...args], {
     cwd: opts?.cwd ?? process.cwd(),
@@ -65,10 +64,18 @@ describe('no-key CLI (CI smoke)', () => {
     expect(result.stdout.startsWith('#compdef raven')).toBe(true)
   })
 
-  test('sessions with empty home prints no sessions', async () => {
-    const result = await raven(['sessions'])
-    expect(result.code).toBe(0)
-    expect(result.stdout).toContain('no sessions')
+  test('sessions before setup prints no sessions without creating the home', async () => {
+    const temp = mkdtempSync(join(tmpdir(), 'raven-ci-sessions-'))
+    const home = join(temp, '.ravenclaw')
+    try {
+      const result = await raven(['sessions'], { cwd: temp, home })
+      expect(result.code).toBe(0)
+      expect(result.stdout).toBe('no sessions\n')
+      expect(result.stderr).toBe('')
+      expect(existsSync(home)).toBe(false)
+    } finally {
+      rmSync(temp, { recursive: true, force: true })
+    }
   })
 
   test('resume opens a saved session and /quit exits successfully', async () => {

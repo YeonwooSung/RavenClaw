@@ -5,6 +5,7 @@ import {
   type Message,
   type SessionRecord,
 } from '@ravenclaw/core'
+import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { TuiKind } from './args'
 import { deleteSessionResearch } from './research-command'
@@ -43,6 +44,7 @@ export async function listCliSessions(opts?: {
   limit?: number
 }): Promise<SessionRecord[]> {
   const home = opts?.home ?? ravenclawHome()
+  if (statSync(join(home, 'state.db'), { throwIfNoEntry: false }) === undefined) return []
   const store = openStore(home)
   try {
     return await store.listSessions({

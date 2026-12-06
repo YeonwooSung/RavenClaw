@@ -17,12 +17,14 @@ jobs:
         run: bash scripts/ci-unit.sh
       - name: No-key CLI
         run: |
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          export RAVENCLAW_HOME="$tmp/.ravenclaw"
           bun packages/cli/src/index.ts --version
           bun packages/cli/src/index.ts --help
           bun packages/cli/src/index.ts completions bash
           bun packages/cli/src/index.ts sessions
           bun packages/cli/src/index.ts config
-          tmp=$(mktemp -d)
           (cd "$tmp" && bun "$GITHUB_WORKSPACE/packages/cli/src/index.ts" init)
           test -f "$tmp/AGENTS.md"
           code=0
