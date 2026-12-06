@@ -4,6 +4,8 @@ import { homedir } from 'node:os'
 import { sep } from 'node:path'
 import {
   createJsonCronStore,
+  DEFAULT_SYNTAX_THEME,
+  SYNTAX_THEMES,
   cyclePermissionMode,
   fireDueJobs,
   createSecondAbortGate,
@@ -22,6 +24,7 @@ import {
   type PermissionMode,
   type SessionRecord,
   type StreamEvent,
+  type SyntaxTheme,
   type TaskSnapshot,
   type TokenUsage,
   type TodoItem,
@@ -76,6 +79,7 @@ import { readShellLog, shellLogs } from './shell-logs'
 import { openInteractiveTerminal, type OpenTerminal } from './interactive-terminal'
 import { TerminalPane, useTerminalPane } from './terminal-pane'
 import { StatusLine, shortSessionId } from './status-line'
+import { SYNTAX_THEME_LABELS } from './syntax-highlight'
 import { useTerminalSize, wrapDisplayText } from './terminal-layout'
 import {
   applyStreamEvent,
@@ -101,7 +105,7 @@ type PendingAsk = {
   reject: (error: unknown) => void
 }
 
-type Picker = { kind: 'resume'; sessions: SessionRecord[] } | { kind: 'mode' }
+type Picker = { kind: 'resume'; sessions: SessionRecord[] } | { kind: 'mode' | 'theme' }
 
 const MODE_DESCRIPTIONS: Record<PermissionMode, string> = {
   default: 'Ask when approval is required',
@@ -149,6 +153,7 @@ export function App(props: AppProps) {
   const [queuedCount, setQueuedCount] = useState(0)
   const [notice, setNotice] = useState<string | undefined>(props.runtime.status)
   const [mode, setMode] = useState<PermissionMode>(props.runtime.engine.session.permissionMode)
+  const [syntaxTheme, setSyntaxTheme] = useState<SyntaxTheme>(props.runtime.config.syntaxTheme ?? DEFAULT_SYNTAX_THEME)
   const [diffOpen, setDiffOpen] = useState(false)
   const [logsOpen, setLogsOpen] = useState(false)
   const [logId, setLogId] = useState<string>()
@@ -203,6 +208,7 @@ export function App(props: AppProps) {
   const syncSession = useCallback(() => {
     const session = runtimeRef.current.engine.session
     setMode(session.permissionMode)
+    setSyntaxTheme(runtimeRef.current.config.syntaxTheme ?? DEFAULT_SYNTAX_THEME)
     setUsage(session.usage)
     setSessionId(session.id)
     setModel(session.model)
@@ -573,6 +579,12 @@ export function App(props: AppProps) {
         setPicker({ kind: 'mode' })
         return
       }
+      if (parsed.name === 'theme' && parsed.arg === undefined) {
+        const theme = runtimeRef.current.config.syntaxTheme ?? DEFAULT_SYNTAX_THEME
+        setPickerIndex(SYNTAX_THEMES.indexOf(theme))
+        setPicker({ kind: 'theme' })
+        return
+      }
       void dispatchSharedSlash(parsed, {
         runtime: () => runtimeRef.current,
         notice: setNotice,
@@ -589,6 +601,7 @@ export function App(props: AppProps) {
         onModeChanged: (mode) => {
           setMode(mode as PermissionMode)
         },
+        onThemeChanged: setSyntaxTheme,
         writeOsc52: (text) => {
           process.stdout.write(text)
         },
@@ -866,6 +879,9 @@ export function App(props: AppProps) {
     selected: pickerIndex,
   } : picker?.kind === 'resume' ? {
     key: 'resume', title: 'Resume session', lines: picker.sessions.map(resumePickerLabel), selected: pickerIndex,
+  } : picker?.kind === 'theme' ? {
+    key: 'theme', title: 'Syntax highlighting theme', selected: pickerIndex,
+    lines: SYNTAX_THEMES.map((theme) => `${theme}${theme === syntaxTheme ? ' (current)' : ''} · ${SYNTAX_THEME_LABELS[theme]}`),
   } : undefined
   const promptActive = !ask && !picker
   const activeQueueDraft = !ask && !askUserRef.current ? queueDraft : undefined
@@ -948,12 +964,12 @@ export function App(props: AppProps) {
   const showTranscript = bounded && ((!panel && !sidePanel) || split)
   const findDraft = showTranscript && !ask ? find?.draft : undefined
   const findQuery = findDraft?.text.trim() ?? ''
-  const matches = useMemo(() => findTranscriptMatches(rows, transcriptColumns, findQuery), [rows, transcriptColumns, findQuery])
+  const matches = useMemo(() => findTranscriptMatches(rows, transcriptColumns, findQuery, syntaxTheme), [rows, transcriptColumns, findQuery, syntaxTheme])
   const matchIndex = Math.min(find?.index ?? 0, Math.max(0, matches.length - 1))
   const match = matches[matchIndex]
   const matchRow = match && rows[match.row]
   const visibleExpandedIds = matchRow?.kind === 'tool' ? new Set([...expandedIds, matchRow.id]) : expandedIds
-  const transcriptOptions = { rows, columns: transcriptColumns, height: viewportHeight, expandedIds: visibleExpandedIds }
+  const transcriptOptions = { rows, columns: transcriptColumns, height: viewportHeight, expandedIds: visibleExpandedIds, syntaxTheme }
   const currentTranscript = showTranscript ? transcriptPage({ ...transcriptOptions, anchor: match ?? transcriptAnchor }) : undefined
   const showTerminalPane = sidePanel === 'terminal'
   const terminalFocused = showTerminalPane && sideFocused && !findDraft && terminalScreen?.exitCode === undefined
@@ -1134,7 +1150,7 @@ export function App(props: AppProps) {
       if (currentTranscript && !currentTranscript.lines.some((line) => line.row === index)) {
         const selected = { row: index, line: 0 }
         setTranscriptAnchor(transcriptPage({
-          rows, columns: transcriptColumns, height: viewportHeight, anchor: selected, expandedIds,
+          rows, columns: transcriptColumns, height: viewportHeight, anchor: selected, expandedIds, syntaxTheme,
         }).top)
       }
       return
@@ -1224,7 +1240,10 @@ export function App(props: AppProps) {
         if (picker.kind === 'mode') {
           const chosen = PERMISSION_MODES[pickerIndex]
           if (chosen) submitLine(`/mode ${chosen}`)
-        } else {
+        } else if (picker.kind === 'theme') {
+          const chosen = SYNTAX_THEMES[pickerIndex]
+          if (chosen) submitLine(`/theme ${chosen}`)
+        } else if (picker.kind === 'resume') {
           const chosen = picker.sessions[pickerIndex]
           if (chosen) void applyResume(chosen.id)
         }
@@ -1330,7 +1349,7 @@ export function App(props: AppProps) {
   const hint = findDraft ? '↑↓/Enter next or previous · Esc close'
     : searching ? '↑↓ select · Enter recall · Esc close'
     : activeQueueDraft ? 'Enter save · Esc cancel · Ctrl+J newline'
-    : picker?.kind === 'mode' ? '↑↓ select · Enter apply · Esc cancel'
+    : picker?.kind === 'mode' || picker?.kind === 'theme' ? '↑↓ select · Enter apply · Esc cancel'
     : picker?.kind === 'resume' ? '↑↓ select · Enter resume · Esc cancel'
     : selectedCommand ? '↑↓ select · Tab complete · Esc close'
     : showTerminalPane ? (terminalFocused ? 'Ctrl+G composer · Shift+PgUp/PgDn scrollback' : 'Ctrl+G terminal · Esc hide')
@@ -1367,7 +1386,7 @@ export function App(props: AppProps) {
         </Box>
       ) : (
         <>
-          <Transcript rows={rows} expandedIds={expandedIds}
+          <Transcript rows={rows} expandedIds={expandedIds} syntaxTheme={syntaxTheme}
             {...(selectedIndex === undefined ? {} : { selectedIndex })} />
           {diffOpen && diffLines ? <DiffPanel lines={diffLines} />
             : diffOpen && diffView ? <DiffPanel view={diffView} selected={diffSelected} /> : null}
@@ -1409,7 +1428,7 @@ export function App(props: AppProps) {
               </Text>
             </>
           ) : <PermissionDialog event={ask} />
-        ) : picker?.kind === 'mode' ? null : (
+        ) : picker?.kind === 'mode' || picker?.kind === 'theme' ? null : (
           <Composer
             draft={activeQueueDraft ?? findDraft ?? (searching ? promptDraft(historySearch.query) : draft)}
             focused={promptActive && !terminalFocused}

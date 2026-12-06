@@ -235,6 +235,15 @@ Related CLI: `raven search [--all] <query>` (CLI default is this cwd’s session
 
 ---
 
+### `/theme [dark|light|off]`
+
+Choose how syntax is highlighted in fenced code. `dark` is the default, `light`
+uses colors for light terminal backgrounds, and `off` displays plain code.
+In Ink, `/theme` opens the picker. Use ↑↓ to select, Enter to apply, and Esc to
+cancel. In OpenTUI, `/theme` shows the current theme and available choices.
+An explicit theme name works in both TUIs. The choice is saved as `syntaxTheme`
+in `~/.ravenclaw/config.yaml` (or the configured `RAVENCLAW_HOME`).
+
 ### `/mode [mode]`
 
 - **Aliases:** none

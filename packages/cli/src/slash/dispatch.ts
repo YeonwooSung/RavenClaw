@@ -2,8 +2,12 @@ import {
   agentCatalog,
   buildSystemParts,
   discoverSkills,
+  DEFAULT_SYNTAX_THEME,
   isInstructionFilesMode,
+  isSyntaxTheme,
+  SYNTAX_THEMES,
   writeHomeInstructionFiles,
+  writeHomeSyntaxTheme,
   formatTasksNotice,
   formatUndoNotice,
   followupNotice,
@@ -23,6 +27,7 @@ import {
   type InstructionFilesMode,
   type Message,
   type SessionBranchNode,
+  type SyntaxTheme,
 } from '@ravenclaw/core'
 import {
   INTERVIEW_PROMPT,
@@ -71,6 +76,7 @@ export interface SlashHost {
   runTurn(prompt: string): void | Promise<void>
   onModelChanged?(model: string): void
   onModeChanged?(mode: string): void
+  onThemeChanged?(theme: SyntaxTheme): void
   onBranched?(messages: Message[]): void
   writeOsc52?(text: string): void
   gh?: (args: string[], cwd: string) => { ok: boolean; stdout: string; stderr: string }
@@ -89,6 +95,25 @@ export async function dispatchSharedSlash(
     case '?':
       host.notice(SLASH_HELP)
       return 'handled'
+    case 'theme': {
+      const theme = parsed.arg?.trim().toLowerCase()
+      if (!theme) {
+        host.notice(`Syntax highlighting theme: ${runtime.config.syntaxTheme ?? DEFAULT_SYNTAX_THEME}\nUse /theme ${SYNTAX_THEMES.join('|')}`)
+      } else if (!isSyntaxTheme(theme)) {
+        host.notice(`usage: /theme ${SYNTAX_THEMES.join('|')}`)
+      } else {
+        try {
+          writeHomeSyntaxTheme(runtime.config.home ?? ravenclawHome(), theme)
+        } catch {
+          host.notice('failed to save syntax theme in config.yaml')
+          return 'handled'
+        }
+        runtime.config.syntaxTheme = theme
+        host.onThemeChanged?.(theme)
+        host.notice(`Syntax highlighting theme: ${theme}`)
+      }
+      return 'handled'
+    }
     case 'compact':
       try {
         await runtime.engine.compactNow()

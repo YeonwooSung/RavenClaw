@@ -1,7 +1,8 @@
 import { Box, Text } from 'ink'
+import { DEFAULT_SYNTAX_THEME, type SyntaxTheme } from '@ravenclaw/core'
 import { displayText, wrapDisplayText } from './terminal-layout'
 import { renderTerminalMarkdown, type StyledLine, type StyledRange, type TerminalStyle } from './terminal-markdown'
-import { formatToolRow, visibleToolResult, type TranscriptRow } from './transcript'
+import { formatToolRow, renderStyledLine, visibleToolResult, type TranscriptRow } from './transcript'
 
 export interface TranscriptPosition {
   row: number
@@ -18,10 +19,10 @@ type Line = StyledLine & TerminalStyle
 
 type RowLines = (row: number) => readonly Line[]
 
-const wrapped = new WeakMap<TranscriptRow, { columns: number; expanded: boolean; lines: Line[] }>()
-const markdown = new WeakMap<TranscriptRow, { columns: number; lines: StyledLine[] }>()
+const wrapped = new WeakMap<TranscriptRow, { columns: number; expanded: boolean; theme: SyntaxTheme; lines: Line[] }>()
+const markdown = new WeakMap<TranscriptRow, { columns: number; theme: SyntaxTheme; lines: StyledLine[] }>()
 
-function sourceLines(row: TranscriptRow, columns: number, expandedIds: ReadonlySet<string>): Line[] {
+function sourceLines(row: TranscriptRow, columns: number, expandedIds: ReadonlySet<string>, theme: SyntaxTheme): Line[] {
   let source: Line[]
   switch (row.kind) {
     case 'user':
@@ -29,8 +30,8 @@ function sourceLines(row: TranscriptRow, columns: number, expandedIds: ReadonlyS
       break
     case 'assistant': {
       let cached = markdown.get(row)
-      if (cached?.columns !== columns) {
-        cached = { columns, lines: renderTerminalMarkdown(row.text, columns) }
+      if (cached?.columns !== columns || cached.theme !== theme) {
+        cached = { columns, theme, lines: renderTerminalMarkdown(row.text, columns, theme) }
         markdown.set(row, cached)
       }
       source = [{ text: '' }, ...cached.lines]
@@ -71,11 +72,11 @@ function sourceLines(row: TranscriptRow, columns: number, expandedIds: ReadonlyS
   return source
 }
 
-function linesForRow(row: TranscriptRow, columns: number, expandedIds: ReadonlySet<string>): Line[] {
+function linesForRow(row: TranscriptRow, columns: number, expandedIds: ReadonlySet<string>, theme: SyntaxTheme): Line[] {
   const expanded = row.kind === 'tool' && expandedIds.has(row.id)
   const cached = wrapped.get(row)
-  if (cached?.columns === columns && cached.expanded === expanded) return cached.lines
-  const lines = sourceLines(row, columns, expandedIds).flatMap(({ ranges = [], ...line }) => {
+  if (cached?.columns === columns && cached.expanded === expanded && cached.theme === theme) return cached.lines
+  const lines = sourceLines(row, columns, expandedIds, theme).flatMap(({ ranges = [], ...line }) => {
     let start = 0
     let nextRange = 0
     return wrapDisplayText(line.text, columns).map((text) => {
@@ -90,18 +91,18 @@ function linesForRow(row: TranscriptRow, columns: number, expandedIds: ReadonlyS
       return { ...line, text, ...(visible.length ? { ranges: visible } : {}) }
     })
   })
-  wrapped.set(row, { columns, expanded, lines })
+  wrapped.set(row, { columns, expanded, theme, lines })
   return lines
 }
 
-export function findTranscriptMatches(rows: readonly TranscriptRow[], columns: number, query: string): TranscriptMatch[] {
+export function findTranscriptMatches(rows: readonly TranscriptRow[], columns: number, query: string, theme: SyntaxTheme = DEFAULT_SYNTAX_THEME): TranscriptMatch[] {
   if (!query) return []
   const pattern = new RegExp(query.replace(/[.*+?^$\x7b\x7d()|[\]\\]/g, '\\$&'), 'giu')
   const matches: TranscriptMatch[] = []
   rows.forEach((row, index) => {
     const expanded = new Set(row.kind === 'tool' ? [row.id] : [])
     let line = 0
-    for (const source of sourceLines(row, columns, expanded)) {
+    for (const source of sourceLines(row, columns, expanded, theme)) {
       for (const logical of displayText(source.text).split('\n')) {
         const parts = wrapDisplayText(logical, columns)
         const offsets = [0]
@@ -144,10 +145,11 @@ export function transcriptPage(opts: {
   height: number
   anchor: TranscriptPosition | undefined
   expandedIds: ReadonlySet<string>
+  syntaxTheme?: SyntaxTheme
 }) {
   const source = (row: number) => {
     const item = opts.rows[row]
-    return item ? linesForRow(item, opts.columns, opts.expandedIds) : []
+    return item ? linesForRow(item, opts.columns, opts.expandedIds, opts.syntaxTheme ?? DEFAULT_SYNTAX_THEME) : []
   }
   const tail = retreat(source, { row: opts.rows.length, line: 0 }, opts.height)
   const anchor = opts.anchor
@@ -205,26 +207,10 @@ export function TranscriptViewport(props: {
         const end = match?.endLine === line ? match.end : text.length
         return (
           <Text key={`${row}:${line}`} {...style} inverse={!match && row === props.selectedIndex} wrap="truncate-end">
-            {renderLine({ text, ...(ranges ? { ranges } : {}) }, highlight ? { start, end } : undefined)}
+            {renderStyledLine({ text: text || ' ', ...(ranges ? { ranges } : {}) }, highlight ? { start, end } : undefined)}
           </Text>
         )
       })}
     </Box>
   )
-}
-
-function renderLine({ text, ranges = [] }: StyledLine, highlight?: { start: number; end: number }) {
-  if (!ranges.length && !highlight) return text || ' '
-  const boundaries = new Set([0, text.length])
-  for (const { start, end } of ranges) boundaries.add(start).add(end)
-  if (highlight) boundaries.add(highlight.start).add(highlight.end)
-  const offsets = [...boundaries].sort((a, b) => a - b)
-  let rangeIndex = 0
-  return offsets.slice(0, -1).map((offset, i) => {
-    while (rangeIndex < ranges.length && ranges[rangeIndex]!.end <= offset) rangeIndex++
-    const range = ranges[rangeIndex]
-    const style = range && range.start <= offset ? range.style : undefined
-    const inverse = highlight && offset >= highlight.start && offset < highlight.end ? true : undefined
-    return <Text key={offset} {...style} {...(inverse ? { inverse } : {})}>{text.slice(offset, offsets[i + 1])}</Text>
-  })
 }

@@ -1,7 +1,11 @@
 import { describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   createFileHistory,
   createTaskRegistry,
+  loadConfig,
   type Message,
   type PermissionRule,
   type RoundEnd,
@@ -211,6 +215,33 @@ describe('runOpenTuiApp', () => {
     expect(code).toBe(0)
     expect(submitted).toEqual(['hi'])
     expect(written.join('')).toContain('hello back')
+  })
+
+  test('/theme lists the choices and applies the saved palette to fenced code', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'raven-opentui-theme-'))
+    const engine = fakeEngine(makeSession(), async function* (text) {
+      yield { type: 'text_delta', text: '```ts\n' }
+      yield { type: 'text_delta', text: `const ${text} = 1\n\`\`\`` }
+      return { reason: 'completed' }
+    })
+    const runtime = fakeRuntime(engine)
+    runtime.config.home = home
+    const written: string[] = []
+    try {
+      const code = await runOpenTuiApp(runtime, {
+        color: true,
+        input: asyncLines('/theme', '/theme light', 'colored', '/theme off', 'plain', '/quit'),
+        write: (chunk) => written.push(chunk),
+      })
+      expect(code).toBe(0)
+      expect(written.join('')).toContain('Use /theme dark|light|off')
+      expect(written.join('')).toContain('\x1b[35mconst\x1b[39m colored')
+      expect(written.join('')).toContain('const plain = 1')
+      expect(written.join('')).not.toContain('\x1b[35mconst\x1b[39m plain')
+      expect(loadConfig({ home, flags: { provider: 'ollama' } }).syntaxTheme).toBe('off')
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 
   test('permission_ask then y allows via the ask bridge', async () => {

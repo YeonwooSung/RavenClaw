@@ -159,6 +159,7 @@ describe('handleSlashCommand', () => {
       'cost',
       'search',
       'mode',
+      'theme',
       'learn',
       'review',
       'title',

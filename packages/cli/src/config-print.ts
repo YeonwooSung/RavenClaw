@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
+  DEFAULT_SYNTAX_THEME,
   defaultConfig,
   loadDotEnv,
   parseConfigYaml,
@@ -49,6 +50,7 @@ export function formatPublicConfig(opts?: { home?: string; flags?: ConfigFlags }
     `model: ${model}`,
     `permissionMode: ${permissionMode}`,
     `instructionFiles: ${parsed.instructionFiles ?? 'both'}`,
+    `syntaxTheme: ${parsed.syntaxTheme ?? DEFAULT_SYNTAX_THEME}`,
     `maxRounds: ${parsed.maxRounds ?? base.maxRounds}`,
     `childMaxRounds: ${parsed.childMaxRounds ?? base.childMaxRounds}`,
     `maxAgentDepth: ${parsed.maxAgentDepth ?? base.maxAgentDepth}`,

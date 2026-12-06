@@ -6,6 +6,7 @@ import {
 } from '@ravenclaw/tui-opentui'
 import {
   createJsonCronStore,
+  DEFAULT_SYNTAX_THEME,
   fireDueJobs,
   parseLoopArg,
   startLoop,
@@ -19,6 +20,7 @@ import {
   type ConfigFlags,
   type PendingAskAnswer,
   type StreamEvent,
+  type SyntaxTheme,
 } from '@ravenclaw/core'
 import { formatBranchList } from './branch-cmd'
 import { handleSlashCommand } from './commands'
@@ -52,10 +54,18 @@ import { formatAskUserDialog, parseAskUserAnswer } from './ask-host'
 import { loadIncludedDockLines } from './included-ads'
 import { formatResumeHint, formatResumeSessionLine } from './resume'
 import { formatStatusLine, shortSessionId } from './status-line'
+import { colorTerminalCode } from './syntax-highlight'
+
+const CODE_RENDERERS: Record<SyntaxTheme, (text: string) => string> = {
+  dark: (text) => colorTerminalCode(text, 'dark'),
+  light: (text) => colorTerminalCode(text, 'light'),
+  off: (text) => colorTerminalCode(text, 'off'),
+}
 
 export interface OpenTuiAppIo {
   input?: AsyncIterable<string>
   write?: (chunk: string) => void
+  color?: boolean
   resumeRuntime?: (runtime: CliRuntime, sessionId: string) => Promise<CliRuntime>
   openNewSession?: (runtime: CliRuntime) => Promise<CliRuntime>
   loadGitDiff?: (cwd: string) => GitDiffView
@@ -76,6 +86,8 @@ export async function runOpenTuiApp(
   const { input, close } = openInput(io.input)
   const readLine = lineReader(input)
   const view = createOpenTuiView()
+  const color = io.color ?? (io.write === undefined && process.stdout.isTTY &&
+    process.env.NO_COLOR === undefined && process.env.TERM !== 'dumb')
   let current = runtime
   let interrupted = false
   const abortGate = createSecondAbortGate()
@@ -108,7 +120,8 @@ export async function runOpenTuiApp(
   }
 
   const flush = () => {
-    const lines = view.lines()
+    const theme = current.config.syntaxTheme ?? DEFAULT_SYNTAX_THEME
+    const lines = view.lines(color ? CODE_RENDERERS[theme] : undefined)
     if (lines.length === 0) return
     write(`${lines.join('\n')}\n`)
   }

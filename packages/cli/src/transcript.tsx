@@ -1,5 +1,6 @@
 import { Box, Text } from 'ink'
-import type { Message, StreamEvent, ToolResult } from '@ravenclaw/core'
+import { DEFAULT_SYNTAX_THEME, type Message, type StreamEvent, type SyntaxTheme, type ToolResult } from '@ravenclaw/core'
+import { renderPlainTerminalMarkdown, type StyledLine } from './terminal-markdown'
 
 export type TranscriptRow =
   | { kind: 'user'; text: string }
@@ -15,6 +16,7 @@ export type TranscriptProps = {
   selectedIndex?: number
   expandedIds?: ReadonlySet<string>
   onToggleExpand?: (id: string) => void
+  syntaxTheme?: SyntaxTheme
 }
 
 const COMPACT_TOOLS = new Set(['Read', 'Grep', 'Glob'])
@@ -207,6 +209,7 @@ export function Transcript(props: TranscriptProps) {
           row={row}
           selected={props.selectedIndex === windowed.offset + i}
           expandedIds={props.expandedIds}
+          syntaxTheme={props.syntaxTheme ?? DEFAULT_SYNTAX_THEME}
         />
       ))}
     </Box>
@@ -222,6 +225,7 @@ function TranscriptItem(props: {
   row: TranscriptRow
   selected: boolean
   expandedIds?: ReadonlySet<string>
+  syntaxTheme: SyntaxTheme
 }) {
   const { row, selected } = props
   switch (row.kind) {
@@ -233,7 +237,11 @@ function TranscriptItem(props: {
         </Box>
       )
     case 'assistant':
-      return <Box marginTop={1}><Text inverse={selected}>{row.text}</Text></Box>
+      return <Box marginTop={1}><Text inverse={selected}>
+        {renderPlainTerminalMarkdown(row.text, props.syntaxTheme).map((line, index) => (
+          <Text key={index}>{index > 0 ? '\n' : ''}{renderStyledLine(line)}</Text>
+        ))}
+      </Text></Box>
     case 'thinking':
       return <Text dimColor inverse={selected}>{row.text}</Text>
     case 'tool': {
@@ -264,4 +272,20 @@ function TranscriptItem(props: {
     case 'error':
       return <Text color="red" inverse={selected}>{row.message}</Text>
   }
+}
+
+export function renderStyledLine({ text, ranges = [] }: StyledLine, highlight?: { start: number; end: number }) {
+  if (!ranges.length && !highlight) return text
+  const boundaries = new Set([0, text.length])
+  for (const { start, end } of ranges) boundaries.add(start).add(end)
+  if (highlight) boundaries.add(highlight.start).add(highlight.end)
+  const offsets = [...boundaries].sort((a, b) => a - b)
+  let rangeIndex = 0
+  return offsets.slice(0, -1).map((offset, i) => {
+    while (rangeIndex < ranges.length && ranges[rangeIndex]!.end <= offset) rangeIndex++
+    const range = ranges[rangeIndex]
+    const style = range && range.start <= offset ? range.style : undefined
+    const inverse = highlight && offset >= highlight.start && offset < highlight.end ? true : undefined
+    return <Text key={offset} {...style} {...(inverse ? { inverse } : {})}>{text.slice(offset, offsets[i + 1])}</Text>
+  })
 }

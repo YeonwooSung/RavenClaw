@@ -1,6 +1,8 @@
 import type { TextProps } from 'ink'
+import { DEFAULT_SYNTAX_THEME, type SyntaxTheme } from '@ravenclaw/core'
 import { stripVTControlCharacters } from 'node:util'
 import { displayText } from './terminal-layout'
+import { paintCode, paintFencedCode } from './syntax-highlight'
 
 export type TerminalStyle = Pick<TextProps, 'color' | 'bold' | 'dimColor' | 'italic' | 'underline' | 'strikethrough'>
 
@@ -21,11 +23,11 @@ const STYLES = {
   g: { color: 'cyan', dimColor: true },
 } as const satisfies Record<string, TerminalStyle>
 
-const STYLE_TOKENS = /\x01([hbiclsg])|\x02/g
+const STYLE_TOKENS = /\x01([a-zA-Z]+)\x04|\x02/g
 const TABLE_CELL = '\x03'
 
-function styled(style: keyof typeof STYLES, text: string): string {
-  return `\x01${style}${text}\x02`
+function styled(style: string, text: string): string {
+  return `\x01${style}\x04${text}\x02`
 }
 
 function renderTable(content: string, columns: number): string {
@@ -42,10 +44,18 @@ function renderTable(content: string, columns: number): string {
   ).join(separator)).join('\n') + '\n\n'
 }
 
-export function renderTerminalMarkdown(text: string, columns: number): StyledLine[] {
-  const safe = stripVTControlCharacters(text).replace(/\r\n?/g, '\n')
+function safeMarkdown(text: string): string {
+  return stripVTControlCharacters(text).replace(/\r\n?/g, '\n')
     .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '')
-  if (!supportsTerminalMarkdown) return [{ text: displayText(safe) }]
+}
+
+export function renderPlainTerminalMarkdown(text: string, theme: SyntaxTheme): StyledLine[] {
+  return readStyledLines(paintFencedCode(displayText(safeMarkdown(text)), theme, styled))
+}
+
+export function renderTerminalMarkdown(text: string, columns: number, theme: SyntaxTheme = DEFAULT_SYNTAX_THEME): StyledLine[] {
+  if (!supportsTerminalMarkdown) return renderPlainTerminalMarkdown(text, theme)
+  const safe = safeMarkdown(text)
 
   // Callbacks emit style markers in sanitized text. Only Ink writes terminal styling.
   const rendered = Bun.markdown.render(safe, {
@@ -66,7 +76,7 @@ export function renderTerminalMarkdown(text: string, columns: number): StyledLin
       .map((line) => styled('g', '│ ') + line).join('\n') + '\n\n',
     code: (children, { language }) => {
       const title = language ? displayText(language) : 'code'
-      const lines = children.replace(/\n$/, '').split('\n')
+      const lines = paintCode(children.replace(/\n$/, ''), language, theme, styled).split('\n')
       return `${styled('g', `╭─ ${title}`)}\n${lines.map((line) => styled('g', '│ ') + line).join('\n')}\n${styled('g', '╰─')}\n\n`
     },
     list: (children, { depth }) => depth > 0 ? `\n${children.trimEnd()}` : `${children.trimEnd()}\n\n`,
@@ -81,6 +91,10 @@ export function renderTerminalMarkdown(text: string, columns: number): StyledLin
     table: (children) => renderTable(children, columns),
   }).replace(/\n+$/, '')
 
+  return readStyledLines(rendered)
+}
+
+function readStyledLines(rendered: string): StyledLine[] {
   const lines: StyledLine[] = []
   const stack: TerminalStyle[] = []
   let line: StyledLine = { text: '' }
@@ -93,14 +107,14 @@ export function renderTerminalMarkdown(text: string, columns: number): StyledLin
     }
     line.text += segment
   }
-  for (const marker of rendered.matchAll(/\x01([hbiclsg])|\x02|\n/g)) {
+  for (const marker of rendered.matchAll(new RegExp(`${STYLE_TOKENS.source}|\n`, 'g'))) {
     append(rendered.slice(offset, marker.index))
     offset = marker.index + marker[0].length
     if (marker[0] === '\n') {
       lines.push(line)
       line = { text: '' }
     } else if (marker[1]) {
-      stack.push(STYLES[marker[1] as keyof typeof STYLES])
+      stack.push(STYLES[marker[1] as keyof typeof STYLES] ?? { color: marker[1] })
     } else {
       stack.pop()
     }

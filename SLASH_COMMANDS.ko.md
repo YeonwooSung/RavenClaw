@@ -192,6 +192,15 @@ Ink status line은 모델·mode·usage·`shortSessionId`·funding·near-compact�
 - 한 줄: `${sessionId.slice(0, 8)}  ${snippet}`
 - 관련: `raven search [--all] <query>` — CLI는 기본이 이 cwd의 세션 집합
 
+### `/theme [dark|light|off]`
+
+코드 블록의 구문 강조 테마를 선택한다. 기본값은 `dark`이며, 밝은 터미널
+배경에서는 `light`를, 구문 강조를 끄려면 `off`를 선택한다.
+Ink에서 `/theme`를 입력하면 선택 목록이 열린다. ↑↓로 이동하고 Enter로 적용하거나
+Esc로 취소한다. OpenTUI에서는 `/theme`가 현재 테마와 선택지를 표시한다.
+두 TUI 모두 `/theme light`처럼 이름을 지정할 수 있다. 선택한 값은 사용자 홈의
+`config.yaml`에 `syntaxTheme`으로 저장된다.
+
 ### `/mode [mode]`
 
 - 분류: shared

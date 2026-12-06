@@ -80,4 +80,25 @@ describe('terminal layout', () => {
       { row: 0, line: 1, start: 2, endLine: 2, end: 1 },
     ])
   })
+
+  test('recolors cached code without changing the transcript text, wrapping, or search offsets', () => {
+    const rows: TranscriptRow[] = [{ kind: 'assistant', text: '```ts\nconst value = "한글";\n```\n\n```unknown\nconst untouched = 1\n```' }]
+    const opts = { rows, columns: 18, height: 12, anchor: { row: 0, line: 0 }, expandedIds: new Set<string>() }
+    const dark = transcriptPage({ ...opts, syntaxTheme: 'dark' }).lines.map(({ view }) => view)
+    const light = transcriptPage({ ...opts, syntaxTheme: 'light' }).lines.map(({ view }) => view)
+    const off = transcriptPage({ ...opts, syntaxTheme: 'off' }).lines.map(({ view }) => view)
+    expect(dark.map(({ text }) => text)).toEqual(off.map(({ text }) => text))
+    expect(light.map(({ text }) => text)).toEqual(off.map(({ text }) => text))
+    expect(dark.find(({ text }) => text.includes('const value'))?.ranges?.map(({ style }) => style.color))
+      .toContain('magentaBright')
+    expect(light.find(({ text }) => text.includes('const value'))?.ranges?.map(({ style }) => style.color))
+      .toContain('magenta')
+    expect(off.find(({ text }) => text.includes('const value'))?.ranges?.map(({ style }) => style.color) ?? [])
+      .not.toContain('magenta')
+    expect(dark.find(({ text }) => text.includes('const untouched'))?.ranges?.map(({ style }) => style.color) ?? [])
+      .not.toContain('magentaBright')
+    const matches = findTranscriptMatches(rows, 18, 'value', 'light')
+    expect(matches).toHaveLength(1)
+    expect(matches).toEqual(findTranscriptMatches(rows, 18, 'value', 'off'))
+  })
 })

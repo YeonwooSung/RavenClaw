@@ -2,7 +2,7 @@ import type { StreamEvent } from '@ravenclaw/core'
 
 export interface TuiView {
   apply(event: StreamEvent): void
-  lines(): string[]
+  lines(renderAssistant?: (text: string) => string): string[]
   reset(): void
   append(text: string): void
 }
@@ -14,13 +14,27 @@ type Row =
 
 export function createOpenTuiView(): TuiView {
   let rows: Row[] = []
+  let assistantRenderer: ((text: string) => string) | undefined
+  let colored = new WeakMap<Row, string>()
 
   return {
     apply(event) {
       rows = applyEvent(rows, event)
     },
-    lines() {
-      return rows.map(paint)
+    lines(renderAssistant) {
+      if (assistantRenderer !== renderAssistant) {
+        assistantRenderer = renderAssistant
+        colored = new WeakMap()
+      }
+      return rows.map((row) => {
+        if (row.kind !== 'assistant' || !renderAssistant) return paint(row)
+        let text = colored.get(row)
+        if (text === undefined) {
+          text = renderAssistant(row.text)
+          colored.set(row, text)
+        }
+        return text
+      })
     },
     reset() {
       rows = []

@@ -51,6 +51,8 @@ export type { ResearchReport, ResearchTurnObserver } from './research/types'
 export { openRavenclawLog, wrapSessionEngineLog, RAVENCLAW_LOG_MAX_BYTES } from './log'
 export type { RavenclawLog, RavenclawLogEvent, WrapSessionEngineLogOpts } from './log'
 export {
+  DEFAULT_SYNTAX_THEME,
+  SYNTAX_THEMES,
   defaultConfig,
   defaultModelForProvider,
   loadConfig,
@@ -59,7 +61,9 @@ export {
   parseConfigYaml,
   resolveProviderModel,
   writeHomeInstructionFiles,
+  writeHomeSyntaxTheme,
   isInstructionFilesMode,
+  isSyntaxTheme,
   INSTRUCTION_FILES_MODES,
   OLLAMA_DEFAULT_HOST,
   OLLAMA_DEFAULT_MODEL,
@@ -78,6 +82,7 @@ export type {
   RavenClawConfig,
   ResolvedConfig,
   ReviewConfig,
+  SyntaxTheme,
 } from './config'
 export {
   createModelResolver,

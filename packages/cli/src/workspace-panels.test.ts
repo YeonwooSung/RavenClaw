@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -222,6 +222,40 @@ test('/mode lets the user select and cancel a permission mode with the keyboard'
     await press('\r')
     expect(engine.session.permissionMode).toBe('acceptEdits')
     expect(frame()).toContain('mode acceptEdits')
+  })
+})
+
+test('/theme selects and persists a theme, and Escape cancels the picker', async () => {
+  await withApp(async ({ home, frame, press }) => {
+    const path = join(home, 'config.yaml')
+    writeFileSync(path, '# Keep this comment\nmodel: llama3.2\n')
+    const submit = async (line: string) => {
+      await press(line)
+      await press('\r')
+    }
+    const configured = () => loadConfig({ home, flags: { provider: 'ollama' } }).syntaxTheme
+
+    await submit('/theme')
+    expect(frame()).toContain('Syntax highlighting theme')
+    expect(frame()).toContain('dark (current)')
+    await press('\x1b[B')
+    await press('\x1b')
+    expect(configured()).toBe('dark')
+
+    await submit('/theme')
+    await press('\x1b[B')
+    await press('\r')
+    expect(configured()).toBe('light')
+    expect(readFileSync(path, 'utf8')).toContain('# Keep this comment\nmodel: llama3.2\n')
+
+    await submit('/theme')
+    expect(frame()).toContain('light (current)')
+    await press('\x1b')
+    await submit('/theme off')
+    expect(configured()).toBe('off')
+    await submit('/theme invalid')
+    expect(configured()).toBe('off')
+    expect(frame()).toContain('usage: /theme dark|light|off')
   })
 })
 

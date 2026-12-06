@@ -255,6 +255,10 @@ links, tables, and code blocks. Tool output appears beneath the tool name and
 status. Bash shows a short live preview in the conversation and its active
 output in `/logs`.
 
+Use `/theme` to choose a syntax highlighting theme for fenced code. Ink opens a
+picker, and both TUIs accept `/theme dark`, `/theme light`, and `/theme off`.
+Raven remembers your choice across sessions.
+
 In Ink, type `/` to browse commands. Use ↑↓ to select, Tab to complete, and
 Enter to submit. Use Ctrl+J to insert a newline, ←→ to move the cursor, and
 Ctrl+A / Ctrl+E to jump to the start or end of a line.

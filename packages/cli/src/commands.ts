@@ -19,6 +19,7 @@ export const SLASH_COMMANDS: readonly SlashCommandSpec[] = [
   { name: 'cost', usage: '/cost', summary: 'token and USD estimate' },
   { name: 'search', usage: '/search <q>', summary: 'search this session (or /search --all q)' },
   { name: 'mode', usage: '/mode [mode]', summary: 'choose or set a permission mode' },
+  { name: 'theme', usage: '/theme [dark|light|off]', summary: 'choose a syntax highlighting theme' },
   { name: 'learn', usage: '/learn', summary: 'write a skill from this session' },
   { name: 'review', usage: '/review', summary: 'append a read-only review to .ravenclaw/MEMORY.md' },
   { name: 'title', usage: '/title <name>', summary: "set this session's title" },

@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { defaultModelId, getModelProfile } from './cost/models'
 import { ravenclawHome } from './home'
@@ -9,6 +10,14 @@ import { parseYamlMap, stripWrappingQuotes, upsertYamlTopLevelScalar } from './c
 export type ProviderKind = 'anthropic' | 'openai_compat' | 'ollama' | 'vllm' | 'orcarouter' | 'chatgpt_plan'
 
 export type TerminalBackendKind = 'local' | 'docker'
+
+export const SYNTAX_THEMES = ['dark', 'light', 'off'] as const
+export type SyntaxTheme = (typeof SYNTAX_THEMES)[number]
+export const DEFAULT_SYNTAX_THEME = SYNTAX_THEMES[0]
+
+export function isSyntaxTheme(value: string): value is SyntaxTheme {
+  return SYNTAX_THEMES.some((theme) => theme === value)
+}
 
 export interface TerminalConfig {
   backend: TerminalBackendKind
@@ -107,6 +116,7 @@ export interface RavenClawConfig {
   discord?: DiscordConfig
   review?: ReviewConfig
   job?: JobConfig
+  syntaxTheme?: SyntaxTheme
   instructionFiles: InstructionFilesMode
 }
 
@@ -216,6 +226,7 @@ export function defaultConfig(): RavenClawConfig {
     ads: { feedUrl: '' },
     included: { gatewayUrl: '', enabled: false, sessionCapPerDay: 4 },
     mcp: { servers: [] },
+    syntaxTheme: DEFAULT_SYNTAX_THEME,
     instructionFiles: 'both',
   }
 }
@@ -239,6 +250,8 @@ export function parseConfigYaml(text: string): Partial<RavenClawConfig> {
   if (instructionFiles !== undefined && isInstructionFilesMode(instructionFiles)) {
     out.instructionFiles = instructionFiles
   }
+  const syntaxTheme = asString(raw.syntaxTheme)
+  if (syntaxTheme !== undefined && isSyntaxTheme(syntaxTheme)) out.syntaxTheme = syntaxTheme
 
   const maxRounds = asNumber(raw.maxRounds)
   if (maxRounds !== undefined) out.maxRounds = maxRounds
@@ -451,6 +464,7 @@ export function loadConfig(opts?: { home?: string; flags?: ConfigFlags }): Resol
     included: resolveIncluded(parsed.included, base.included),
     mcp: { servers: parsed.mcp?.servers ?? base.mcp.servers },
     instructionFiles: parsed.instructionFiles ?? base.instructionFiles,
+    syntaxTheme: parsed.syntaxTheme ?? DEFAULT_SYNTAX_THEME,
     home,
     env,
     profile: getModelProfile(model, profileOverridesFor(overrideSource(model, parsed), model)),
@@ -541,12 +555,23 @@ function firstNonEmpty(...values: Array<string | undefined>): string | undefined
 }
 
 export function writeHomeInstructionFiles(home: string, mode: InstructionFilesMode): void {
+  writeHomeConfigScalar(home, 'instructionFiles', mode)
+}
+
+export function writeHomeSyntaxTheme(home: string, theme: SyntaxTheme): void {
+  writeHomeConfigScalar(home, 'syntaxTheme', theme)
+}
+
+function writeHomeConfigScalar(home: string, key: string, value: string): void {
   const path = join(home, 'config.yaml')
-  const tmp = join(home, 'config.yaml.tmp')
-  const current = existsSync(path) ? readFileSync(path, 'utf8') : ''
-  const next = upsertYamlTopLevelScalar(current, 'instructionFiles', mode)
-  writeFileSync(tmp, next)
-  renameSync(tmp, path)
+  const tmp = `${path}.${randomUUID()}.tmp`
+  const next = upsertYamlTopLevelScalar(readIfExists(path) ?? '', key, value)
+  try {
+    writeFileSync(tmp, next, { mode: 0o600 })
+    renameSync(tmp, path)
+  } finally {
+    rmSync(tmp, { force: true })
+  }
 }
 
 function readIfExists(path: string): string | undefined {
