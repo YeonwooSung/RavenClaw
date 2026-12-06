@@ -19,7 +19,8 @@ import { getModelProfile } from '../cost/models'
 import { takeChildOutput } from '../tools/set-output'
 import { applyToolResultBudget, microcompact, runAutocompact } from '../compact/prune'
 import { compactSummary } from '../compact/summarize'
-import { decidePermission } from '../permissions/pipeline'
+import { decidePermission, verifyExternalFileApproval } from '../permissions/pipeline'
+import { isMutatingTool } from '../permissions/modes'
 import type { PermissionRuleSet } from '../permissions/types'
 import {
   appendPermissionRule,
@@ -1334,6 +1335,7 @@ async function executeOneCall(
         message: decision.message,
       }
       if (decision.saveAs !== undefined) event.saveAs = decision.saveAs
+      if (decision.externalFiles) event.allowOnce = true
       if (state.parentSessionId !== undefined) event.childSessionId = state.turn.sessionId
       try {
         const answer = await serializedAsk(async () => {
@@ -1343,10 +1345,11 @@ async function executeOneCall(
             kind: tool.name === 'AskUser' ? 'ask_user' : 'leftover',
             tool: tool.name,
             message: decision.message ?? '',
-            input: call.input,
+            input: decision.externalFiles ? input : call.input,
             createdAt: Date.now(),
           }
           if (decision.saveAs !== undefined) pending.saveAs = decision.saveAs
+          if (decision.externalFiles) pending.externalFiles = decision.externalFiles
           if (state.assistantMessage?.id !== undefined) {
             pending.withheldAssistantId = state.assistantMessage.id
           }
@@ -1370,7 +1373,7 @@ async function executeOneCall(
             abortRest: false,
           }
         }
-        if (answer === 'allow_always') {
+        if (answer === 'allow_always' && !decision.externalFiles) {
           const scope = decision.saveAs ?? 'session'
           const policyCwd = state.turn.projectCwd ?? state.turn.cwd
           const saved = await persistAllowAlways({
@@ -1383,6 +1386,7 @@ async function executeOneCall(
           })
           box.rules = appendPermissionRule(box.rules, saved, scope)
         }
+        if (decision.externalFiles) ctx.externalFiles = decision.externalFiles
         allowed = true
       } catch (error) {
         if (error instanceof Error && error.name === 'AskWaiterExpired') {
@@ -1435,6 +1439,13 @@ async function executeOneCall(
   const executeCtx: ToolContext = { ...ctx, signal: executeSignal }
 
   try {
+    if (ctx.externalFiles) {
+      const mode = state.turn.permissionMode
+      if (mode === 'dontAsk' || (mode === 'plan' && isMutatingTool(callName, input, tool))) {
+        throw new Error('current permission mode does not allow the approved external file operation')
+      }
+      verifyExternalFileApproval(await tool.checkPermissions(input, ctx), ctx.externalFiles)
+    }
     executing = true
     const output = await tool.execute(input, executeCtx)
     executing = false
@@ -1458,7 +1469,7 @@ async function executeOneCall(
     }
     noteToolSideEffects(state, callName, input)
     if (callName === 'TodoWrite') applyWrittenTodos(state, input)
-    const content = appendSubdirAgents(state, input, formatted.content, formatted.persistPath)
+    const content = ctx.externalFiles ? formatted.content : appendSubdirAgents(state, input, formatted.content, formatted.persistPath)
     recordStall(state, callName, input, content)
     const outcome = state.research ? executedToolOutcome(callName, output, executeSignal) : 'success'
     if (state.lifecycle) {
@@ -1469,7 +1480,7 @@ async function executeOneCall(
       })
       if (hook?.preventContinuation === true) {
         const msg = makeToolMessage(call.id, true, content, formatted.persistPath)
-        stampReadMtime(state.turn, callName, input, msg)
+        stampReadMtime(ctx, callName, input, msg)
         events.push({ type: 'tool_result', id: call.id, result: {
           toolUseId: call.id,
           ok: true,
@@ -1492,7 +1503,7 @@ async function executeOneCall(
       result,
     })
     const success = makeToolMessage(call.id, true, content, formatted.persistPath)
-    stampReadMtime(state.turn, callName, input, success)
+    stampReadMtime(ctx, callName, input, success)
     recordResult(outcome, true)
     return {
       messages: [success],

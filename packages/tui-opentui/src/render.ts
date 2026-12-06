@@ -55,7 +55,7 @@ export function permissionPromptLines(
   const title = event.childSessionId
     ? `Allow ${event.tool}? (child ${event.childSessionId})`
     : `Allow ${event.tool}?`
-  return [title, event.message, 'y allow   n deny   a always   i skip']
+  return [title, event.message, event.allowOnce ? 'y allow once   n deny   i skip' : 'y allow   n deny   a always   i skip']
 }
 
 function applyEvent(rows: Row[], event: StreamEvent): Row[] {

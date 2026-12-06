@@ -1,4 +1,3 @@
-import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { Tool, ToolContext } from '../types'
 import {
@@ -8,9 +7,10 @@ import {
   type NotebookEditMode,
 } from './notebook-format'
 import { parseWithSchema } from './parse'
-import { isInTreePath } from '../permissions/modes'
 import { isHardDeniedWritePath, resolveWritePath } from './write'
-import { wasRead } from './read-files'
+import { isApprovedExternalFile, isToolFileStale, wasToolFileRead } from './read-files'
+import { checkFilePermission } from './file-access'
+import { createWorkspaceFs, type WorkspaceFs } from './workspace-fs'
 import type { TerminalBackend } from './terminal-backend'
 
 export interface NotebookEditInput {
@@ -54,23 +54,32 @@ export function createNotebookEditTool(
     interruptBehavior() {
       return 'block'
     },
-    async checkPermissions() {
-      return { behavior: 'ask', message: 'Edit this notebook?', saveAs: 'session' }
+    async checkPermissions(input, ctx) {
+      return checkFilePermission([input.path], ctx, backend, { behavior: 'ask', message: 'Edit this notebook?', saveAs: 'session' })
     },
     async execute(input: NotebookEditInput, ctx: ToolContext) {
       if (ctx.signal.aborted) throw abortError()
-      const resolved = resolveWritePath(ctx.turn.cwd, input.path)
-      if (isHardDeniedWritePath(resolved)) {
+      if (isHardDeniedWritePath(resolveWritePath(ctx.turn.cwd, input.path))) {
         return `NotebookEdit failed: write denied to protected path: ${input.path}`
       }
-      if (!isInTreePath(ctx.turn.cwd, resolved)) {
-        return 'NotebookEdit failed: outside workspace'
+      const fs = createWorkspaceFs({
+        cwd: ctx.turn.cwd,
+        exec: backend,
+        signal: ctx.signal,
+        ...(ctx.externalFiles ? { externalFiles: ctx.externalFiles } : {}),
+      })
+      let resolved: string
+      try {
+        resolved = fs.resolvePath(input.path)
+      } catch (error) {
+        return `NotebookEdit failed: ${errorMessage(error)}`
       }
-      if (!wasRead(ctx.turn.readFiles, resolved, resolve(ctx.turn.cwd, input.path))) {
+      const candidate = resolve(ctx.turn.cwd, input.path)
+      if (!wasToolFileRead(ctx, resolved, candidate)) {
         return `NotebookEdit failed: path must be Read first: ${input.path}`
       }
 
-      const read = await readNotebookText(resolved, ctx, backend)
+      const read = await readNotebookText(resolved, ctx, fs, backend)
       if (!read.ok) return `NotebookEdit failed: ${read.message}`
 
       const parsed = parseNotebook(read.text)
@@ -86,11 +95,16 @@ export function createNotebookEditTool(
       if (!edited.ok) return `NotebookEdit failed: ${edited.message}`
 
       try {
-        ctx.fileHistory?.snapshot(resolved)
+        if (isApprovedExternalFile(ctx, resolved)) {
+          if (isToolFileStale(ctx, resolved, candidate)) return 'NotebookEdit failed: file changed since last Read'
+        } else {
+          ctx.fileHistory?.snapshot(resolved)
+        }
         const written = await writeNotebookText(
           resolved,
           stringifyNotebook(parsed.value),
           ctx,
+          fs,
           backend,
         )
         if (!written.ok) return `NotebookEdit failed: ${written.message}`
@@ -136,11 +150,12 @@ function isAbortError(error: unknown): boolean {
 async function readNotebookText(
   resolved: string,
   ctx: ToolContext,
+  fs: WorkspaceFs,
   backend?: TerminalBackend,
 ): Promise<{ ok: true; text: string } | { ok: false; message: string }> {
   if (!isDockerNotebook(backend) || backend === undefined) {
     try {
-      return { ok: true, text: readFileSync(resolved, 'utf8') }
+      return { ok: true, text: await fs.readFile(resolved) }
     } catch (error) {
       return { ok: false, message: errorMessage(error) }
     }
@@ -168,11 +183,13 @@ async function writeNotebookText(
   resolved: string,
   text: string,
   ctx: ToolContext,
+  fs: WorkspaceFs,
   backend?: TerminalBackend,
 ): Promise<{ ok: true } | { ok: false; message: string }> {
   if (!isDockerNotebook(backend) || backend === undefined) {
     try {
-      writeFileSync(resolved, text, 'utf8')
+      const expectedMtimeMs = isApprovedExternalFile(ctx, resolved) ? ctx.turn.readFileMtimes?.get(resolved) : undefined
+      await fs.writeFile(resolved, text, expectedMtimeMs === undefined ? undefined : { expectedMtimeMs })
       return { ok: true }
     } catch (error) {
       return { ok: false, message: errorMessage(error) }

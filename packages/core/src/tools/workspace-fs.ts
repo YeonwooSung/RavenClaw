@@ -1,5 +1,10 @@
 import {
+  closeSync,
+  constants,
+  fstatSync,
+  ftruncateSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -7,8 +12,9 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { sep } from 'node:path'
-import { resolveExisting } from '../permissions/modes'
+import { dirname, resolve } from 'node:path'
+import type { ExternalFile } from '../types'
+import { assertRegularExternalFile, isInsideRoot, resolveFilePath } from './file-access'
 import {
   buildMkdirScript,
   buildReadFileBufferScript,
@@ -25,8 +31,10 @@ import type { TerminalBackend, TerminalExecResult } from './terminal-backend'
 export type WorkspaceFs = {
   readFile(path: string): Promise<string>
   readFileBuffer(path: string): Promise<Buffer>
-  writeFile(path: string, content: string): Promise<void>
+  openRead(path: string): number
+  writeFile(path: string, content: string, opts?: { createOnly?: boolean; expectedMtimeMs?: number }): Promise<void>
   mkdir(path: string): Promise<void>
+  mkdirParent(path: string): Promise<void>
   unlink(path: string): Promise<void>
   stat(path: string): Promise<{
     exists: boolean
@@ -37,11 +45,12 @@ export type WorkspaceFs = {
   }>
   readdir(path: string): Promise<Array<{ name: string; isFile: boolean; isDir: boolean }>>
   realpath(path: string): string
+  resolvePath(path: string): string
 }
 
 export function assertInsideWorkspace(cwd: string, path: string): string {
   const root = realpathSync(cwd)
-  const resolved = resolveExisting(root, path)
+  const resolved = resolveFilePath(resolve(root, path))
   if (!isInsideRoot(resolved, root)) {
     throw new Error('outside workspace')
   }
@@ -56,31 +65,88 @@ export function createWorkspaceFs(opts: {
   cwd: string
   exec?: TerminalBackend
   signal?: AbortSignal
+  externalFiles?: readonly ExternalFile[]
 }): WorkspaceFs {
   const root = realpathSync(opts.cwd)
   const signal = opts.signal ?? new AbortController().signal
+  const files = opts.exec?.kind === 'docker' ? undefined : opts.externalFiles
+  function grant(path: string): ExternalFile | undefined {
+    const candidate = resolve(opts.cwd, path)
+    return files?.find((file) => file.path === candidate || file.target === candidate)
+  }
   function jailed(path: string): string {
+    const file = grant(path)
+    if (file) return assertRegularExternalFile(file)
     return assertInsideWorkspace(root, path)
   }
   if (opts.exec?.kind === 'docker') {
     return dockerWorkspaceFs(opts.exec, opts.cwd, jailed, signal)
   }
-  return hostWorkspaceFs(jailed)
+  return hostWorkspaceFs(jailed, (path) => grant(path) !== undefined, (path) => {
+    const parent = dirname(jailed(path))
+    return grant(path) ? parent : jailed(parent)
+  })
 }
 
-function hostWorkspaceFs(jailed: (path: string) => string): WorkspaceFs {
+function hostWorkspaceFs(
+  jailed: (path: string) => string,
+  external: (path: string) => boolean,
+  parent: (path: string) => string,
+): WorkspaceFs {
+  function openRead(path: string): number {
+    const target = jailed(path)
+    if (!external(path)) return openSync(target, 'r')
+    const fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    try {
+      assertRegularDescriptor(fd)
+      return fd
+    } catch (error) {
+      closeSync(fd)
+      throw error
+    }
+  }
+  function readBuffer(path: string): Buffer {
+    if (!external(path)) return readFileSync(jailed(path))
+    const fd = openRead(path)
+    try {
+      return readFileSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+  }
   return {
     async readFile(path) {
-      return readFileSync(jailed(path), 'utf8')
+      return readBuffer(path).toString('utf8')
     },
     async readFileBuffer(path) {
-      return readFileSync(jailed(path))
+      return readBuffer(path)
     },
-    async writeFile(path, content) {
-      writeFileSync(jailed(path), content, 'utf8')
+    openRead,
+    async writeFile(path, content, opts) {
+      const target = jailed(path)
+      if (!external(path)) {
+        writeFileSync(target, content, 'utf8')
+        return
+      }
+      const flags = constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK |
+        (opts?.createOnly ? constants.O_CREAT | constants.O_EXCL : 0)
+      const fd = openSync(target, flags)
+      try {
+        const stat = assertRegularDescriptor(fd)
+        if (opts?.expectedMtimeMs !== undefined && stat.mtimeMs !== opts.expectedMtimeMs) {
+          throw new Error('file changed since last Read')
+        }
+        ftruncateSync(fd, 0)
+        writeFileSync(fd, content, 'utf8')
+      } finally {
+        closeSync(fd)
+      }
     },
     async mkdir(path) {
       mkdirSync(jailed(path), { recursive: true })
+    },
+    async mkdirParent(path) {
+      mkdirSync(parent(path), { recursive: true })
     },
     async unlink(path) {
       unlinkSync(jailed(path))
@@ -113,7 +179,14 @@ function hostWorkspaceFs(jailed: (path: string) => string): WorkspaceFs {
     realpath(path) {
       return realpathSync(jailed(path))
     },
+    resolvePath: jailed,
   }
+}
+
+function assertRegularDescriptor(fd: number) {
+  const stat = fstatSync(fd)
+  if (!stat.isFile() || stat.nlink !== 1) throw new Error('external target is not a regular file without hard links')
+  return stat
 }
 
 function dockerWorkspaceFs(
@@ -156,11 +229,17 @@ function dockerWorkspaceFs(
       return (await readFileBuffer(path)).toString('utf8')
     },
     readFileBuffer,
+    openRead() {
+      throw new Error('Docker files cannot be opened on the host')
+    },
     async writeFile(path, content) {
       await runChecked(buildWriteFileScript(jailed(path)), content)
     },
     async mkdir(path) {
       await runChecked(buildMkdirScript(jailed(path)))
+    },
+    async mkdirParent(path) {
+      await runChecked(buildMkdirScript(jailed(dirname(jailed(path)))))
     },
     async unlink(path) {
       await runChecked(buildUnlinkScript(jailed(path)))
@@ -178,6 +257,7 @@ function dockerWorkspaceFs(
     realpath(path) {
       return realpathSync(jailed(path))
     },
+    resolvePath: jailed,
   }
 }
 
@@ -241,12 +321,6 @@ function failClosed(result: TerminalExecResult): Error {
 
 function abortError(): Error {
   return Object.assign(new Error('aborted'), { name: 'AbortError' })
-}
-
-function isInsideRoot(resolved: string, root: string): boolean {
-  if (resolved === root) return true
-  const prefix = root.endsWith(sep) ? root : root + sep
-  return resolved.startsWith(prefix)
 }
 
 function isEnoent(error: unknown): boolean {

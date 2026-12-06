@@ -52,7 +52,9 @@ import { projectSessionTodos } from '../tools/todo'
 import { applyPermissionMode } from '../prompt/builder'
 import { injectMidTurnHint } from '../prompt/cache'
 import { createMemoryStore } from '../session/memory-store'
-import { commandOrPath, persistAllowAlways } from '../permissions/rules'
+import { commandOrPath, loadPermissionRules, persistAllowAlways } from '../permissions/rules'
+import { decidePermission, verifyExternalFileApproval } from '../permissions/pipeline'
+import { isInTreePath } from '../permissions/modes'
 import { isPendingAskAnswer, type PendingAsk, type PendingAskAnswer } from '../session/pending-asks'
 import {
   BACKGROUND_REVIEW_PROMPT,
@@ -80,7 +82,8 @@ function restoreReadFilesFromMessages(turn: Turn, rows: Message[]): void {
     if (msg.role === 'tool' && msg.ok) {
       const path = paths.get(msg.toolUseId)
       if (path === undefined) continue
-      const resolved = resolve(turn.cwd, path)
+      const resolved = msg.externalReadPath ?? resolve(turn.cwd, path)
+      if (!msg.externalReadPath && !isInTreePath(turn.cwd, resolved)) continue
       if (msg.readMtimeMs !== undefined) recordReadFile(turn, resolved, msg.readMtimeMs)
       else markReadPath(turn, resolved)
     }
@@ -486,7 +489,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
       return 'matched'
     }
 
-    if (answer === 'allow_always') {
+    if (answer === 'allow_always' && !row.externalFiles) {
       await persistAllowAlways({
         store: opts.store,
         sessionId: target.sessionId,
@@ -560,10 +563,19 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
 
     let toolRow: Extract<Message, { role: 'tool' }>
     try {
+      if (row.externalFiles) {
+        const decision = await decidePermission({
+          tool, name: row.tool, input: parsed.value, ctx, mode: turn.permissionMode,
+          rules: await loadPermissionRules({ cwd: turn.projectCwd ?? turn.cwd, store: opts.store, sessionId: target.sessionId }),
+          ...(opts.hooks ? { hooks: opts.hooks } : {}),
+        })
+        verifyExternalFileApproval(decision, row.externalFiles)
+        ctx.externalFiles = row.externalFiles
+      }
       const output = await tool.execute(parsed.value, ctx)
       const formatted = formatSettledOutput(tool, output)
       toolRow = makeToolMessage(callId, true, formatted.content, formatted.persistPath)
-      stampReadMtime(turn, row.tool, parsed.value, toolRow)
+      stampReadMtime(ctx, row.tool, parsed.value, toolRow)
     } catch (error) {
       const text = executeFailedText(error instanceof Error ? error.message : String(error))
       toolRow = makeToolMessage(callId, false, text)
@@ -652,6 +664,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
           message: row.message,
         }
         if (row.saveAs !== undefined) event.saveAs = row.saveAs
+        if (row.externalFiles) event.allowOnce = true
         if (row.sessionId !== session.id) event.childSessionId = row.sessionId
         else if (session.parentSessionId !== undefined) event.childSessionId = session.id
         yield event

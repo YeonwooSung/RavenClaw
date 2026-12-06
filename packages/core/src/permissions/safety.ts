@@ -3,7 +3,7 @@ import { basename, resolve } from 'node:path'
 import type { PermissionDecision } from '../types'
 import { resolveExisting } from './modes'
 
-const WRITE_TOOLS = new Set(['Edit', 'Write', 'ApplyPatch'])
+const WRITE_TOOLS = new Set(['Edit', 'Write', 'ApplyPatch', 'NotebookEdit'])
 
 export function safetyCheck(
   name: string,

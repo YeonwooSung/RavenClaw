@@ -120,6 +120,8 @@ export type Message =
       createdAt: number
       /** mtimeMs of a successful Read, used to restore stale checks after crash. */
       readMtimeMs?: number
+      /** Canonical target of an explicitly approved external Read. */
+      externalReadPath?: string
     }
 
 export interface Turn {
@@ -190,6 +192,7 @@ export type StreamEvent =
       input: unknown
       message: string
       saveAs?: PermissionScope
+      allowOnce?: boolean
       childSessionId?: string
     }
   | { type: 'error'; message: string; recoverable: boolean }
@@ -244,6 +247,8 @@ export interface ToolHandsContext {
   signal: AbortSignal
   onProgress: (text: string) => void
   fileHistory?: import('./session/file-history').FileHistory
+  /** Exact host files approved for this invocation. */
+  externalFiles?: readonly ExternalFile[]
 }
 
 /** Session-graph state only orchestration tools (Agent, Task*, ...) should reach for. */
@@ -267,7 +272,9 @@ export interface ToolResult {
 export type PermissionDecision =
   | { behavior: 'allow'; reason: PermissionReason }
   | { behavior: 'deny'; reason: PermissionReason; message: string }
-  | { behavior: 'ask'; message: string; saveAs?: PermissionScope }
+  | { behavior: 'ask'; message: string; saveAs?: PermissionScope; externalFiles?: readonly ExternalFile[] }
+
+export type ExternalFile = { path: string; target: string }
 
 export interface CompactPolicy {
   enabled: boolean

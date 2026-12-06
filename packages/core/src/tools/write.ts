@@ -1,13 +1,15 @@
 import { realpathSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { Tool, ToolContext } from '../types'
-import { ravenclawHome } from '../home'
 import { parseWithSchema } from './parse'
 import { appendLintBlock, lintWrittenFile } from './lint'
-import { isStaleSinceRead, markReadPath, wasRead } from './read-files'
+import { isApprovedExternalFile, isToolFileStale, markToolFileRead, wasToolFileRead } from './read-files'
+import { checkFilePermission } from './file-access'
+import { isHardDeniedWritePath } from './protected-path'
 import type { TerminalBackend } from './terminal-backend'
 import { createWorkspaceFs } from './workspace-fs'
+
+export { isHardDeniedWritePath } from './protected-path'
 
 export interface WriteInput {
   path: string
@@ -42,23 +44,25 @@ export function createWriteTool(backend?: TerminalBackend): Tool<WriteInput, str
     interruptBehavior() {
       return 'block'
     },
-    async checkPermissions() {
-      return { behavior: 'ask', message: 'Write this file?', saveAs: 'session' }
+    async checkPermissions(input, ctx) {
+      return checkFilePermission([input.path], ctx, backend, { behavior: 'ask', message: 'Write this file?', saveAs: 'session' })
     },
     async execute(input: WriteInput, ctx: ToolContext) {
       if (ctx.signal.aborted) throw abortError()
-      const resolved = resolveWritePath(ctx.turn.cwd, input.path)
-      if (isHardDeniedWritePath(resolved)) {
+      if (isHardDeniedWritePath(resolveWritePath(ctx.turn.cwd, input.path))) {
         return `Write failed: write denied to protected path: ${input.path}`
       }
       const fs = createWorkspaceFs({
         cwd: ctx.turn.cwd,
         exec: backend,
         signal: ctx.signal,
+        ...(ctx.externalFiles ? { externalFiles: ctx.externalFiles } : {}),
       })
       const candidate = resolve(ctx.turn.cwd, input.path)
-      let exists = false
+      let exists: boolean
+      let resolved: string
       try {
+        resolved = fs.resolvePath(input.path)
         exists = (await fs.stat(resolved)).isFile
       } catch (error) {
         if (error instanceof Error && error.name === 'AbortError') throw error
@@ -66,25 +70,31 @@ export function createWriteTool(backend?: TerminalBackend): Tool<WriteInput, str
         return `Write failed: ${message}`
       }
       if (exists) {
-        if (!wasRead(ctx.turn.readFiles, resolved, candidate)) {
+        if (!wasToolFileRead(ctx, resolved, candidate)) {
           return `Write failed: path must be Read first: ${input.path}`
         }
-        if (isStaleSinceRead(ctx.turn, resolved, candidate)) {
+        if (isToolFileStale(ctx, resolved, candidate)) {
           return `Write failed: file changed since last Read`
         }
       }
 
       try {
-        await fs.mkdir(dirname(resolved))
-        ctx.fileHistory?.snapshot(resolved)
-        await fs.writeFile(resolved, input.content)
+        const external = isApprovedExternalFile(ctx, resolved)
+        await fs.mkdirParent(resolved)
+        if (!external) ctx.fileHistory?.snapshot(resolved)
+        const expectedMtimeMs = external && exists ? ctx.turn.readFileMtimes?.get(resolved) : undefined
+        await fs.writeFile(resolved, input.content, {
+          createOnly: !exists,
+          ...(expectedMtimeMs === undefined ? {} : { expectedMtimeMs }),
+        })
       } catch (error) {
         if (error instanceof Error && error.name === 'AbortError') throw error
         const message = error instanceof Error ? error.message : String(error)
         return `Write failed: ${message}`
       }
-      markReadPath(ctx.turn, resolved)
-      return appendLintBlock(`Wrote ${input.path}`, [lintWrittenFile(resolved, ctx.turn.cwd)])
+      markToolFileRead(ctx, resolved)
+      const message = `Wrote ${input.path}`
+      return isApprovedExternalFile(ctx, resolved) ? message : appendLintBlock(message, [lintWrittenFile(resolved, ctx.turn.cwd)])
     },
   }
 }
@@ -102,41 +112,6 @@ export function resolveWritePath(cwd: string, inputPath: string): string {
     } catch {
       return candidate
     }
-  }
-}
-
-export function isHardDeniedWritePath(absPath: string): boolean {
-  const resolved = tryRealpath(absPath)
-  if (isShadowPath(absPath) || isShadowPath(resolved)) return true
-  if (isSshIdPath(absPath) || isSshIdPath(resolved)) return true
-  const deniedDbs = [join(ravenclawHome(), 'state.db'), join(homedir(), '.ravenclaw', 'state.db')]
-  for (const db of deniedDbs) {
-    if (samePath(resolved, db) || samePath(absPath, db)) return true
-  }
-  return false
-}
-
-function isShadowPath(path: string): boolean {
-  const n = path.replace(/\\/g, '/')
-  return n === '/etc/shadow' || n === '/private/etc/shadow'
-}
-
-function isSshIdPath(path: string): boolean {
-  if (!basename(path).startsWith('id_')) return false
-  const sshDir = tryRealpath(join(homedir(), '.ssh'))
-  return tryRealpath(dirname(path)) === sshDir
-}
-
-function samePath(a: string, b: string): boolean {
-  if (a === b) return true
-  return tryRealpath(a) === tryRealpath(b)
-}
-
-function tryRealpath(path: string): string {
-  try {
-    return realpathSync(path)
-  } catch {
-    return resolve(path)
   }
 }
 

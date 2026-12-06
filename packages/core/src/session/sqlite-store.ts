@@ -75,6 +75,7 @@ type MessageRow = {
   persist_path: string | null
   usage_json: string | null
   read_mtime_ms: number | null
+  external_read_path: string | null
   checkpoint_json: string | null
   active: number
   generation: number
@@ -351,6 +352,7 @@ function messageFromRow(row: MessageRow): Message {
     }
     if (row.persist_path != null) message.persistPath = row.persist_path
     if (row.read_mtime_ms != null) message.readMtimeMs = row.read_mtime_ms
+    if (row.external_read_path != null) message.externalReadPath = row.external_read_path
     return message
   }
   throw new PersistError('corrupt', `unknown message role ${row.role}`)
@@ -407,6 +409,7 @@ function messageBind(sessionId: string, message: Message) {
       message.role === 'tool' && message.readMtimeMs !== undefined
         ? message.readMtimeMs
         : null,
+    $external_read_path: message.role === 'tool' ? (message.externalReadPath ?? null) : null,
     $checkpoint_json:
       message.role === 'assistant' && message.checkpoint !== undefined
         ? JSON.stringify(message.checkpoint)
@@ -491,11 +494,11 @@ export function createSqliteStore(dbPath: string): SessionStore {
   const insertMessage = db.query(
     `INSERT INTO messages (
        id, session_id, created_at, role, blocks_json, tool_use_id, ok,
-       persist_path, usage_json, read_mtime_ms, checkpoint_json, active, generation,
+       persist_path, usage_json, read_mtime_ms, external_read_path, checkpoint_json, active, generation,
        parent_id
      ) VALUES (
        $id, $session_id, $created_at, $role, $blocks_json, $tool_use_id, $ok,
-       $persist_path, $usage_json, $read_mtime_ms, $checkpoint_json, 1, 0,
+       $persist_path, $usage_json, $read_mtime_ms, $external_read_path, $checkpoint_json, 1, 0,
        $parent_id
      )`,
   )
@@ -511,16 +514,17 @@ export function createSqliteStore(dbPath: string): SessionStore {
        persist_path = $persist_path,
        usage_json = $usage_json,
        read_mtime_ms = $read_mtime_ms,
+       external_read_path = $external_read_path,
        checkpoint_json = $checkpoint_json
      WHERE id = $id`,
   )
   const upsertTool = db.query(
     `INSERT INTO messages (
        id, session_id, created_at, role, blocks_json, tool_use_id, ok,
-       persist_path, usage_json, read_mtime_ms, active, generation
+       persist_path, usage_json, read_mtime_ms, external_read_path, active, generation
      ) VALUES (
        $id, $session_id, $created_at, $role, $blocks_json, $tool_use_id, $ok,
-       $persist_path, $usage_json, $read_mtime_ms, 1, 0
+       $persist_path, $usage_json, $read_mtime_ms, $external_read_path, 1, 0
      )
      ON CONFLICT(id) DO UPDATE SET
        session_id = excluded.session_id,
@@ -532,6 +536,7 @@ export function createSqliteStore(dbPath: string): SessionStore {
        persist_path = excluded.persist_path,
        usage_json = excluded.usage_json,
        read_mtime_ms = excluded.read_mtime_ms,
+       external_read_path = excluded.external_read_path,
        active = 1`,
   )
   const selectMessagesBySession = db.query(`SELECT * FROM messages WHERE session_id = ?`)

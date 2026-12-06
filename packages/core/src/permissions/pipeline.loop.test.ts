@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'bun:test'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createMemoryStore } from '../session/memory-store'
+import { createSqliteStore } from '../session/sqlite-store'
 import { createSessionEngine } from '../loop/session-engine'
 import type {
   CompactPolicy,
@@ -16,6 +20,10 @@ import type {
 } from '../types'
 import { createPlanModeTools } from '../tools/plan-mode'
 import { denyText } from '../loop/pairing'
+import { applyPatchTool } from '../tools/apply-patch'
+import { editTool } from '../tools/edit'
+import { readTool } from '../tools/read'
+import { writeTool } from '../tools/write'
 
 function defaultModel(): ModelProfile {
   return {
@@ -149,6 +157,7 @@ function engineOpts(over: {
   tools?: Tool[]
   session?: SessionRecord
   askUser?: SessionEngineOptions['askUser']
+  messages?: SessionEngineOptions['messages']
 }): SessionEngineOptions {
   const session = over.session ?? makeSession()
   return {
@@ -160,10 +169,174 @@ function engineOpts(over: {
     model: defaultModel(),
     maxRounds: 8,
     askUser: over.askUser ?? (async () => 'deny'),
+    ...(over.messages ? { messages: over.messages } : {}),
   }
 }
 
 describe('permission pipeline in queryLoop', () => {
+  test('external reads and edits require one-time approval even with an allow rule', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'raven-external-edit-'))
+    const cwd = join(dir, 'workspace')
+    const target = join(dir, 'note.txt')
+    mkdirSync(cwd)
+    writeFileSync(target, 'before')
+    const store = createMemoryStore()
+    const session = makeSession({ cwd, permissionMode: 'acceptEdits' })
+    await store.createSession(session)
+    await store.setPermissionRules(session.id, [{ id: 'existing', sessionId: session.id, tool: 'Edit', spec: {}, behavior: 'allow' }])
+    const path = '../note.txt'
+    const approved: string[] = []
+    const engine = await createSessionEngine(engineOpts({
+      session, store, tools: [readTool, editTool],
+      provider: createFakeProvider([
+        toolThenStop('read', 'Read', { path }),
+        toolThenStop('edit', 'Edit', { path, old_string: 'before', new_string: 'after' }),
+        toolThenStop('deny', 'Edit', { path, old_string: 'after', new_string: 'denied' }),
+        textThenStop('done'),
+      ]),
+      askUser: async (event) => {
+        expect(event.allowOnce).toBe(true)
+        expect(event.message).toContain(JSON.stringify(realpathSync(target)))
+        approved.push(event.id)
+        return event.id === 'deny' ? 'deny' : 'allow_always'
+      },
+    }))
+    try {
+      await collect(engine.submitMessage('Edit the external file.'))
+      expect(approved).toEqual(['read', 'edit', 'deny'])
+      expect(readFileSync(target, 'utf8')).toBe('after')
+      expect(await store.listPermissionRules(session.id)).toHaveLength(1)
+      expect(engine.fileHistory.pendingCount()).toBe(0)
+    } finally {
+      await engine.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('a symlink changed at the prompt prevents any part of a mixed patch from running', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'raven-external-patch-'))
+    const cwd = join(dir, 'workspace')
+    mkdirSync(cwd)
+    const link = join(cwd, 'link')
+    const existing = join(dir, 'destination')
+    mkdirSync(existing)
+    // Use a symlink to a directory so both candidate files can still be absent.
+    const parent = join(dir, 'initial')
+    mkdirSync(parent)
+    symlinkSync(parent, link)
+    const store = createMemoryStore()
+    const session = makeSession({ cwd })
+    await store.createSession(session)
+    const engine = await createSessionEngine(engineOpts({
+      session, store, tools: [applyPatchTool],
+      provider: createFakeProvider([
+        toolThenStop('patch', 'ApplyPatch', { operations: [
+          { type: 'create_file', path: 'inside.txt', diff: '+inside' },
+          { type: 'create_file', path: 'link/approved.txt', diff: '+outside' },
+        ] }),
+        textThenStop('done'),
+      ]),
+      askUser: async () => {
+        unlinkSync(link)
+        symlinkSync(existing, link)
+        return 'allow'
+      },
+    }))
+    try {
+      const { events } = await collect(engine.submitMessage('Apply the patch.'))
+      expect(events.some((event) => event.type === 'tool_result' && event.result.content.includes('target changed'))).toBe(true)
+      for (const path of [join(cwd, 'inside.txt'), join(parent, 'approved.txt'), join(existing, 'approved.txt')]) {
+        expect(existsSync(path)).toBe(false)
+      }
+    } finally {
+      await engine.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('an external Write can create parent directories after approval, but headless and plan modes decline it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'raven-external-write-'))
+    const cwd = join(dir, 'workspace')
+    mkdirSync(cwd)
+    try {
+      for (const permissionMode of ['dontAsk', 'plan', 'default'] as const) {
+        const store = createMemoryStore()
+        const session = makeSession({ cwd, permissionMode })
+        await store.createSession(session)
+        const path = `../new-dir/${permissionMode}.txt`
+        const target = join(cwd, path)
+        const engine = await createSessionEngine(engineOpts({
+          session, store, tools: [writeTool],
+          provider: createFakeProvider([toolThenStop('write', 'Write', { path, content: 'created' }), textThenStop('done')]),
+          askUser: async () => 'allow',
+        }))
+        try {
+          const { events } = await collect(engine.submitMessage('Write the file.'))
+          const asks = events.filter((event) => event.type === 'permission_ask')
+          expect(asks).toHaveLength(permissionMode === 'default' ? 1 : 0)
+          expect(existsSync(target)).toBe(permissionMode === 'default')
+          if (permissionMode === 'default') expect(readFileSync(target, 'utf8')).toBe('created')
+        } finally {
+          await engine.close()
+        }
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('replaying an approved external edit uses only the canonical read evidence saved in SQLite', async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'raven-external-replay-')))
+    const cwd = join(dir, 'workspace')
+    const target = join(dir, 'note.txt')
+    const path = join(cwd, 'note-link.txt')
+    mkdirSync(cwd)
+    writeFileSync(target, 'before')
+    symlinkSync(target, path)
+    const store = createSqliteStore(join(dir, 'state.db')) as ReturnType<typeof createSqliteStore> & { close(): void }
+    const session = makeSession({ cwd })
+    await store.createSession(session)
+    const tools = [readTool, editTool]
+    try {
+      const first = await createSessionEngine(engineOpts({
+        session, store, tools,
+        provider: createFakeProvider([
+          toolThenStop('read', 'Read', { path }),
+          toolThenStop('edit', 'Edit', { path, old_string: 'before', new_string: 'after' }),
+        ]),
+        askUser: async (event) => {
+          if (event.id === 'read') return 'allow'
+          throw Object.assign(new Error('waiter expired'), { name: 'AskWaiterExpired' })
+        },
+      }))
+      try {
+        await collect(first.submitMessage('Edit the file.'))
+        expect(readFileSync(target, 'utf8')).toBe('before')
+        expect((await store.getPendingAsk('edit'))?.externalFiles).toEqual([{ path, target }])
+      } finally {
+        await first.close()
+      }
+      const loaded = await store.loadSession(session.id)
+      const next = await createSessionEngine(engineOpts({
+        session: loaded.session, messages: loaded.messages, store, tools,
+        provider: createFakeProvider([]), askUser: async () => 'allow',
+      }))
+      try {
+        const asks: boolean[] = []
+        for await (const event of next.replayPendingAsks()) {
+          if (event.type === 'permission_ask') asks.push(event.allowOnce === true)
+        }
+        expect(asks).toEqual([true])
+        expect(readFileSync(target, 'utf8')).toBe('after')
+      } finally {
+        await next.close()
+      }
+    } finally {
+      store.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test('1. acceptEdits + checkPermissions deny (path escape) stays deny', async () => {
     const store = createMemoryStore()
     const session = makeSession({ id: 'sess_accept_deny', permissionMode: 'acceptEdits' })

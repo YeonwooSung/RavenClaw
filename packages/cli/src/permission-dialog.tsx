@@ -4,6 +4,7 @@ import { displayText } from './terminal-layout'
 
 export type PermissionAsk = Extract<StreamEvent, { type: 'permission_ask' }>
 export const PERMISSION_KEYS = 'y allow   n deny   a always   i skip   esc abort'
+export const PERMISSION_KEYS_ONCE = 'y allow once   n deny   i skip   esc abort'
 
 export function permissionAskChildLabel(event: PermissionAsk): string | undefined {
   return event.childSessionId ? `child ${event.childSessionId}` : undefined
@@ -21,7 +22,7 @@ export function PermissionDialog(props: { event: PermissionAsk }) {
     <Box flexDirection="column" borderStyle="single" paddingX={1}>
       <Text bold>Allow {props.event.tool}?</Text>
       <Text>{displayText(permissionAskDetails(props.event))}</Text>
-      <Text dimColor>{PERMISSION_KEYS}</Text>
+      <Text dimColor>{props.event.allowOnce ? PERMISSION_KEYS_ONCE : PERMISSION_KEYS}</Text>
     </Box>
   )
 }

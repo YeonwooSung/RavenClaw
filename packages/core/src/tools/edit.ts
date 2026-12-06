@@ -3,7 +3,8 @@ import type { Tool, ToolContext } from '../types'
 import { parseWithSchema } from './parse'
 import { appendLintBlock, lintWrittenFile } from './lint'
 import { isHardDeniedWritePath, resolveWritePath } from './write'
-import { isStaleSinceRead, markReadPath, wasRead } from './read-files'
+import { isApprovedExternalFile, isToolFileStale, markToolFileRead, wasToolFileRead } from './read-files'
+import { checkFilePermission } from './file-access'
 import type { TerminalBackend } from './terminal-backend'
 import { createWorkspaceFs } from './workspace-fs'
 
@@ -42,21 +43,23 @@ export function createEditTool(backend?: TerminalBackend): Tool<EditInput, strin
     interruptBehavior() {
       return 'block'
     },
-    async checkPermissions() {
-      return { behavior: 'ask', message: 'Edit this file?', saveAs: 'session' }
+    async checkPermissions(input, ctx) {
+      return checkFilePermission([input.path], ctx, backend, { behavior: 'ask', message: 'Edit this file?', saveAs: 'session' })
     },
     async execute(input: EditInput, ctx: ToolContext) {
       if (ctx.signal.aborted) throw abortError()
-      const resolved = resolveWritePath(ctx.turn.cwd, input.path)
-      if (isHardDeniedWritePath(resolved)) {
+      if (isHardDeniedWritePath(resolveWritePath(ctx.turn.cwd, input.path))) {
         return `Edit failed: write denied to protected path: ${input.path}`
       }
       const fs = createWorkspaceFs({
         cwd: ctx.turn.cwd,
         exec: backend,
         signal: ctx.signal,
+        ...(ctx.externalFiles ? { externalFiles: ctx.externalFiles } : {}),
       })
+      let resolved: string
       try {
+        resolved = fs.resolvePath(input.path)
         await fs.stat(resolved)
       } catch (error) {
         if (error instanceof Error && error.name === 'AbortError') throw error
@@ -64,10 +67,10 @@ export function createEditTool(backend?: TerminalBackend): Tool<EditInput, strin
         return `Edit failed: ${message}`
       }
       const candidate = resolve(ctx.turn.cwd, input.path)
-      if (!wasRead(ctx.turn.readFiles, resolved, candidate)) {
+      if (!wasToolFileRead(ctx, resolved, candidate)) {
         return `Edit failed: path must be Read first: ${input.path}`
       }
-      if (isStaleSinceRead(ctx.turn, resolved, candidate)) {
+      if (isToolFileStale(ctx, resolved, candidate)) {
         return `Edit failed: file changed since last Read`
       }
       if (input.old_string.length === 0) {
@@ -97,16 +100,19 @@ export function createEditTool(backend?: TerminalBackend): Tool<EditInput, strin
       }
 
       try {
-        ctx.fileHistory?.snapshot(resolved)
+        if (!isApprovedExternalFile(ctx, resolved)) ctx.fileHistory?.snapshot(resolved)
         const updated = text.replace(replacement.oldString, replacement.newString)
-        await fs.writeFile(resolved, crlf ? restoreCrlf(updated) : updated)
+        const expectedMtimeMs = isApprovedExternalFile(ctx, resolved) ? ctx.turn.readFileMtimes?.get(resolved) : undefined
+        await fs.writeFile(resolved, crlf ? restoreCrlf(updated) : updated,
+          expectedMtimeMs === undefined ? undefined : { expectedMtimeMs })
       } catch (error) {
         if (error instanceof Error && error.name === 'AbortError') throw error
         const message = error instanceof Error ? error.message : String(error)
         return `Edit failed: ${message}`
       }
-      markReadPath(ctx.turn, resolved)
-      return appendLintBlock(`Updated ${input.path}`, [lintWrittenFile(resolved, ctx.turn.cwd)])
+      markToolFileRead(ctx, resolved)
+      const message = `Updated ${input.path}`
+      return isApprovedExternalFile(ctx, resolved) ? message : appendLintBlock(message, [lintWrittenFile(resolved, ctx.turn.cwd)])
     },
   }
 }

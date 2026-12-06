@@ -72,6 +72,7 @@ import {
   permissionAskDetails,
   PermissionDialog,
   PERMISSION_KEYS,
+  PERMISSION_KEYS_ONCE,
   type PermissionAsk,
 } from './permission-dialog'
 import { panelPage, PanelViewport, type SessionPanel } from './session-panel'
@@ -911,8 +912,9 @@ export function App(props: AppProps) {
   const permissionPage = permissionPanel && panelPage(permissionPanel, permissionHeight, permissionOffset)
   const scrollPermission = permissionPage && permissionPage.length > 0 && permissionPage.lastOffset > 0
   const permissionScrollHint = scrollPermission ? '  ↑↓ details' : ''
-  const permissionKeys = Bun.stringWidth(PERMISSION_KEYS + permissionScrollHint) <= size.columns
-    ? PERMISSION_KEYS : 'y/n/a/i · Esc'
+  const fullPermissionKeys = ask?.allowOnce ? PERMISSION_KEYS_ONCE : PERMISSION_KEYS
+  const permissionKeys = Bun.stringWidth(fullPermissionKeys + permissionScrollHint) <= size.columns
+    ? fullPermissionKeys : ask?.allowOnce ? 'y/n/i · Esc' : 'y/n/a/i · Esc'
   let panel: SessionPanel | undefined
   let sidePanel: 'diff' | 'logs' | 'terminal' | undefined
   const logs = useMemo(() => logsOpen ? shellLogs(rows, tasks, busy) : [], [logsOpen, rows, tasks, busy])
@@ -1227,7 +1229,7 @@ export function App(props: AppProps) {
         return
       }
       const answer = !key.ctrl && !key.meta ? keyToPermission(input) : undefined
-      if (answer) askRef.current.resolve(answer)
+      if (answer && !(answer === 'allow_always' && askRef.current.event.allowOnce)) askRef.current.resolve(answer)
       return
     }
 

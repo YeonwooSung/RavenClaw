@@ -139,7 +139,7 @@ export async function runOpenTuiApp(
         const answer = await readLine()
         if (answer === undefined || signal.aborted) throw abortError()
         const parsed = parsePermissionAnswer(answer)
-        if (parsed !== undefined) return parsed
+        if (parsed !== undefined && !(parsed === 'allow_always' && event.allowOnce)) return parsed
       }
     })
     current.askQuestions?.bind(async (input, signal) => {

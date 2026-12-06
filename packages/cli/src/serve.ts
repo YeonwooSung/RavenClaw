@@ -452,6 +452,7 @@ async function publishParkedAsks(
     message: string
     input: unknown
     saveAs?: string
+    externalFiles?: unknown
   }>
   for (const row of rows) {
     const event: Extract<StreamEvent, { type: 'permission_ask' }> = {
@@ -464,6 +465,7 @@ async function publishParkedAsks(
     if (row.saveAs !== undefined) {
       event.saveAs = row.saveAs as Extract<StreamEvent, { type: 'permission_ask' }>['saveAs']
     }
+    if (row.externalFiles) event.allowOnce = true
     if (row.sessionId !== sessionId) event.childSessionId = row.sessionId
     await hub.publish(sessionId, event)
   }

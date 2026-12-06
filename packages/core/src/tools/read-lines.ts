@@ -19,6 +19,7 @@ export async function streamUtf8LineWindow(
   path: string,
   offset?: number,
   limit?: number,
+  fd?: number,
 ): Promise<string> {
   const start = Math.max(0, (offset ?? 1) - 1)
   const kept: string[] = []
@@ -42,7 +43,7 @@ export async function streamUtf8LineWindow(
     index += 1
   }
 
-  await readUtf8Lines(path, take, () => stop)
+  await readUtf8Lines(path, take, () => stop, fd)
   return capReadText(kept.join('\n'))
 }
 
@@ -50,9 +51,10 @@ function readUtf8Lines(
   path: string,
   onLine: (line: string) => void,
   done: () => boolean,
+  fd?: number,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    const stream = createReadStream(path, { encoding: 'utf8' })
+    const stream = createReadStream(path, { encoding: 'utf8', ...(fd === undefined ? {} : { fd }) })
     let buf = ''
     stream.on('data', (chunk) => {
       if (done()) {

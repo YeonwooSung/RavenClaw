@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite'
-import type { PermissionScope } from '../types'
+import type { ExternalFile, PermissionScope } from '../types'
 
 export type PendingAskKind = 'leftover' | 'ask_user'
 
@@ -11,6 +11,7 @@ export type PendingAsk = {
   message: string
   input: unknown
   saveAs?: PermissionScope
+  externalFiles?: readonly ExternalFile[]
   withheldAssistantId?: string
   createdAt: number
 }
@@ -36,6 +37,7 @@ type PendingAskSqlRow = {
   message: string
   input_json: string | null
   save_as: string | null
+  external_files_json: string | null
   withheld_assistant_id: string | null
   created_at: number
 }
@@ -51,6 +53,7 @@ function askFromRow(row: PendingAskSqlRow): PendingAsk {
     createdAt: row.created_at,
   }
   if (row.save_as != null) ask.saveAs = row.save_as as PermissionScope
+  if (row.external_files_json != null) ask.externalFiles = JSON.parse(row.external_files_json)
   if (row.withheld_assistant_id != null) ask.withheldAssistantId = row.withheld_assistant_id
   return ask
 }
@@ -59,8 +62,8 @@ export function upsertPendingAskRow(db: Database, row: PendingAsk): void {
   db.query(
     `INSERT INTO pending_asks (
        call_id, session_id, kind, tool, message, input_json, save_as,
-       withheld_assistant_id, created_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       withheld_assistant_id, created_at, external_files_json
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(call_id) DO UPDATE SET
        session_id = excluded.session_id,
        kind = excluded.kind,
@@ -69,7 +72,8 @@ export function upsertPendingAskRow(db: Database, row: PendingAsk): void {
        input_json = excluded.input_json,
        save_as = excluded.save_as,
        withheld_assistant_id = excluded.withheld_assistant_id,
-       created_at = excluded.created_at`,
+       created_at = excluded.created_at,
+       external_files_json = excluded.external_files_json`,
   ).run(
     row.callId,
     row.sessionId,
@@ -80,6 +84,7 @@ export function upsertPendingAskRow(db: Database, row: PendingAsk): void {
     row.saveAs ?? null,
     row.withheldAssistantId ?? null,
     row.createdAt,
+    row.externalFiles ? JSON.stringify(row.externalFiles) : null,
   )
 }
 
@@ -87,7 +92,7 @@ export function listPendingAskRows(db: Database, sessionId: string): PendingAsk[
   const rows = db
     .query(
       `SELECT call_id, session_id, kind, tool, message, input_json, save_as,
-              withheld_assistant_id, created_at
+              withheld_assistant_id, created_at, external_files_json
        FROM pending_asks
        WHERE session_id = ?
        ORDER BY created_at, call_id`,
@@ -100,7 +105,7 @@ export function getPendingAskRow(db: Database, callId: string): PendingAsk | und
   const row = db
     .query(
       `SELECT call_id, session_id, kind, tool, message, input_json, save_as,
-              withheld_assistant_id, created_at
+              withheld_assistant_id, created_at, external_files_json
        FROM pending_asks
        WHERE call_id = ?`,
     )

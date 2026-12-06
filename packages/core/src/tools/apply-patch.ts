@@ -1,9 +1,10 @@
-import { dirname, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import type { Tool, ToolContext } from '../types'
 import { parseWithSchema } from './parse'
 import { appendLintBlock, lintWrittenFile } from './lint'
 import { isHardDeniedWritePath, resolveWritePath } from './write'
-import { isStaleSinceRead, markReadPath, wasRead } from './read-files'
+import { isApprovedExternalFile, isToolFileStale, markToolFileRead, wasToolFileRead } from './read-files'
+import { checkFilePermission } from './file-access'
 import type { TerminalBackend } from './terminal-backend'
 import { createWorkspaceFs, type WorkspaceFs } from './workspace-fs'
 
@@ -63,8 +64,10 @@ export function createApplyPatchTool(backend?: TerminalBackend): Tool<ApplyPatch
     interruptBehavior() {
       return 'block'
     },
-    async checkPermissions() {
-      return { behavior: 'ask', message: 'Apply this patch?', saveAs: 'session' }
+    async checkPermissions(input, ctx) {
+      return checkFilePermission(input.operations.map((op) => op.path), ctx, backend, {
+        behavior: 'ask', message: 'Apply this patch?', saveAs: 'session',
+      })
     },
     async execute(input: ApplyPatchInput, ctx: ToolContext) {
       if (ctx.signal.aborted) throw abortError()
@@ -72,15 +75,29 @@ export function createApplyPatchTool(backend?: TerminalBackend): Tool<ApplyPatch
         cwd: ctx.turn.cwd,
         exec: backend,
         signal: ctx.signal,
+        ...(ctx.externalFiles ? { externalFiles: ctx.externalFiles } : {}),
       })
       const actions: string[] = []
       const lintPaths: string[] = []
-      for (const op of input.operations) {
-        const result = await applyOne(op, ctx, fs)
+      // Resolve every target before the patch can write its first file.
+      let paths: string[]
+      try {
+        paths = input.operations.map((op) => {
+          if (isHardDeniedWritePath(resolveWritePath(ctx.turn.cwd, op.path))) {
+            throw new Error(`write denied to protected path: ${op.path}`)
+          }
+          return fs.resolvePath(op.path)
+        })
+      } catch (error) {
+        return `ApplyPatch failed: ${errorMessage(error)}`
+      }
+      for (const [i, op] of input.operations.entries()) {
+        const path = paths[i]!
+        const result = await applyOne(op, path, ctx, fs)
         if (result.ok === false) return `ApplyPatch failed: ${result.message}`
         actions.push(result.action)
-        if (op.type !== 'delete_file') {
-          lintPaths.push(resolveWritePath(ctx.turn.cwd, op.path))
+        if (op.type !== 'delete_file' && !isApprovedExternalFile(ctx, path)) {
+          lintPaths.push(path)
         }
       }
       return appendLintBlock(
@@ -95,14 +112,10 @@ export const applyPatchTool: Tool<ApplyPatchInput, string> = createApplyPatchToo
 
 async function applyOne(
   op: ApplyPatchOp,
+  resolved: string,
   ctx: ToolContext,
   fs: WorkspaceFs,
 ): Promise<{ ok: true; action: string } | { ok: false; message: string }> {
-  const resolved = resolveWritePath(ctx.turn.cwd, op.path)
-  if (isHardDeniedWritePath(resolved)) {
-    return { ok: false, message: `write denied to protected path: ${op.path}` }
-  }
-
   if (op.type === 'create_file') {
     return createFile(op.path, resolved, op.diff, ctx, fs)
   }
@@ -128,9 +141,12 @@ async function createFile(
   }
   const content = contentFromCreateDiff(diff)
   try {
-    await fs.mkdir(dirname(resolved))
-    ctx.fileHistory?.snapshot(resolved)
-    await fs.writeFile(resolved, content)
+    if (isApprovedExternalFile(ctx, resolved) && (await fs.stat(resolved)).exists) {
+      return { ok: false, message: `file already exists: ${inputPath}` }
+    }
+    await fs.mkdirParent(resolved)
+    if (!isApprovedExternalFile(ctx, resolved)) ctx.fileHistory?.snapshot(resolved)
+    await fs.writeFile(resolved, content, { createOnly: true })
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw error
     return { ok: false, message: errorMessage(error) }
@@ -146,10 +162,10 @@ async function updateFile(
   fs: WorkspaceFs,
 ): Promise<{ ok: true; action: string } | { ok: false; message: string }> {
   const candidate = resolve(ctx.turn.cwd, inputPath)
-  if (!wasRead(ctx.turn.readFiles, resolved, candidate)) {
+  if (!wasToolFileRead(ctx, resolved, candidate)) {
     return { ok: false, message: `path must be Read first: ${inputPath}` }
   }
-  if (isStaleSinceRead(ctx.turn, resolved, candidate)) {
+  if (isToolFileStale(ctx, resolved, candidate)) {
     return { ok: false, message: 'file changed since last Read' }
   }
   let text: string
@@ -162,13 +178,14 @@ async function updateFile(
   const patched = applyUnifiedDiff(text, diff)
   if (patched.ok === false) return patched
   try {
-    ctx.fileHistory?.snapshot(resolved)
-    await fs.writeFile(resolved, patched.text)
+    if (!isApprovedExternalFile(ctx, resolved)) ctx.fileHistory?.snapshot(resolved)
+    const expectedMtimeMs = isApprovedExternalFile(ctx, resolved) ? ctx.turn.readFileMtimes?.get(resolved) : undefined
+    await fs.writeFile(resolved, patched.text, expectedMtimeMs === undefined ? undefined : { expectedMtimeMs })
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw error
     return { ok: false, message: errorMessage(error) }
   }
-  markReadPath(ctx.turn, resolved)
+  markToolFileRead(ctx, resolved)
   return { ok: true, action: `updated ${inputPath}` }
 }
 
@@ -178,7 +195,8 @@ async function deleteFile(
   ctx: ToolContext,
   fs: WorkspaceFs,
 ): Promise<{ ok: true; action: string } | { ok: false; message: string }> {
-  if (!wasRead(ctx.turn.readFiles, resolved, resolve(ctx.turn.cwd, inputPath))) {
+  const candidate = resolve(ctx.turn.cwd, inputPath)
+  if (!wasToolFileRead(ctx, resolved, candidate)) {
     return { ok: false, message: `path must be Read first: ${inputPath}` }
   }
   try {
@@ -188,7 +206,11 @@ async function deleteFile(
     return { ok: false, message: errorMessage(error) }
   }
   try {
-    ctx.fileHistory?.snapshot(resolved)
+    if (isApprovedExternalFile(ctx, resolved)) {
+      if (isToolFileStale(ctx, resolved, candidate)) return { ok: false, message: 'file changed since last Read' }
+    } else {
+      ctx.fileHistory?.snapshot(resolved)
+    }
     await fs.unlink(resolved)
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw error

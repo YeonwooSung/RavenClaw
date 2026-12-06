@@ -45,6 +45,7 @@ export type AcpPermissionAsk = {
   tool: string
   input: unknown
   message: string
+  allowOnce?: boolean
 }
 
 export type AcpEngineFactoryOpts = AcpSessionNewOptions & {
@@ -138,7 +139,7 @@ export function createAcpServer(opts: AcpServerOptions): AcpServer {
   ): Promise<AcpPermissionAnswer> {
 
     const proposal = editProposalFromInput(event.tool, event.input)
-    const sensitive = isSensitiveEditInput(event.tool, event.input)
+    const allowOnce = event.allowOnce === true || isSensitiveEditInput(event.tool, event.input)
     const params: SessionRequestPermissionParams = {
       sessionId,
       title: `Allow ${event.tool}?`,
@@ -149,7 +150,7 @@ export function createAcpServer(opts: AcpServerOptions): AcpServer {
         status: 'pending',
         rawInput: event.input,
       },
-      options: sensitive
+      options: allowOnce
         ? PERMISSION_OPTIONS.filter((option) => option.optionId !== 'allow_always')
         : PERMISSION_OPTIONS,
     }
@@ -175,7 +176,7 @@ export function createAcpServer(opts: AcpServerOptions): AcpServer {
     const timeoutMs = opts.permissionTimeoutMs ?? PERMISSION_TIMEOUT_MS
     const wait = opts.wait ?? defaultWait
     const answer = await racePermission(request(req), wait(timeoutMs), signal)
-    const resolved = sensitive && answer === 'allow_always' ? 'allow' : answer
+    const resolved = allowOnce && answer === 'allow_always' ? 'allow' : answer
     answered.set(event.id, resolved)
     return resolved
   }

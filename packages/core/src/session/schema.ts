@@ -75,6 +75,7 @@ const MIGRATIONS: Array<{ version: number; sql: string }> = [
   { version: 10, sql: SESSION_HOST_STATE_SQL },
   { version: 11, sql: PENDING_RESET_SHA_SQL },
   { version: 12, sql: MESSAGE_PARENT_SQL },
+  { version: 13, sql: readFileSync(join(import.meta.dir, '../migrations/013_external_file_approvals.sql'), 'utf8') },
 ]
 
 function currentSchemaVersion(db: Database): number {

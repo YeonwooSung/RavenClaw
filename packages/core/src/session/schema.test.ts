@@ -51,13 +51,13 @@ function expectPendingResetColumn(db: Database): void {
 }
 
 describe('applyMigrations', () => {
-  test('fresh db reaches schema_version 12 with mail and lock tables', () => {
+  test('fresh db reaches schema_version 13 with mail and lock tables', () => {
     const db = new Database(':memory:')
     applyMigrations(db)
     const version = db.query("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
       value: string
     }
-    expect(version.value).toBe('12')
+    expect(version.value).toBe('13')
     const tables = db
       .query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
       .all() as Array<{ name: string }>
@@ -73,14 +73,14 @@ describe('applyMigrations', () => {
     db.close()
   })
 
-  test('is idempotent when already at version 12', () => {
+  test('is idempotent when already at version 13', () => {
     const db = new Database(':memory:')
     applyMigrations(db)
     applyMigrations(db)
     const version = db.query("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
       value: string
     }
-    expect(version.value).toBe('12')
+    expect(version.value).toBe('13')
     expectJobColumns(db)
     expectStreamEvents(db)
     expectHostStateColumns(db)
@@ -88,13 +88,13 @@ describe('applyMigrations', () => {
     db.close()
   })
 
-  test('fresh db reaches schema_version 12 with pending_asks', () => {
+  test('fresh db reaches schema_version 13 with pending_asks', () => {
     const db = new Database(':memory:')
     applyMigrations(db)
     const version = db.query("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
       value: string
     }
-    expect(version.value).toBe('12')
+    expect(version.value).toBe('13')
     const names = (
       db.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>
     ).map((row) => row.name)
@@ -121,7 +121,7 @@ describe('applyMigrations', () => {
     const version = db.query("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
       value: string
     }
-    expect(version.value).toBe('12')
+    expect(version.value).toBe('13')
     const kept = db.query("SELECT id FROM deliveries WHERE id = 'discord:abc'").get() as {
       id: string
     } | null
@@ -150,7 +150,7 @@ describe('applyMigrations', () => {
     const version = db.query("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
       value: string
     }
-    expect(version.value).toBe('12')
+    expect(version.value).toBe('13')
     expect(messageColumns(db)).toContain('read_mtime_ms')
     expectJobColumns(db)
     expectStreamEvents(db)
@@ -174,7 +174,7 @@ describe('applyMigrations', () => {
     const version = db.query("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
       value: string
     }
-    expect(version.value).toBe('12')
+    expect(version.value).toBe('13')
     expectJobColumns(db)
     expectStreamEvents(db)
     expectHostStateColumns(db)
@@ -198,7 +198,7 @@ describe('applyMigrations', () => {
     const version = db.query("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
       value: string
     }
-    expect(version.value).toBe('12')
+    expect(version.value).toBe('13')
     expectJobColumns(db)
     expectStreamEvents(db)
     expectHostStateColumns(db)
@@ -223,7 +223,7 @@ describe('applyMigrations', () => {
     const version = db.query("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
       value: string
     }
-    expect(version.value).toBe('12')
+    expect(version.value).toBe('13')
     expectStreamEvents(db)
     expectJobColumns(db)
     expectHostStateColumns(db)
@@ -249,7 +249,7 @@ describe('applyMigrations', () => {
     const version = db.query("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
       value: string
     }
-    expect(version.value).toBe('12')
+    expect(version.value).toBe('13')
     expect(sessionColumns(db)).toContain('last_end_json')
     expect(sessionColumns(db)).toContain('job_error')
     expect(sessionColumns(db)).toContain('followup_text')
@@ -257,13 +257,13 @@ describe('applyMigrations', () => {
     db.close()
   })
 
-  test('fresh db reaches schema_version 12 with pending_reset_sha', () => {
+  test('fresh db reaches schema_version 13 with pending_reset_sha', () => {
     const db = new Database(':memory:')
     applyMigrations(db)
     const version = db.query("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
       value: string
     }
-    expect(version.value).toBe('12')
+    expect(version.value).toBe('13')
     expectPendingResetColumn(db)
     expectHostStateColumns(db)
     db.close()
@@ -303,7 +303,7 @@ describe('applyMigrations', () => {
     const version = db.query("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
       value: string
     }
-    expect(version.value).toBe('12')
+    expect(version.value).toBe('13')
     const row = db.query('SELECT pending_reset_sha FROM sessions WHERE id = ?').get('s1') as {
       pending_reset_sha: string | null
     }
@@ -346,7 +346,7 @@ describe('applyMigrations', () => {
     const version = db.query("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
       value: string
     }
-    expect(version.value).toBe('12')
+    expect(version.value).toBe('13')
     expect(messageColumns(db)).toContain('parent_id')
     expect(sessionColumns(db)).toContain('leaf_id')
     const rows = db

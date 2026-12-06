@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import type { PermissionDecision, PermissionRule } from '../types'
+import type { ExternalFile, PermissionDecision, PermissionRule } from '../types'
 import { isPlanFilePath } from '../tools/plan-file'
 import { runPermissionHooks } from './hooks'
 import { isInTreePath, isMutatingTool } from './modes'
@@ -27,7 +27,7 @@ export async function decidePermission(opts: DecidePermissionOpts): Promise<Perm
   if (opts.hooks) {
     const hooked = await runPermissionHooks(opts.hooks, { name: opts.name, input: opts.input })
     if (hooked?.behavior === 'deny') return hooked
-    if (hooked?.behavior === 'allow' && leftover.behavior === 'ask') leftover = hooked
+    if (hooked?.behavior === 'allow' && leftover.behavior === 'ask' && !leftover.externalFiles) leftover = hooked
   }
 
   if (
@@ -41,6 +41,12 @@ export async function decidePermission(opts: DecidePermissionOpts): Promise<Perm
       reason: 'mode',
       message: 'plan mode: mutating tools are denied until ExitPlanMode',
     }
+  }
+
+  if (leftover.behavior === 'ask' && leftover.externalFiles) {
+    return opts.mode === 'dontAsk'
+      ? { behavior: 'deny', reason: 'mode', message: 'external file access requires explicit approval' }
+      : leftover
   }
 
   if (leftover.behavior === 'ask') {
@@ -81,6 +87,15 @@ export async function decidePermission(opts: DecidePermissionOpts): Promise<Perm
     return { behavior: 'deny', reason: 'mode', message: leftover.message }
   }
   return leftover
+}
+
+export function verifyExternalFileApproval(decision: PermissionDecision, approved: readonly ExternalFile[]): void {
+  if (decision.behavior === 'deny') throw new Error(decision.message)
+  const files = decision.behavior === 'ask' ? decision.externalFiles : undefined
+  if (!files || files.length !== approved.length || !approved.every((file) =>
+    files.some((other) => file.path === other.path && file.target === other.target))) {
+    throw new Error('external file target changed; request approval again')
+  }
 }
 
 function isAcceptEditsPromote(

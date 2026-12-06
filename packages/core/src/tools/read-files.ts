@@ -1,6 +1,6 @@
 import { realpathSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
-import type { Message, Turn } from '../types'
+import type { Message, ToolContext, Turn } from '../types'
 import { assertInsideWorkspace } from './workspace-fs'
 
 export function recordReadFile(turn: Turn, path: string, mtimeMs: number): void {
@@ -10,7 +10,7 @@ export function recordReadFile(turn: Turn, path: string, mtimeMs: number): void 
 }
 
 export function stampReadMtime(
-  turn: Turn,
+  { turn, externalFiles }: ToolContext,
   toolName: string,
   input: unknown,
   msg: Extract<Message, { role: 'tool' }>,
@@ -18,6 +18,16 @@ export function stampReadMtime(
   if (toolName !== 'Read' || !msg.ok) return
   const path = (input as { path?: unknown } | undefined)?.path
   if (typeof path !== 'string' || path.length === 0) return
+  const external = externalFiles?.find((file) => file.path === resolve(turn.cwd, path))
+  if (external) {
+    if (msg.blocks.some((block) => block.type === 'text' && block.text.startsWith('Read failed:'))) return
+    const recorded = turn.readFileMtimes?.get(external.target)
+    if (recorded !== undefined) {
+      msg.readMtimeMs = recorded
+      msg.externalReadPath = external.target
+    }
+    return
+  }
   const recorded = lookupReadMtime(turn, resolve(turn.cwd, path), path)
   if (recorded !== undefined) msg.readMtimeMs = recorded
 }
@@ -31,6 +41,29 @@ export function markReadPath(turn: Turn, path: string): void {
     mtimeMs = Date.now()
   }
   recordReadFile(turn, path, mtimeMs)
+}
+
+export function isApprovedExternalFile(ctx: ToolContext, path: string): boolean {
+  return ctx.externalFiles?.some((file) => file.target === path) === true
+}
+
+export function markToolFileRead(ctx: ToolContext, path: string, mtimeMs?: number): void {
+  if (!isApprovedExternalFile(ctx, path)) {
+    markReadPath(ctx.turn, path)
+    return
+  }
+  const recorded = mtimeMs ?? statSync(path, { throwIfNoEntry: false })?.mtimeMs
+  if (recorded !== undefined) recordReadFile(ctx.turn, path, recorded)
+}
+
+export function wasToolFileRead(ctx: ToolContext, resolved: string, candidate: string): boolean {
+  if (isApprovedExternalFile(ctx, resolved)) return ctx.turn.readFileMtimes?.has(resolved) === true
+  return wasRead(ctx.turn.readFiles, resolved, candidate)
+}
+
+export function isToolFileStale(ctx: ToolContext, resolved: string, candidate: string): boolean {
+  if (!isApprovedExternalFile(ctx, resolved)) return isStaleSinceRead(ctx.turn, resolved, candidate)
+  return statSync(resolved, { throwIfNoEntry: false })?.mtimeMs !== ctx.turn.readFileMtimes?.get(resolved)
 }
 
 export function wasRead(readFiles: Set<string>, resolved: string, candidate: string): boolean {
@@ -79,7 +112,7 @@ export function forgetReadsNotInTail(turn: Turn, messages: Message[]): void {
       const path = pending.get(msg.toolUseId)
       if (path === undefined) continue
       if (textOf(msg).startsWith('[cleared ')) continue
-      evidenced.add(resolve(turn.cwd, path))
+      evidenced.add(msg.externalReadPath ?? resolve(turn.cwd, path))
     }
   }
 

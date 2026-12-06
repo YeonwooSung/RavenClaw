@@ -1,10 +1,11 @@
-import { closeSync, openSync, readSync } from 'node:fs'
+import { closeSync, readSync } from 'node:fs'
 import { extname, resolve } from 'node:path'
 import type { Tool, ToolContext } from '../types'
 import { parseWithSchema } from './parse'
 import { formatNotebookRead, parseNotebook } from './notebook-format'
 import { extractOfficeText, type OfficeExt } from './read-extract'
-import { markReadPath } from './read-files'
+import { isApprovedExternalFile, markToolFileRead } from './read-files'
+import { checkFilePermission } from './file-access'
 import { READ_CHAR_CAP, TRUNCATION_NOTE, sliceUtf8Lines, streamUtf8LineWindow } from './read-lines'
 import type { TerminalBackend } from './terminal-backend'
 import { createWorkspaceFs } from './workspace-fs'
@@ -41,7 +42,7 @@ export function createReadTool(backend?: TerminalBackend): Tool<ReadInput, strin
   return {
     name: 'Read',
     description:
-      'Read a utf-8 text file or a small image (png/jpeg/gif/webp, ≤ 512000 bytes). path is resolved relative to the turn cwd. offset is a 1-based line number; limit is the maximum number of lines to return. Binary files (NUL in the first 8 KiB) are rejected. Output is capped around 100000 characters. Exempt from disk persist.',
+      'Read a utf-8 text file or a small image (png/jpeg/gif/webp, ≤ 512000 bytes). path is resolved relative to the turn cwd; local files outside the workspace require explicit approval. offset is a 1-based line number; limit is the maximum number of lines to return. Binary files (NUL in the first 8 KiB) are rejected. Output is capped around 100000 characters. Exempt from disk persist.',
     inputSchema,
     parse(input: unknown) {
       return parseWithSchema<ReadInput>(inputSchema, input)
@@ -55,20 +56,23 @@ export function createReadTool(backend?: TerminalBackend): Tool<ReadInput, strin
     interruptBehavior() {
       return 'block'
     },
-    async checkPermissions() {
-      return { behavior: 'allow', reason: 'mode' }
+    async checkPermissions(input, ctx) {
+      return checkFilePermission([input.path], ctx, backend, { behavior: 'allow', reason: 'mode' })
     },
     async execute(input: ReadInput, ctx: ToolContext) {
       if (ctx.signal.aborted) throw abortError()
-      const resolved = resolve(ctx.turn.cwd, input.path)
+      const candidate = resolve(ctx.turn.cwd, input.path)
       const fs = createWorkspaceFs({
         cwd: ctx.turn.cwd,
         exec: backend,
         signal: ctx.signal,
+        ...(ctx.externalFiles ? { externalFiles: ctx.externalFiles } : {}),
       })
 
       let stat
+      let resolved: string
       try {
+        resolved = fs.resolvePath(input.path)
         stat = await fs.stat(resolved)
       } catch (error) {
         if (error instanceof Error && error.name === 'AbortError') throw error
@@ -81,29 +85,35 @@ export function createReadTool(backend?: TerminalBackend): Tool<ReadInput, strin
       if (stat.isDir) {
         return `Read failed: path is a directory: ${input.path}`
       }
+      const recordRead = () => markToolFileRead(ctx, isApprovedExternalFile(ctx, resolved) ? resolved : candidate, stat.mtimeMs)
 
-      const mediaEarly = imageMediaType(resolved)
-      const officeEarly = officeExtOf(resolved)
+      const mediaEarly = imageMediaType(candidate)
+      const officeEarly = officeExtOf(candidate)
       if (
         backend?.kind !== 'docker' &&
         !mediaEarly &&
         !officeEarly &&
-        extname(resolved).toLowerCase() !== '.ipynb' &&
+        extname(candidate).toLowerCase() !== '.ipynb' &&
         stat.size > STREAM_AFTER
       ) {
-        let jailed: string
+        let fd: number | undefined
         try {
-          jailed = fs.realpath(resolved)
+          fd = fs.openRead(resolved)
+          const buf = Buffer.alloc(BINARY_SCAN)
+          const n = readSync(fd, buf, 0, BINARY_SCAN, 0)
+          if (containsNul(buf.subarray(0, n))) return 'Read failed: binary file (NUL in first 8 KiB)'
+          const streamed = streamUtf8LineWindow(resolved, input.offset, input.limit, fd)
+          fd = undefined // The stream closes the descriptor.
+          const text = await streamed
+          recordRead()
+          return text
         } catch (error) {
           if (error instanceof Error && error.name === 'AbortError') throw error
           const message = error instanceof Error ? error.message : String(error)
           return `Read failed: ${message}`
+        } finally {
+          if (fd !== undefined) closeSync(fd)
         }
-        if (peekHasNul(jailed)) {
-          return 'Read failed: binary file (NUL in first 8 KiB)'
-        }
-        markReadPath(ctx.turn, resolved)
-        return streamUtf8LineWindow(jailed, input.offset, input.limit)
       }
 
       if (mediaEarly || officeEarly) {
@@ -119,12 +129,12 @@ export function createReadTool(backend?: TerminalBackend): Tool<ReadInput, strin
           if (buf.length > IMAGE_BYTE_CAP) {
             return `Read failed: image too large (${buf.length} bytes)`
           }
-          markReadPath(ctx.turn, resolved)
+          recordRead()
           return `IMAGE::${mediaEarly}::${buf.toString('base64')}`
         }
         const extracted = extractOfficeText(buf, officeEarly as OfficeExt)
         if (!extracted.ok) return 'Read failed: cannot extract'
-        markReadPath(ctx.turn, resolved)
+        recordRead()
         return extracted.text.length > READ_CHAR_CAP
           ? extracted.text.slice(0, READ_CHAR_CAP) + TRUNCATION_NOTE
           : extracted.text
@@ -143,10 +153,10 @@ export function createReadTool(backend?: TerminalBackend): Tool<ReadInput, strin
         return 'Read failed: binary file (NUL in first 8 KiB)'
       }
 
-      if (extname(resolved).toLowerCase() === '.ipynb') {
+      if (extname(candidate).toLowerCase() === '.ipynb') {
         const parsed = parseNotebook(text)
         if (parsed.ok) {
-          markReadPath(ctx.turn, resolved)
+          recordRead()
           const formatted = formatNotebookRead(parsed.value)
           return formatted.length > READ_CHAR_CAP
             ? formatted.slice(0, READ_CHAR_CAP) + TRUNCATION_NOTE
@@ -154,24 +164,13 @@ export function createReadTool(backend?: TerminalBackend): Tool<ReadInput, strin
         }
       }
 
-      markReadPath(ctx.turn, resolved)
+      recordRead()
       return sliceUtf8Lines(text, input.offset, input.limit)
     },
   }
 }
 
 export const readTool: Tool<ReadInput, string> = createReadTool()
-
-function peekHasNul(path: string): boolean {
-  const fd = openSync(path, 'r')
-  try {
-    const buf = Buffer.alloc(BINARY_SCAN)
-    const n = readSync(fd, buf, 0, BINARY_SCAN, 0)
-    return containsNul(buf.subarray(0, n))
-  } finally {
-    closeSync(fd)
-  }
-}
 
 function imageMediaType(path: string): string | undefined {
   return IMAGE_MEDIA[extname(path).toLowerCase()]
