@@ -192,10 +192,10 @@ Ink status line은 모델·mode·usage·`shortSessionId`·funding·near-compact�
 - 한 줄: `${sessionId.slice(0, 8)}  ${snippet}`
 - 관련: `raven search [--all] <query>` — CLI는 기본이 이 cwd의 세션 집합
 
-### `/mode <mode>`
+### `/mode [mode]`
 
 - 분류: shared
-- 인자 없음: `usage: /mode default|acceptEdits|plan|dontAsk`
+- Ink에서 인자 없이 실행하면 현재 모드가 선택된 목록이 열린다. ↑↓로 이동하고 Enter로 적용하거나 Esc로 취소한다. OpenTUI에서는 인자 없이 실행하면 `usage: /mode default|acceptEdits|plan|dontAsk`를 표시한다.
 - `parsePermissionMode`: 소문자. `acceptedits` → `acceptEdits`, `dontask` → `dontAsk`. 그 외 `unknown mode: ${arg}`
 - `engine.setPermissionMode`: 세션 persist, liveTurn이 있으면 그 mode도 변경, volatile 시스템 라인 `Current permission mode: …`
 - `plan` 진입 시 이전 mode를 `prePlanMode`에 저장. plan에서 나가면 삭제
@@ -439,12 +439,14 @@ Ink status line은 모델·mode·usage·`shortSessionId`·funding·near-compact�
 - TUI 15s ticker가 due job을 쏜다. `/cron` 자체는 fire하지 않음
 - 관련: `raven cron …`, 툴 `CronCreate` / `CronList` / `CronDelete` / `CronSetEnabled`. cron fire는 `dontAsk`
 
-### `/queue [drop n|clear]`
+### `/queue [edit n [text]|drop n|clear]`
 
 - 분류: host-only
-- 호스트 배열. 파서: `usage: /queue [drop <n>|clear]`
+- 호스트 배열. 파서: `usage: /queue [edit <n> [text]|drop <n>|clear]`
 - 목록: `queue empty` 또는 `1. …`
 - `clear`: 비우고 `queue empty`. `drop n`: 1-based. 없으면 `unknown queue item ${n}`
+- Ink에서 `/queue edit n`은 n번째 메시지를 입력창에 불러온다. Enter로 저장하거나 Esc로 원문을 유지한다. 편집 중에는 앞선 메시지를 보내고, 편집 중인 메시지 차례에서 대기한다.
+- `/queue edit n <text>`로 대기열 순서를 유지하며 내용을 바로 바꿀 수 있다.
 - busy 중 일반 텍스트는 enqueue, notice `queued (${n})`
 - live turn: 툴 배치마다 하나 drain, status `queued: ${preview}`
 - 턴 종료 후 leftover는 다음 `runTurn`. leftover steer가 큐보다 앞선다

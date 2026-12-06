@@ -31,9 +31,12 @@ import { parseBangLine, runBangCommand } from './bash-line'
 import { appendPrompt } from './prompt-history'
 import { expandMentions } from './mentions'
 import {
+  beginQueueEdit,
+  clearQueue,
   createMessageQueue,
   dequeue,
   enqueue,
+  finishQueueEdit,
   formatQueue,
   parseQueueArg,
   removeAt,
@@ -426,13 +429,24 @@ export async function runOpenTuiApp(
             continue
           }
           if (action.action === 'clear') {
-            queue.items.length = 0
+            clearQueue(queue)
             write('queue empty\n')
             continue
           }
           if (action.action === 'drop') {
             const removed = removeAt(queue, action.index - 1)
             write(`${removed === undefined ? `unknown queue item ${action.index}` : formatQueue(queue)}\n`)
+            continue
+          }
+          if (action.action === 'edit') {
+            if (action.text === undefined) {
+              write('usage: /queue edit <n> <text>\n')
+            } else if (beginQueueEdit(queue, action.index - 1) === undefined) {
+              write(`unknown queue item ${action.index}\n`)
+            } else {
+              finishQueueEdit(queue, action.text)
+              write(`${formatQueue(queue)}\n`)
+            }
             continue
           }
           write(`${formatQueue(queue)}\n`)

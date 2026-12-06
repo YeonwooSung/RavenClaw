@@ -248,7 +248,12 @@ Ink is the default. OpenTUI is `--tui opentui`.
 When you exit, Raven prints the `raven resume <session-id>` command for the
 session you had open.
 On an interactive ANSI terminal, Ink uses the alternate screen and repaints
-changed rows. Use the transcript keys below to navigate while it is open.
+changed rows.
+
+With Bun 1.3.11 or newer, assistant Markdown renders as styled headings, lists,
+links, tables, and code blocks. Tool output appears beneath the tool name and
+status. Bash shows a short live preview in the conversation and its active
+output in `/logs`.
 
 In Ink, type `/` to browse commands. Use ↑↓ to select, Tab to complete, and
 Enter to submit. Use Ctrl+J to insert a newline, ←→ to move the cursor, and
@@ -258,8 +263,9 @@ Ctrl+A / Ctrl+E to jump to the start or end of a line.
   past the newest entry restores the draft.
 - Ctrl+R searches prompt history. Enter recalls the match into the composer,
   and Escape returns to the draft.
-- Page Up / Page Down scroll the transcript or the active panel. Ctrl+L
-  returns to live output.
+- Scroll the mouse wheel over the conversation to read earlier messages. Page Up /
+  Page Down scroll the transcript or the active panel. Scroll to the bottom or
+  press Ctrl+L to follow live output again.
 - Ctrl+F searches the current transcript. ↑↓ moves between matches, Enter
   advances, and Escape returns to the draft at the last match.
 - Shift+↑↓ selects a transcript row. Ctrl+O expands or collapses a compact
@@ -294,7 +300,7 @@ the shell.
 | `/compact` | Compact the conversation |
 | `/cost` | Token and USD estimate |
 | `/search [ --all] <q>` | FTS5 search |
-| `/mode <mode>` | `default` \| `acceptEdits` \| `plan` \| `dontAsk` |
+| `/mode [mode]` | In Ink, use ↑↓ and Enter to choose a mode, or pass `default`, `acceptEdits`, `plan`, or `dontAsk` directly |
 | `/model [id]` | Show or set model for the next turn (reloads window, prices, thinking) |
 | `/title <name>` | Session title |
 | `/learn` | Ask the model to write a skill from this session |
@@ -308,7 +314,7 @@ the shell.
 | `/pr [title]` | Open or update a draft PR from the session shadow (default off) |
 | `/diff` | Uncommitted + staged git diff |
 | `/steer <text>` | Inject into the live turn |
-| `/queue [drop n\|clear]` | Next-turn message queue |
+| `/queue [edit n [text]\|drop n\|clear]` | List queued messages. In Ink, `/queue edit n` opens message `n` in the composer. Enter saves and Esc cancels. |
 | `/loop <n> <prompt>` | Repeat a prompt n times (max 20). `/loop` status, `/loop stop` |
 | `/tasks [kill <id>]` | Background Bash / Agent tasks |
 | `/cron [add\|rm\|on\|off]` | Local scheduled jobs |

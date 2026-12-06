@@ -820,6 +820,33 @@ describe('runOpenTuiApp', () => {
     expect(written.join('')).not.toContain('cleared session')
   })
 
+  test('/queue edit replaces a pending prompt in place', async () => {
+    let finishTurn!: () => void
+    let finishQueue!: () => void
+    const activeTurn = new Promise<void>((resolve) => { finishTurn = resolve })
+    const queueFinished = new Promise<void>((resolve) => { finishQueue = resolve })
+    const submitted: string[] = []
+    const engine = fakeEngine(makeSession(), async function* (text) {
+      submitted.push(text)
+      if (submitted.length === 1) await activeTurn
+      if (submitted.length === 3) finishQueue()
+      return { reason: 'completed' }
+    })
+    const input = async function* () {
+      yield '/loop 1 active prompt'
+      yield 'pending prompt'
+      yield 'last prompt'
+      yield '/queue edit 1 revised prompt'
+      finishTurn()
+      await queueFinished
+      yield '/quit'
+    }
+    const written: string[] = []
+    expect(await runOpenTuiApp(fakeRuntime(engine), { input: input(), write: (chunk) => written.push(chunk) })).toBe(0)
+    expect(written.join('')).toContain('1. revised prompt\n2. last prompt')
+    expect(submitted).toEqual(['active prompt\n\n[loop 1/1]', 'revised prompt', 'last prompt'])
+  })
+
   test('/model prints or persists the session model', async () => {
     const session = makeSession({ model: 'dummy' })
     const store = fakeStore([session])

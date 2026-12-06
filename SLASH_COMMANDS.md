@@ -103,7 +103,7 @@ These are **not** slash names. They live on the Ink input handler (`app.tsx`). O
 | Empty submit | On macOS only, `readClipboardImage` (`osascript` PNG). If a PNG is on the clipboard, `runTurn('')` with that image. Otherwise the submit is ignored. Not applied on Linux/Windows. Clipboard is **not** attached to non-empty prompts. |
 | Mid-turn typed text | `runTurn` sees `busy` / `turnBusy` and `enqueue`s the text. Notice: `queued (n)` where `n` is the new queue length. |
 | Mid-turn `/steer <text>` | Shared: `engine.enqueueSteer`. Injected on the **next tool round**, not as a new user turn. |
-| Mid-turn `/queue` | Host-only: list / drop / clear the same FIFO that mid-turn text uses. |
+| Mid-turn `/queue` | Host-only: list, edit, drop, or clear queued text. |
 
 Second-abort gate (`createSecondAbortGate`, window 3 000 ms):
 
@@ -235,14 +235,14 @@ Related CLI: `raven search [--all] <query>` (CLI default is this cwd’s session
 
 ---
 
-### `/mode <mode>`
+### `/mode [mode]`
 
 - **Aliases:** none
 - **Kind:** shared
 - **When:** idle or mid-turn (writes the live turn’s mode too)
-- **Usage:** `/mode default|acceptEdits|plan|dontAsk`
+- **Usage:** `/mode [default|acceptEdits|plan|dontAsk]`
 
-No arg: `usage: /mode default|acceptEdits|plan|dontAsk`
+In Ink, `/mode` opens a picker with the current mode selected. Use ↑↓ to move, Enter to apply, and Esc to cancel. OpenTUI prints `usage: /mode default|acceptEdits|plan|dontAsk` when called without an argument.
 
 `parsePermissionMode` (case-insensitive):
 
@@ -859,17 +859,19 @@ Related CLI: `raven cron [list|add|rm|on|off|tick|watch]`. `tick`/`watch` are **
 
 ---
 
-### `/queue [drop n|clear]`
+### `/queue [edit n [text]|drop n|clear]`
 
 - **Aliases:** none
 - **Kind:** host-only
 - **When:** idle or mid-turn (edits the in-memory FIFO)
 
-`parseQueueArg` usage: `usage: /queue [drop <n>|clear]`
+`parseQueueArg` usage: `usage: /queue [edit <n> [text]|drop <n>|clear]`
 
 | Arg | Action |
 |---|---|
 | missing / empty / `list` | print the queue |
+| `edit <n>` | Ink opens the 1-based message in the composer. Enter saves and Esc keeps the original. |
+| `edit <n> <text>` | Replace the 1-based message in place. |
 | `clear` | empty the array; notice `queue empty` |
 | `drop <n>` | 1-based index; reprint the queue or `unknown queue item <n>` |
 | extra tokens / bad n | usage error |
@@ -890,6 +892,8 @@ Sinks:
 
 - `drainQueued` mid-turn (one item per tool batch)
 - After the turn, if no leftover steering
+
+While an Ink edit is open, the queue can send earlier messages and waits when it reaches the message being edited.
 
 There is no `/queue add` verb; enqueue happens by submitting text mid-turn.
 
@@ -1113,7 +1117,7 @@ Ink: `exit()`. OpenTUI: return code `0` from `runOpenTuiApp`. Both hosts close t
 
 Not in `SLASH_COMMANDS`. Parse still returns `{ type: 'command', name }`. Shared dispatch notices `unknown command: /<name>`. Host-only default branches use the same string if a new host-only name is forgotten.
 
-A line that does not match `^/(\S+)(?:\s+([\s\S]+))?$` (for example `/` or `/mode ` with only trailing spaces) is a **prompt**, not an unknown command.
+A line that does not match `^/(\S+)(?:\s+([\s\S]+))?$` after trimming (for example `/`) is a **prompt**, not an unknown command.
 
 ---
 

@@ -27,11 +27,15 @@ export function PanelViewport(props: {
   return (
     <Box flexDirection="column">
       <Text bold color="cyan" wrap="truncate-end">{panel.title}{position}</Text>
-      {page.lines.map((line, index) => (
-        <Text key={index} inverse={page.start + index === panel.selected || line.startsWith('>')} wrap="truncate-end">
-          {line || ' '}
-        </Text>
-      ))}
+      {page.lines.map((line, index) => {
+        const selected = page.start + index === panel.selected
+        const prefix = panel.selected === undefined ? '' : selected ? '› ' : '  '
+        return (
+          <Text key={index} inverse={selected || line.startsWith('>')} wrap="truncate-end">
+            {prefix}{line || ' '}
+          </Text>
+        )
+      })}
     </Box>
   )
 }

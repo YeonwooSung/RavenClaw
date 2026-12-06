@@ -24,7 +24,7 @@ describe('terminal frames', () => {
     terminal.on('data', (chunk) => chunks.push(chunk.toString()))
     const frame = openTerminalFrame(terminal as unknown as NodeJS.WriteStream, true)
     try {
-      expect(chunks).toEqual(['\x1b[?1049h\x1b[?25l'])
+      expect(chunks).toEqual(['\x1b[?1049h\x1b[?25l\x1b[?1006h\x1b[?1000h'])
       const painted = new Promise<void>((resolve) => terminal.once('data', () => resolve()))
       frame.stdout.write('intermediate')
       frame.stdout.write('final\nfooter')
@@ -48,7 +48,7 @@ describe('terminal frames', () => {
       frame.close()
       await Bun.sleep(32)
       expect(chunks).toHaveLength(4)
-      expect(chunks.at(-1)).toBe('\x1b[0m\x1b[?1049l\x1b[?25h')
+      expect(chunks.at(-1)).toBe('\x1b[?1000l\x1b[?1006l\x1b[0m\x1b[?1049l\x1b[?25h')
       expect(chunks.join('')).not.toContain('\x1b[2J')
     } finally {
       frame.close()

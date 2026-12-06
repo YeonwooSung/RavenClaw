@@ -37,6 +37,7 @@ import { fireCronJob } from './cron-fire'
 import { createLiveEventBatch } from './live-event-batch'
 import {
   compactPolicyFromConfig,
+  PERMISSION_MODES,
   resumeRuntime,
   type CliRuntime,
 } from './engine'
@@ -49,9 +50,12 @@ import { appendPrompt, loadPrompts } from './prompt-history'
 import { editPrompt, movePromptLine, promptDraft, slashSuggestions } from './prompt-editor'
 import { expandMentions } from './mentions'
 import {
+  beginQueueEdit,
+  clearQueue,
   createMessageQueue,
   dequeue,
   enqueue,
+  finishQueueEdit,
   formatQueue,
   parseQueueArg,
   removeAt,
@@ -97,6 +101,15 @@ type PendingAsk = {
   reject: (error: unknown) => void
 }
 
+type Picker = { kind: 'resume'; sessions: SessionRecord[] } | { kind: 'mode' }
+
+const MODE_DESCRIPTIONS: Record<PermissionMode, string> = {
+  default: 'Ask when approval is required',
+  acceptEdits: 'Auto-approve edits in allowed directories',
+  plan: 'Plan with workspace edits blocked',
+  dontAsk: 'Deny requests that still need approval',
+}
+
 export function App(props: AppProps) {
   const { exit } = useApp()
   const { stdin, internal_eventEmitter } = useStdin()
@@ -127,6 +140,7 @@ export function App(props: AppProps) {
   const [rows, setRows] = useState<TranscriptRow[]>(() => rowsFromMessages(props.initialMessages ?? []))
   const rowsRef = useRef(rows)
   const [draft, setDraft] = useState(promptDraft)
+  const [queueDraft, setQueueDraft] = useState<ReturnType<typeof promptDraft>>()
   const [historySearch, setHistorySearch] = useState<{ query: string; index: number }>()
   const [find, setFind] = useState<{ draft: ReturnType<typeof promptDraft>; index: number }>()
   const [commandIndex, setCommandIndex] = useState(0)
@@ -150,7 +164,7 @@ export function App(props: AppProps) {
   const [funding, setFunding] = useState<Funding>(props.runtime.engine.session.funding)
   const [ask, setAsk] = useState<PermissionAsk | undefined>(undefined)
   const [permissionOffset, setPermissionOffset] = useState(0)
-  const [picker, setPicker] = useState<SessionRecord[] | undefined>(undefined)
+  const [pendingPicker, setPicker] = useState<Picker>()
   const [pickerIndex, setPickerIndex] = useState(0)
   const [todos, setTodos] = useState<TodoItem[]>(
     () => props.runtime.engine.session.todos ?? loadTodos(props.runtime.cwd),
@@ -470,11 +484,11 @@ export function App(props: AppProps) {
           else if (!followupRan) {
             const queued = takeQueued()
             if (queued !== undefined) void runTurn(queued)
-            else if (advanceLoop) {
+            else if (queueRef.current.items.length === 0 && advanceLoop) {
               const looped = takeLoopTurn(loopRef.current)
               loopRef.current = looped.next
               if (looped.prompt !== undefined) void runTurn(looped.prompt)
-            } else {
+            } else if (queueRef.current.items.length === 0) {
               loopRef.current = null
               void runtime.store.peekAgentMail(engine.session.id).then((mail) => {
                 if (ownsView() && mail.length > 0) void runTurn('[mailbox]')
@@ -552,6 +566,11 @@ export function App(props: AppProps) {
           return
         }
         void runTurn(parsed.text)
+        return
+      }
+      if (parsed.name === 'mode' && parsed.arg === undefined) {
+        setPickerIndex(PERMISSION_MODES.indexOf(runtimeRef.current.engine.session.permissionMode))
+        setPicker({ kind: 'mode' })
         return
       }
       void dispatchSharedSlash(parsed, {
@@ -699,23 +718,38 @@ export function App(props: AppProps) {
           }
           case 'queue': {
             const action = parseQueueArg(parsed.arg)
+            const queue = queueRef.current
             if (action.action === 'error') {
               setNotice(action.message)
               return
             }
             if (action.action === 'clear') {
-              queueRef.current.items.length = 0
+              clearQueue(queue)
               setQueuedCount(0)
               setNotice('queue empty')
               return
             }
             if (action.action === 'drop') {
-              const removed = removeAt(queueRef.current, action.index - 1)
-              setQueuedCount(queueRef.current.items.length)
-              setNotice(removed === undefined ? `unknown queue item ${action.index}` : formatQueue(queueRef.current))
+              const removed = removeAt(queue, action.index - 1)
+              setQueuedCount(queue.items.length)
+              setNotice(removed === undefined ? `unknown queue item ${action.index}` : formatQueue(queue))
               return
             }
-            setNotice(formatQueue(queueRef.current))
+            if (action.action === 'edit') {
+              const text = beginQueueEdit(queue, action.index - 1)
+              if (text === undefined) {
+                setNotice(`unknown queue item ${action.index}`)
+              } else if (action.text !== undefined) {
+                finishQueueEdit(queue, action.text)
+                setNotice(formatQueue(queue))
+              } else {
+                setQueueDraft(promptDraft(text))
+                setNotice(undefined)
+              }
+              return
+            }
+            const list = formatQueue(queue)
+            setNotice(queue.items.length > 0 ? `${list}\nEdit with /queue edit <n>` : list)
             return
           }
           case 'bash': {
@@ -744,7 +778,7 @@ export function App(props: AppProps) {
                   setNotice('no sessions to resume')
                   return
                 }
-                setPicker(sessions)
+                setPicker({ kind: 'resume', sessions })
                 setPickerIndex(0)
               })
             return
@@ -823,8 +857,19 @@ export function App(props: AppProps) {
     }
   }, [])
 
+  const picker = askUserRef.current ? undefined : pendingPicker
+  const pickerPanel: SessionPanel | undefined = picker?.kind === 'mode' ? {
+    key: 'mode',
+    title: 'Permission mode',
+    lines: PERMISSION_MODES.map((option) =>
+      `${option}${option === mode ? ' (current)' : ''} · ${MODE_DESCRIPTIONS[option]}`),
+    selected: pickerIndex,
+  } : picker?.kind === 'resume' ? {
+    key: 'resume', title: 'Resume session', lines: picker.sessions.map(resumePickerLabel), selected: pickerIndex,
+  } : undefined
   const promptActive = !ask && !picker
-  const suggestions = promptActive && !askUserRef.current && !historySearch && !find && !menuDismissed
+  const activeQueueDraft = !ask && !askUserRef.current ? queueDraft : undefined
+  const suggestions = promptActive && !askUserRef.current && !queueDraft && !historySearch && !find && !menuDismissed
     ? slashSuggestions(draft.text)
     : []
   const selectedCommand = suggestions[commandIndex]
@@ -876,8 +921,8 @@ export function App(props: AppProps) {
     if (askUserRef.current) {
       const question = formatAskUserDialog(askUserRef.current.input)
       panel = { key: question, title: 'Question', lines: wrapDisplayText(question, size.columns) }
-    } else if (picker) {
-      panel = { key: 'resume', title: 'Resume session', lines: picker.map(resumePickerLabel), selected: pickerIndex }
+    } else if (pickerPanel) {
+      panel = pickerPanel
     } else if (diffOpen && (diffLines || diffView)) {
       sidePanel = 'diff'
       const lines = diffLines ?? (diffView ? formatDiffPanel(diffView, diffSelected) : [])
@@ -908,26 +953,55 @@ export function App(props: AppProps) {
   const match = matches[matchIndex]
   const matchRow = match && rows[match.row]
   const visibleExpandedIds = matchRow?.kind === 'tool' ? new Set([...expandedIds, matchRow.id]) : expandedIds
-  const currentTranscript = showTranscript
-    ? transcriptPage({ rows, columns: transcriptColumns, height: viewportHeight, anchor: match ?? transcriptAnchor, expandedIds: visibleExpandedIds })
-    : undefined
+  const transcriptOptions = { rows, columns: transcriptColumns, height: viewportHeight, expandedIds: visibleExpandedIds }
+  const currentTranscript = showTranscript ? transcriptPage({ ...transcriptOptions, anchor: match ?? transcriptAnchor }) : undefined
   const showTerminalPane = sidePanel === 'terminal'
   const terminalFocused = showTerminalPane && sideFocused && !findDraft && terminalScreen?.exitCode === undefined
   useLayoutEffect(() => {
     if (showTerminalPane && viewportHeight > 1) terminal.current?.resize(panelColumns, viewportHeight - 1)
   }, [panelColumns, showTerminalPane, terminal, viewportHeight])
 
-  // Forward the original byte sequences for shell key handling and pasted input.
-  const terminalConsumed = useRef(false)
+  const scrollTranscript = (column: number, row: number, distance: number) => {
+    const viewport = viewportNode.current?.yogaNode
+    if (!currentTranscript || !viewport || findDraft || column < 1 || column > transcriptColumns) return
+    const top = viewport.getComputedTop()
+    if (row <= top || row > top + viewport.getComputedHeight()) return
+    setSelectedIndex(undefined)
+    setTranscriptAnchor((anchor) => transcriptPage({ ...transcriptOptions, anchor }).scroll(distance))
+  }
+
+  // Read mouse reports and forward shell input before Ink interprets key sequences.
+  const rawInputConsumed = useRef(false)
   const terminalFocusRef = useRef(terminalFocused)
-  useLayoutEffect(() => { terminalFocusRef.current = terminalFocused }, [terminalFocused])
+  const scrollTranscriptRef = useRef(scrollTranscript)
+  useLayoutEffect(() => {
+    terminalFocusRef.current = terminalFocused
+    scrollTranscriptRef.current = scrollTranscript
+  })
   useEffect(() => {
+    let pendingMouse = ''
     const routeInput = (chunk: string | Buffer) => {
-      terminalConsumed.current = false
+      rawInputConsumed.current = false
+      const raw = String(chunk)
+      const input = (pendingMouse + raw).replace(/\x1b\[<(\d+);(\d+);(\d+)([Mm])/g, (_, button, column, row, action) => {
+        const wheel = Number(button) & ~28 // Shift, Alt and Ctrl modifier bits.
+        if (action === 'M' && (wheel === 64 || wheel === 65)) {
+          scrollTranscriptRef.current(Number(column), Number(row), wheel === 64 ? -3 : 3)
+        }
+        return ''
+      })
+      const partial = input.match(/\x1b\[(?:<[\d;]*)?$/)?.[0] ?? ''
+      pendingMouse = ''
+      if (input !== raw || partial) {
+        const keyboard = input.slice(0, input.length - partial.length)
+        if (keyboard) internal_eventEmitter.emit('input', keyboard)
+        pendingMouse = partial
+        rawInputConsumed.current = true
+        return
+      }
       const shell = terminal.current
       if (!shell || !terminalFocusRef.current || askRef.current || askUserRef.current) return
-      terminalConsumed.current = true
-      const input = String(chunk)
+      rawInputConsumed.current = true
       if (input === '\x07') setSideFocused(false)
       else if (input === '\x1b[5;2~' || input === '\x1b[6;2~') shell.scroll(input === '\x1b[5;2~' ? -1 : 1)
       else shell.write(input)
@@ -938,18 +1012,18 @@ export function App(props: AppProps) {
 
   const handleInput = (input: string, key: Key) => {
     lastActivityAtRef.current = Date.now()
-    if (terminalConsumed.current) return
+    if (rawInputConsumed.current) return
     if (key.ctrl && input === 'c') {
       exit()
       return
     }
 
-    if (key.ctrl && input === 'g' && (split || showTerminalPane) && !findDraft && !askRef.current) {
+    if (key.ctrl && input === 'g' && (split || showTerminalPane) && !queueDraft && !findDraft && !askRef.current) {
       setSideFocused((focused) => !focused)
       return
     }
 
-    if (key.ctrl && input === 'f' && showTranscript && !askRef.current && !askUserRef.current) {
+    if (key.ctrl && input === 'f' && showTranscript && !queueDraft && !askRef.current && !askUserRef.current) {
       setHistorySearch(undefined)
       setFind((current) => current ?? { draft: promptDraft(), index: 0 })
       return
@@ -981,8 +1055,8 @@ export function App(props: AppProps) {
       const direction = key.pageUp ? -1 : 1
       if (panel && currentPanel && (!split || sideFocused)) {
         const step = Math.max(1, currentPanel.length - 1)
-        if (picker && panel.selected !== undefined) {
-          setPickerIndex((i) => Math.max(0, Math.min(picker.length - 1, i + direction * step)))
+        if (panel === pickerPanel) {
+          setPickerIndex((i) => Math.max(0, Math.min(panel.lines.length - 1, i + direction * step)))
         } else {
           const line = Math.max(0, Math.min(currentPanel.lastOffset, currentPanel.start + direction * step))
           setPanelOffset({ key: panel.key, line: sidePanel === 'logs' && line === currentPanel.lastOffset ? Infinity : line })
@@ -998,6 +1072,27 @@ export function App(props: AppProps) {
 
     if (key.ctrl && input === 'l' && currentTranscript) {
       followTranscript()
+      return
+    }
+
+    if (queueDraft && !askRef.current && !askUserRef.current) {
+      if (key.escape || key.return) {
+        const text = key.escape ? undefined : queueDraft.text.trim()
+        if (text === '') return
+        finishQueueEdit(queueRef.current, text)
+        setQueueDraft(undefined)
+        if (busyRef.current) {
+          setNotice(key.escape ? 'Queue edit canceled' : 'Queued message updated')
+        } else {
+          const queued = takeQueued()
+          if (queued !== undefined) void runTurn(queued)
+        }
+      } else if (key.upArrow || key.downArrow) {
+        const moved = movePromptLine(queueDraft, key.upArrow ? -1 : 1)
+        if (moved) setQueueDraft(moved)
+      } else {
+        setQueueDraft(editPrompt(queueDraft, input, key))
+      }
       return
     }
 
@@ -1120,19 +1215,19 @@ export function App(props: AppProps) {
       return
     }
 
-    if (picker) {
-      if (key.upArrow) {
-        setPickerIndex((i) => Math.max(0, i - 1))
-        return
-      }
-      if (key.downArrow) {
-        setPickerIndex((i) => Math.min(picker.length - 1, i + 1))
-        return
-      }
-      if (key.return) {
-        const chosen = picker[pickerIndex]
+    if (picker && pickerPanel) {
+      if (key.upArrow || key.downArrow) {
+        const direction = key.upArrow ? -1 : 1
+        setPickerIndex((i) => Math.max(0, Math.min(pickerPanel.lines.length - 1, i + direction)))
+      } else if (key.return) {
         setPicker(undefined)
-        if (chosen) void applyResume(chosen.id)
+        if (picker.kind === 'mode') {
+          const chosen = PERMISSION_MODES[pickerIndex]
+          if (chosen) submitLine(`/mode ${chosen}`)
+        } else {
+          const chosen = picker.sessions[pickerIndex]
+          if (chosen) void applyResume(chosen.id)
+        }
       }
       return
     }
@@ -1234,14 +1329,17 @@ export function App(props: AppProps) {
   const activeTodo = height >= 20 ? (todos.find((todo) => todo.status === 'in_progress') ?? todos.at(-1)) : undefined
   const hint = findDraft ? '↑↓/Enter next or previous · Esc close'
     : searching ? '↑↓ select · Enter recall · Esc close'
+    : activeQueueDraft ? 'Enter save · Esc cancel · Ctrl+J newline'
+    : picker?.kind === 'mode' ? '↑↓ select · Enter apply · Esc cancel'
+    : picker?.kind === 'resume' ? '↑↓ select · Enter resume · Esc cancel'
     : selectedCommand ? '↑↓ select · Tab complete · Esc close'
     : showTerminalPane ? (terminalFocused ? 'Ctrl+G composer · Shift+PgUp/PgDn scrollback' : 'Ctrl+G terminal · Esc hide')
     : split ? `Ctrl+G switch pane · PgUp/PgDn ${sideFocused ? (sidePanel === 'logs' ? 'logs · ←→ select' : 'changes') : 'conversation'}`
     : sidePanel === 'logs' ? '←→ select task · PgUp/PgDn scroll · Esc close'
     : currentPanel && currentPanel.lastOffset > 0 ? 'PgUp/PgDn page'
     : askUserRef.current ? 'Enter answer · Esc cancel'
-    : transcriptAnchor ? 'PgUp/PgDn scroll · Ctrl+L latest · Shift+↑↓ select'
-    : currentTranscript?.hasEarlier ? 'PgUp/PgDn scroll · Ctrl+F find · Ctrl+R history'
+    : transcriptAnchor ? 'Wheel or PgUp/PgDn · Ctrl+L latest · Shift+↑↓ select'
+    : currentTranscript?.hasEarlier ? 'Wheel or PgUp/PgDn · Ctrl+F find · Ctrl+R history'
     : `Ctrl+J newline · Ctrl+R history${busy ? ' · Esc stop' : ' · Shift+Tab permissions'}`
 
   return (
@@ -1275,7 +1373,8 @@ export function App(props: AppProps) {
             : diffOpen && diffView ? <DiffPanel view={diffView} selected={diffSelected} /> : null}
           <TodoPanel items={todos} />
           <ChildAgentList tasks={tasks} />
-          {picker ? <ResumePicker sessions={picker} index={pickerIndex} /> : null}
+          {picker?.kind === 'resume' ? <ResumePicker sessions={picker.sessions} index={pickerIndex} />
+            : pickerPanel ? <PanelViewport panel={pickerPanel} page={panelPage(pickerPanel, pickerPanel.lines.length + 1, 0)} /> : null}
         </>
       )}
       <Box flexDirection="column" flexShrink={0}>
@@ -1310,11 +1409,12 @@ export function App(props: AppProps) {
               </Text>
             </>
           ) : <PermissionDialog event={ask} />
-        ) : (
+        ) : picker?.kind === 'mode' ? null : (
           <Composer
-            draft={findDraft ?? (searching ? promptDraft(historySearch.query) : draft)}
+            draft={activeQueueDraft ?? findDraft ?? (searching ? promptDraft(historySearch.query) : draft)}
             focused={promptActive && !terminalFocused}
-            placeholder={findDraft ? 'Find in conversation' : searching ? 'Search previous prompts' : askUserRef.current ? 'Type an answer' : 'Ask Raven, or type / for commands'}
+            placeholder={activeQueueDraft ? 'Enter a message to save' : findDraft ? 'Find in conversation' : searching ? 'Search previous prompts' : askUserRef.current ? 'Type an answer' : 'Ask Raven, or type / for commands'}
+            {...(activeQueueDraft ? { label: 'Editing queued message' } : {})}
             {...(searching && height >= 10 ? { label: 'Prompt history' } : {})}
             {...(composerViewport ? { viewport: composerViewport } : {})}
           >
@@ -1353,7 +1453,7 @@ export function App(props: AppProps) {
         {ask && currentTranscript && (currentTranscript.hasEarlier || currentTranscript.hasLater) && height >= 7 ? (
           <Text dimColor wrap="truncate-end">PgUp/PgDn conversation · Ctrl+L latest</Text>
         ) : null}
-        {height >= 7 && (promptActive || currentPanel) ? (
+        {height >= 7 && (promptActive || currentPanel || picker) ? (
           <Text dimColor wrap={bounded ? 'truncate-end' : 'wrap'}>{hint}</Text>
         ) : null}
       </Box>

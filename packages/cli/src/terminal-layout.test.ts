@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { panelPage } from './session-panel'
 import { composerWindow, wrapDisplayText } from './terminal-layout'
-import { transcriptPage } from './transcript-viewport'
+import { renderTerminalMarkdown, supportsTerminalMarkdown } from './terminal-markdown'
+import { findTranscriptMatches, transcriptPage } from './transcript-viewport'
 import type { TranscriptRow } from './transcript'
 
 describe('terminal layout', () => {
@@ -44,5 +45,39 @@ describe('terminal layout', () => {
     const panel = { key: 'test', title: 'Output', lines: ['1', '2', '3', '4', '5'] }
     expect(panelPage({ ...panel, selected: 4 }, 3, 0).lines).toEqual(['4', '5'])
     expect(panelPage(panel, 5, 8).lines).toEqual(['2', '3', '4', '5'])
+  })
+
+  test.skipIf(!supportsTerminalMarkdown)('renders Markdown blocks and keeps unfinished code readable', () => {
+    const markdown = [
+      '## Summary', '', '**Bold and *italic*** with `code`.', '',
+      '- [x] built', '  - nested', '', '> quoted', '',
+      '| Name | Status |', '| --- | --- |', '| 漢 | Ready |', '',
+      '[Docs](https://example.test/docs)', '', '```ts', '  const value = 1',
+    ].join('\n')
+    const lines = renderTerminalMarkdown(markdown, 60)
+    expect(lines[0]).toEqual({ text: 'Summary', ranges: [{ start: 0, end: 7, style: { color: 'cyan', bold: true } }] })
+    const emphasis = lines.find((line) => line.text.includes('Bold and'))
+    expect(emphasis?.text).toBe('Bold and italic with code.')
+    expect(emphasis?.ranges).toContainEqual({ start: 9, end: 15, style: { bold: true, italic: true } })
+    const text = lines.map((line) => line.text).join('\n')
+    expect(text).toContain('☑ built\n  • nested')
+    expect(text).toContain('│ quoted')
+    expect(text).toContain('Name │ Status\n漢   │ Ready')
+    expect(text).toContain('Docs (https://example.test/docs)')
+    expect(text).toContain('╭─ ts\n│   const value = 1\n╰─')
+    expect(text).not.toMatch(/[\x01-\x03]/)
+  })
+
+  test.skipIf(!supportsTerminalMarkdown)('wraps styles and searches the same displayed Markdown text', () => {
+    const rows: TranscriptRow[] = [{ kind: 'assistant', text: '**abcdef**' }]
+    const { lines } = transcriptPage({ rows, columns: 4, height: 3, anchor: undefined, expandedIds: new Set() })
+    expect(lines.map(({ view }) => view)).toEqual([
+      { text: '' },
+      { text: 'abcd', ranges: [{ start: 0, end: 4, style: { bold: true } }] },
+      { text: 'ef', ranges: [{ start: 0, end: 2, style: { bold: true } }] },
+    ])
+    expect(findTranscriptMatches(rows, 4, 'cde')).toEqual([
+      { row: 0, line: 1, start: 2, endLine: 2, end: 1 },
+    ])
   })
 })

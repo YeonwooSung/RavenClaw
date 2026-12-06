@@ -1,8 +1,8 @@
 import { Writable } from 'node:stream'
 
 const FRAME_MS = 16
-const ENTER_SCREEN = '\x1b[?1049h\x1b[?25l'
-const LEAVE_SCREEN = '\x1b[0m\x1b[?1049l\x1b[?25h'
+const ENTER_SCREEN = '\x1b[?1049h\x1b[?25l\x1b[?1006h\x1b[?1000h'
+const LEAVE_SCREEN = '\x1b[?1000l\x1b[?1006l\x1b[0m\x1b[?1049l\x1b[?25h'
 const BEGIN_UPDATE = '\x1b[?2026h'
 const END_UPDATE = '\x1b[?2026l'
 

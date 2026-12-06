@@ -78,6 +78,153 @@ async function withApp(
   }
 }
 
+test('mouse wheel scrolls the conversation by lines and preserves the composer draft', async () => {
+  await withApp(async ({ frame, press }) => {
+    await press('unfinished')
+    expect(frame()).toContain('saved line 30')
+
+    await press('\x1b[<64;5;4M prompt')
+    expect(frame()).toContain('saved line 27')
+    expect(frame()).not.toContain('saved line 28')
+    expect(frame()).toContain('unfinished prompt')
+
+    await press('\x1b[<64;5;')
+    await press('4M\x1b[<64;5;4M')
+    expect(frame()).toContain('saved line 21')
+    expect(frame()).not.toContain('saved line 22')
+
+    await press('\x1b[<65;5;15M\x1b[<0;5;4M\x1b[<0;5;4m')
+    expect(frame()).not.toContain('saved line 22')
+    expect(frame()).toContain('unfinished prompt')
+    expect(frame()).not.toContain('[<')
+
+    await press('\x1b[<65;5;4M'.repeat(3))
+    expect(frame()).toContain('saved line 30')
+    expect(frame()).not.toContain('Ctrl+L latest')
+  })
+})
+
+test('wheel scrolling keeps earlier messages in view while a response streams', async () => {
+  await withApp(async ({ engine, frame, press }) => {
+    let continueResponse!: () => void
+    const nextChunk = new Promise<void>((resolve) => { continueResponse = resolve })
+    engine.submitMessage = async function* () {
+      yield { type: 'text_delta', text: 'response started' }
+      await nextChunk
+      yield { type: 'text_delta', text: '\nresponse finished' }
+      return { reason: 'completed' }
+    }
+    try {
+      await press('start a response')
+      await press('\r')
+      for (let i = 0; i < 100 && !frame().includes('response started'); i++) await Bun.sleep(5)
+      expect(frame()).toContain('response started')
+
+      await press('\x1b[<64;5;4M'.repeat(3))
+      const savedLines = frame().match(/saved line \d+/g)
+      expect(savedLines?.length).toBeGreaterThan(0)
+      expect(frame()).not.toContain('response started')
+
+      continueResponse()
+      for (let i = 0; i < 100 && frame().includes('Working…'); i++) await Bun.sleep(5)
+      expect(frame()).not.toContain('Working…')
+      expect(frame().match(/saved line \d+/g)?.[0]).toBe(savedLines?.[0])
+      expect(frame()).not.toContain('response finished')
+
+      await press('\x1b[<65;5;4M'.repeat(5))
+      expect(frame()).toContain('response finished')
+    } finally {
+      continueResponse()
+    }
+  })
+})
+
+test('the queue editor holds a message across a turn boundary and saves it in place', async () => {
+  await withApp(async ({ engine, frame, press }) => {
+    let finishTurn!: () => void
+    const activeTurn = new Promise<void>((resolve) => { finishTurn = resolve })
+    const submitted: string[] = []
+    engine.submitMessage = async function* (message) {
+      const text = typeof message === 'string' ? message : message.text
+      submitted.push(text)
+      if (submitted.length === 1) await activeTurn
+      return { reason: 'completed' }
+    }
+    const submit = async (text: string) => {
+      await press(text)
+      await press('\r')
+    }
+    try {
+      await submit('active question')
+      await submit('first queued message')
+      await submit('second queued message')
+      await submit('third queued message')
+      await submit('/queue')
+      expect(frame()).toContain('Edit with /queue edit <n>')
+
+      await submit('/queue edit 1')
+      expect(frame()).toContain('Editing queued message')
+      await press(' discarded change')
+      await press('\x1b')
+      expect(frame()).not.toContain('Editing queued message')
+
+      await submit('/queue edit 2')
+      expect(frame()).toContain('second queued message')
+      await press('\x0a')
+      await press('added line')
+      finishTurn()
+      for (let i = 0; i < 100 && frame().includes('Working…'); i++) await Bun.sleep(5)
+      expect(submitted).toEqual(['active question', 'first queued message'])
+      expect(frame()).toContain('Editing queued message')
+
+      await press('\r')
+      for (let i = 0; i < 100 && submitted.length < 4; i++) await Bun.sleep(5)
+      expect(submitted).toEqual([
+        'active question', 'first queued message', 'second queued message\nadded line', 'third queued message',
+      ])
+    } finally {
+      finishTurn()
+    }
+  })
+})
+
+test('/mode lets the user select and cancel a permission mode with the keyboard', async () => {
+  await withApp(async ({ engine, frame, press }) => {
+    await press('/mode')
+    await press('\r')
+    expect(frame()).toContain('Permission mode')
+    expect(frame()).toContain('default (current)')
+    for (const mode of ['acceptEdits', 'plan', 'dontAsk']) expect(frame()).toContain(mode)
+
+    await press('\x1b[B')
+    await press('\x1b[B')
+    expect(engine.session.permissionMode).toBe('default')
+    await press('\r')
+    expect(engine.session.permissionMode).toBe('plan')
+    expect(frame()).toContain('mode plan')
+    expect(frame()).not.toContain('Permission mode')
+
+    await press('/mode ')
+    await press('\r')
+    expect(frame()).toContain('plan (current)')
+    await press('\x1b[A')
+    await press('\x1b')
+    expect(frame()).not.toContain('Permission mode')
+    expect(engine.session.permissionMode).toBe('plan')
+
+    await press('/mode')
+    await press('\r')
+    await press('\x1b[B')
+    await press('\r')
+    expect(engine.session.permissionMode).toBe('dontAsk')
+
+    await press('/mode acceptEdits')
+    await press('\r')
+    expect(engine.session.permissionMode).toBe('acceptEdits')
+    expect(frame()).toContain('mode acceptEdits')
+  })
+})
+
 test('diff shares a wide viewport and falls back to a full-width panel on resize', async () => {
   await withApp(async ({ home, frame, press, resize }) => {
     expect(Bun.spawnSync(['git', 'init', '-q'], { cwd: home }).exitCode).toBe(0)
@@ -155,7 +302,7 @@ test('logs display Bash progress and background task status beside the conversat
       await press('\r')
       for (let i = 0; i < 100 && !frame().includes('checks are still running'); i++) await Bun.sleep(5)
       expect(frame()).toContain('saved line 30')
-      expect(frame()).toContain('checks are still running')
+      expect(frame()).toContain('│ checks are still running')
       expect(frame()).toContain('running · run checks')
 
       const outputFile = join(home, 'background.log')
@@ -191,6 +338,13 @@ test('terminal owns input only while focused, resizes and preserves the shell wh
     await press('command input')
     await press('\x1b[A')
     await press('\x03')
+    expect(writes).toEqual(['command input', '\x1b[A', '\x03'])
+    await press('\x1b[<64;5;4M')
+    expect(frame()).not.toContain('saved line 30')
+    await press('\x1b[<65;105;4M')
+    expect(frame()).not.toContain('saved line 30')
+    await press('\x1b[<65;5;4M')
+    expect(frame()).toContain('saved line 30')
     expect(writes).toEqual(['command input', '\x1b[A', '\x03'])
     await resize(70)
     expect(dimensions.at(-1)).toBe(70)

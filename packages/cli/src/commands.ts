@@ -18,7 +18,7 @@ export const SLASH_COMMANDS: readonly SlashCommandSpec[] = [
   { name: 'compact', usage: '/compact', summary: 'compact the conversation' },
   { name: 'cost', usage: '/cost', summary: 'token and USD estimate' },
   { name: 'search', usage: '/search <q>', summary: 'search this session (or /search --all q)' },
-  { name: 'mode', usage: '/mode <mode>', summary: 'default | acceptEdits | plan | dontAsk' },
+  { name: 'mode', usage: '/mode [mode]', summary: 'choose or set a permission mode' },
   { name: 'learn', usage: '/learn', summary: 'write a skill from this session' },
   { name: 'review', usage: '/review', summary: 'append a read-only review to .ravenclaw/MEMORY.md' },
   { name: 'title', usage: '/title <name>', summary: "set this session's title" },
@@ -61,7 +61,7 @@ export const SLASH_COMMANDS: readonly SlashCommandSpec[] = [
   { name: 'skills', usage: '/skills [show|disable|enable <name>|prune]', summary: 'list, show, disable, or prune skills' },
   { name: 'loop', usage: '/loop [stop|<n> <prompt>]', summary: 'repeat a prompt n times (max 20)' },
   { name: 'cron', usage: '/cron [add|rm|on|off]', summary: 'list or edit local scheduled jobs' },
-  { name: 'queue', usage: '/queue [drop n|clear]', summary: 'list or edit queued prompts (mid-turn or next turn)' },
+  { name: 'queue', usage: '/queue [edit n [text]|drop n|clear]', summary: 'list, edit, or drop queued prompts' },
   {
     name: 'follow',
     usage: '/follow [text|clear]',
