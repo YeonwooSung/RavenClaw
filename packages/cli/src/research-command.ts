@@ -66,6 +66,7 @@ export function runResearchCommand(
         : formatReport({
           startedTurns: 0,
           unknownTurns: 0,
+          unknownTurnsWithLaterTurn: 0,
           repeatedFailureTurns: 0,
           toolTurns: 0,
           endReasons: {},
@@ -79,7 +80,7 @@ export function runResearchCommand(
       store.prune(retentionCutoff)
       const report = store.report(cutoff)
       const lines = command === 'status'
-        ? [...status, `Retained turns: ${report.startedTurns}`, `End unknown: ${report.unknownTurns}`]
+        ? [...status, `Retained turns: ${report.startedTurns}`, ...unknownEndLines(report)]
         : formatReport(report, cutoff, now)
       return { code: 0, text: lines.join('\n') }
     } finally {
@@ -122,11 +123,18 @@ function formatCounts(counts: Record<string, number | undefined>): string {
     .join(', ') || 'none'
 }
 
+function unknownEndLines(report: ResearchReport): string[] {
+  return [
+    `End unknown: ${report.unknownTurns}`,
+    `End unknown with a later turn in the same session: ${report.unknownTurnsWithLaterTurn}`,
+  ]
+}
+
 function formatReport(report: ResearchReport, cutoff: number, now: number): string[] {
   return [
     formatWindow(cutoff, now),
     `Started turns: ${report.startedTurns}`,
-    `End unknown: ${report.unknownTurns}`,
+    ...unknownEndLines(report),
     `Repeated execution failures: ${report.repeatedFailureTurns}/${report.toolTurns} turns that executed tools`,
     `Engine end reasons: ${formatCounts(report.endReasons)}`,
     `Model attempts: ${formatCounts(report.modelOutcomes)}`,

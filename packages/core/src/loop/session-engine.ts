@@ -22,7 +22,8 @@ import {
   type UserOrToolBlock,
   type UserSubmitInput,
 } from '../types'
-import { abortTurn } from './abort'
+import { abortTurn, isAbortError } from './abort'
+import type { ResearchTurnEndReason } from '../research/types'
 import { queryLoop } from './query-loop'
 import { selectProtectedTail } from './repair'
 import { formatSettledOutput } from './format-output'
@@ -986,7 +987,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         requestMessageId: userMsg.id,
         startedAt: userMsg.createdAt,
       }))
-      let researchEnd: RoundEnd['reason'] | undefined
+      let researchEnd: ResearchTurnEndReason | undefined
 
       try {
         if (session.title === undefined || session.title === '') {
@@ -1161,10 +1162,12 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         return end
       } catch (error) {
         if (error instanceof PersistError) researchEnd = 'persist_failed'
+        else if (!isAbortError(error)) researchEnd = 'turn_error'
         throw error
       } finally {
-        if (research && researchTurn && researchEnd !== undefined) {
-          const reason = researchEnd
+        if (research && researchTurn) {
+          // Returning the generator early skips the normal query-loop result.
+          const reason = researchEnd ?? (turn.cancelKind === 'cancel' ? 'cancelled' : 'aborted')
           collectResearch(() => research.finishTurn(researchTurn, reason, Date.now()))
         }
         if (ownsHistoryTurn) fileHistory.endTurn()

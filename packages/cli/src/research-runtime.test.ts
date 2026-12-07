@@ -174,3 +174,25 @@ test('records typed events through the CLI engine and clears earlier collection 
     await reopened.engine.close()
   }
 })
+
+test.each(['prepare', 'close'] as const)('retries failed research end writes on %s', (retry) => {
+  const path = join(home, 'research.db')
+  const runtime = createSessionResearch({ enabled: true, projectCwd: () => home, path, logError() {} })
+  runtime.prepare()
+  const db = new Database(path)
+  try {
+    const now = Date.now()
+    const handle = runtime.startTurn({ sessionId: 'session', turnId: 'turn', requestMessageId: 'request', startedAt: now })!
+    db.run(`CREATE TRIGGER reject_end BEFORE UPDATE OF ended_at ON turns
+      BEGIN SELECT RAISE(ABORT, 'test end write failure'); END`)
+    runtime.finishTurn(handle, 'completed', now + 1)
+    expect(runtime.takeWarning()).toContain('Session research recording failed')
+    expect(db.query('SELECT ended_at FROM turns').get()).toEqual({ ended_at: null })
+    db.run('DROP TRIGGER reject_end')
+    runtime[retry]()
+    expect(db.query('SELECT end_reason, ended_at FROM turns').get()).toEqual({ end_reason: 'completed', ended_at: now + 1 })
+  } finally {
+    runtime.close()
+    db.close()
+  }
+})

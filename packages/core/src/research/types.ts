@@ -30,11 +30,13 @@ export interface ResearchToolResult {
   executed: boolean
 }
 
+export type ResearchTurnEndReason = RoundEnd['reason'] | 'turn_error'
+
 export interface ResearchTurnObserver {
   startTurn(input: Omit<ResearchTurnStart, 'projectId' | 'version'>): ResearchTurnHandle | undefined
   modelAttempt(handle: ResearchTurnHandle, event: ResearchModelAttempt): void
   toolResult(handle: ResearchTurnHandle, event: ResearchToolResult): void
-  finishTurn(handle: ResearchTurnHandle, reason: RoundEnd['reason'], endedAt: number): void
+  finishTurn(handle: ResearchTurnHandle, reason: ResearchTurnEndReason, endedAt: number): void
   clearSession(sessionId: string): void
 }
 
@@ -43,7 +45,8 @@ export interface ResearchReport {
   toolTurns: number
   repeatedFailureTurns: number
   unknownTurns: number
-  endReasons: Partial<Record<RoundEnd['reason'], number>>
+  unknownTurnsWithLaterTurn: number
+  endReasons: Partial<Record<ResearchTurnEndReason, number>>
   toolOutcomes: Partial<Record<ResearchToolResult['outcome'], number>>
   modelOutcomes: Partial<Record<ResearchModelAttempt['outcome'], number>>
   samples: Array<{ sessionId: string; turnId: string }>

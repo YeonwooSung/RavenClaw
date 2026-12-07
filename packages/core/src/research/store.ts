@@ -1,11 +1,11 @@
 import { Database } from 'bun:sqlite'
 import { closeSync, lstatSync, mkdirSync, openSync } from 'node:fs'
 import { dirname } from 'node:path'
-import type { RoundEnd } from '../types'
 import type {
   ResearchModelAttempt,
   ResearchReport,
   ResearchToolResult,
+  ResearchTurnEndReason,
   ResearchTurnHandle,
   ResearchTurnObserver,
   ResearchTurnStart,
@@ -190,7 +190,7 @@ function readReport(db: Database, since: number): ResearchReport {
   const endReasons: ResearchReport['endReasons'] = {}
   let startedTurns = 0
   let unknownTurns = 0
-  for (const row of db.query<{ reason: RoundEnd['reason'] | null; count: number }, [number]>(`
+  for (const row of db.query<{ reason: ResearchTurnEndReason | null; count: number }, [number]>(`
     SELECT end_reason AS reason, COUNT(*) AS count
     FROM turns WHERE started_at >= ? GROUP BY end_reason
   `).all(since)) {
@@ -198,6 +198,15 @@ function readReport(db: Database, since: number): ResearchReport {
     if (row.reason === null) unknownTurns = row.count
     else endReasons[row.reason] = row.count
   }
+  const unknownTurnsWithLaterTurn = db.query<{ count: number }, [number]>(`
+    SELECT COUNT(*) AS count FROM turns AS earlier
+    WHERE earlier.started_at >= ? AND earlier.ended_at IS NULL
+    AND EXISTS (
+      SELECT 1 FROM turns AS later
+      WHERE later.session_id = earlier.session_id AND later.generation = earlier.generation
+      AND later.started_at > earlier.started_at
+    )
+  `).get(since)?.count ?? 0
 
   const toolOutcomes: ResearchReport['toolOutcomes'] = {}
   for (const row of db.query<{ outcome: ResearchToolResult['outcome']; count: number }, [number]>(`
@@ -237,6 +246,7 @@ function readReport(db: Database, since: number): ResearchReport {
     toolTurns,
     repeatedFailureTurns: repeated[0]?.count ?? 0,
     unknownTurns,
+    unknownTurnsWithLaterTurn,
     endReasons,
     toolOutcomes,
     modelOutcomes,

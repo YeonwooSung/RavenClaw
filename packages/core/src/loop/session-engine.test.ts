@@ -203,7 +203,7 @@ describe('research recording', () => {
     const starts: Array<Parameters<ResearchTurnObserver['startTurn']>[0]> = []
     const attempts: ResearchModelAttempt[] = []
     const tools: ResearchToolResult[] = []
-    const endings: Array<RoundEnd['reason']> = []
+    const endings: Array<Parameters<ResearchTurnObserver['finishTurn']>[1]> = []
     const observer: ResearchTurnObserver = {
       startTurn(input) {
         starts.push(input)
@@ -331,7 +331,7 @@ describe('research recording', () => {
     ])
   })
 
-  test('leaves abandoned turns open and records explicit cancellation', async () => {
+  test('records early generator return and explicit cancellation', async () => {
     const store = createMemoryStore()
     const session = makeSession()
     await store.createSession(session)
@@ -344,15 +344,30 @@ describe('research recording', () => {
     const abandoned = engine.submitMessage('abandon')
     expect((await abandoned.next()).value).toMatchObject({ type: 'round_start' })
     await abandoned.return({ reason: 'aborted' })
-    expect(seen.endings).toEqual([])
+    expect(seen.endings).toEqual(['aborted'])
 
     const cancelled = engine.submitMessage('cancel')
     expect((await cancelled.next()).value).toMatchObject({ type: 'round_start' })
     expect((await cancelled.next()).value).toMatchObject({ type: 'text_delta' })
     engine.abort('cancel')
     expect((await finish(cancelled)).reason).toBe('cancelled')
-    expect(seen.endings).toEqual(['cancelled'])
+    expect(seen.endings).toEqual(['aborted', 'cancelled'])
     expect(seen.attempts).toEqual([{ round: 1, attempt: 1, model: 'dummy', outcome: 'cancelled' }])
+  })
+
+  test('records unexpected errors after turn admission without recording error details', async () => {
+    const store = createMemoryStore()
+    const session = makeSession()
+    await store.createSession(session)
+    store.upsertSession = async () => { throw new Error('private error details') }
+    const seen = observeResearch()
+    const engine = await createSessionEngine({
+      ...engineOpts({ provider: createFakeProvider([]), store, session }),
+      research: seen.observer,
+    })
+    await expect(finish(engine.submitMessage('record this admitted turn'))).rejects.toThrow('private error details')
+    expect(seen.starts).toHaveLength(1)
+    expect(seen.endings).toEqual(['turn_error'])
   })
 
   test('does not collect an unpersisted user turn', async () => {

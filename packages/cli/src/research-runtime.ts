@@ -68,6 +68,7 @@ export function createSessionResearch(opts: {
   let lastPruneAt: number | undefined
   let failed = false
   let warning: string | undefined
+  const pendingEnds = new Map<string, Parameters<ResearchTurnObserver['finishTurn']>>()
 
   function record<T>(operation: () => T): T | undefined {
     try {
@@ -82,6 +83,16 @@ export function createSessionResearch(opts: {
     }
   }
 
+  function flushPendingEnds(current: ResearchStore): void {
+    for (const [turnId, end] of pendingEnds) {
+      if (!record(() => {
+        current.finishTurn(...end)
+        return true
+      })) break
+      pendingEnds.delete(turnId)
+    }
+  }
+
   return {
     prepare() {
       const now = Date.now()
@@ -89,6 +100,7 @@ export function createSessionResearch(opts: {
       if (!opts.enabled && !pruneDue) return
       record(() => {
         const current = (store ??= openResearchStore(path, { create: opts.enabled }))
+        if (current) flushPendingEnds(current)
         if (pruneDue) {
           record(() => current?.prune(researchRetentionCutoff(now)))
           lastPruneAt = now
@@ -109,7 +121,12 @@ export function createSessionResearch(opts: {
       record(() => store?.toolResult(handle, event))
     },
     finishTurn(handle, reason, endedAt) {
-      record(() => store?.finishTurn(handle, reason, endedAt))
+      const current = store
+      if (!current) return
+      if (!record(() => {
+        current.finishTurn(handle, reason, endedAt)
+        return true
+      })) pendingEnds.set(handle.turnId, [handle, reason, endedAt])
     },
     clearSession(sessionId) {
       if (!record(() => {
@@ -124,8 +141,10 @@ export function createSessionResearch(opts: {
       return message
     },
     close() {
+      if (store) flushPendingEnds(store)
       record(() => store?.close())
       store = undefined
+      pendingEnds.clear()
     },
   }
 }

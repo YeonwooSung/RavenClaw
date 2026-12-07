@@ -108,6 +108,21 @@ describe('research store', () => {
     expect(store.report(1001)).toMatchObject({ toolTurns: 1, repeatedFailureTurns: 0, samples: [] })
   })
 
+  test('reports historical missing ends with later turns without assigning an end reason', () => {
+    const store = open()
+    start(store, 'older-open', 1000)
+    start(store, 'only-open', 1200, 'session-two')
+    const newer = start(store, 'newer', 1500)
+    store.finishTurn(newer, 'turn_error', 2000)
+    expect(store.report(0)).toMatchObject({
+      startedTurns: 3,
+      unknownTurns: 2,
+      unknownTurnsWithLaterTurn: 1,
+      endReasons: { turn_error: 1 },
+    })
+    expect(open(false).report(1200)).toMatchObject({ unknownTurns: 1, unknownTurnsWithLaterTurn: 0 })
+  })
+
   test('clear and delete reject stale records across independent connections', () => {
     const writer = open()
     const admin = open(false)

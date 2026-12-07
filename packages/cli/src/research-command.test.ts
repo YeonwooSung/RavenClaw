@@ -43,7 +43,7 @@ describe('raven research', () => {
       projectId: 'project', version: 'test', startedAt: NOW - DAY_MS,
     }
     const failed = store.startTurn(turn)!
-    store.startTurn({ ...turn, turnId: 'turn-unknown' })
+    store.startTurn({ ...turn, turnId: 'turn-unknown', startedAt: turn.startedAt - 1 })
     store.startTurn({ ...turn, turnId: 'turn-old', startedAt: NOW - 15 * DAY_MS })
     store.modelAttempt(failed, { round: 1, attempt: 1, model: 'test', outcome: 'retry' })
     store.toolResult(failed, { round: 1, tool: 'Read', executed: true, outcome: 'execution_error' })
@@ -57,6 +57,7 @@ describe('raven research', () => {
     expect(report.text).toContain('Window: 2026-11-16T00:00:00.000Z')
     expect(report.text).toContain('Started turns: 2')
     expect(report.text).toContain('End unknown: 1')
+    expect(report.text).toContain('End unknown with a later turn in the same session: 1')
     expect(report.text).toContain('Repeated execution failures: 1/1 turns that executed tools')
     expect(report.text).toContain('Engine end reasons: max_rounds 1')
     expect(report.text).toContain('Model attempts: retry 1')
