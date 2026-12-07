@@ -131,13 +131,23 @@ export async function runOpenTuiApp(
     flush()
   }
 
+  const switchToDontAsk = async (line: string): Promise<boolean> => {
+    const parsed = handleSlashCommand(line)
+    if (parsed.type === 'prompt' || parsed.name !== 'mode' || parsed.arg?.trim().toLowerCase() !== 'dontask') return false
+    await current.engine.setPermissionMode('dontAsk')
+    write('mode dontAsk\n')
+    return true
+  }
+
   const bindHosts = () => {
     current.ask.bind(async (event, signal) => {
       for (const line of permissionPromptLines(event)) write(`${line}\n`)
+      write('/mode dontAsk to dismiss the prompt\n')
       while (true) {
         if (signal.aborted) throw abortError()
-        const answer = await readLine()
+        const answer = await readLine(signal)
         if (answer === undefined || signal.aborted) throw abortError()
+        if (await switchToDontAsk(answer)) return 'ignored'
         const parsed = parsePermissionAnswer(answer)
         if (parsed !== undefined && !(parsed === 'allow_always' && event.allowOnce)) return parsed
       }
@@ -145,10 +155,11 @@ export async function runOpenTuiApp(
     current.askQuestions?.bind(async (input, signal) => {
       write(`${formatAskUserDialog(input)}\n`)
       if (signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' })
-      const line = await readLine()
+      const line = await readLine(signal)
       if (line === undefined || signal.aborted) {
         throw Object.assign(new Error('aborted'), { name: 'AbortError' })
       }
+      if (await switchToDontAsk(line)) throw abortError()
       return parseAskUserAnswer(input, line)
     })
   }
@@ -539,10 +550,22 @@ function parsePermissionAnswer(line: string): PendingAskAnswer | undefined {
   return undefined
 }
 
-function lineReader(source: AsyncIterable<string>): () => Promise<string | undefined> {
+function lineReader(source: AsyncIterable<string>): (signal?: AbortSignal) => Promise<string | undefined> {
   const iterator = source[Symbol.asyncIterator]()
-  return async () => {
-    const next = await iterator.next()
+  let pending: Promise<IteratorResult<string>> | undefined
+  return async (signal) => {
+    if (signal?.aborted) return undefined
+    const read = pending ??= iterator.next()
+    let onAbort: (() => void) | undefined
+    const cancelled = signal && new Promise<undefined>((resolve) => {
+      onAbort = () => resolve(undefined)
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+    const next = await (cancelled ? Promise.race([read, cancelled]) : read).finally(() => {
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+    })
+    if (!next) return undefined
+    if (pending === read) pending = undefined
     return next.done ? undefined : next.value
   }
 }

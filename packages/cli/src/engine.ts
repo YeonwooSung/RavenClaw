@@ -520,6 +520,7 @@ async function finishOpenEngine(
   const backend = createTerminalBackend(terminal?.backend ?? 'local', {
     ...(terminal?.image !== undefined ? { image: terminal.image } : {}),
   })
+  let mcpQuestionAbort = new AbortController()
   const bash = createBashTool(backend)
   const servers = opts.tools !== undefined ? [] : (opts.config.mcp?.servers ?? [])
   let mcpTools: Tool[] = []
@@ -534,7 +535,7 @@ async function finishOpenEngine(
       elicit: async (params, signal) => {
         if (opts.askUserHost !== true) return { action: 'cancel' }
         if (session.permissionMode === 'dontAsk') return { action: 'cancel' }
-        return elicitViaAskUser(askQuestions, params, signal)
+        return elicitViaAskUser(askQuestions, params, AbortSignal.any([signal, mcpQuestionAbort.signal]))
       },
     })
     mcpTools = loaded.tools
@@ -629,6 +630,10 @@ async function finishOpenEngine(
   engineOpts.sessionLock = { holderId: lockHolderId }
   if (opts.verifyOnStop === true) engineOpts.verifyOnStop = true
   if (opts.lockHolderName === 'tui' && opts.askUserHost === true) engineOpts.interactiveDontAsk = true
+  if (servers.length > 0) engineOpts.onEnterDontAsk = () => {
+    mcpQuestionAbort.abort()
+    mcpQuestionAbort = new AbortController()
+  }
   if (opts.backgroundReview === true) engineOpts.backgroundReview = true
   if (refreshMcp !== undefined) {
     engineOpts.refreshTools = async () => {

@@ -601,7 +601,7 @@ describe('decidePermission', () => {
     expect(decision).toEqual({
       behavior: 'deny',
       reason: 'mode',
-      message: 'Ask the user a question?',
+      message: 'dontAsk mode does not allow questions',
     })
   })
 

@@ -22,7 +22,7 @@ import {
   type UserOrToolBlock,
   type UserSubmitInput,
 } from '../types'
-import { abortTurn, isAbortError } from './abort'
+import { abortTurn, DontAskPromptDismissed, isAbortError, runPrompt } from './abort'
 import type { ResearchTurnEndReason } from '../research/types'
 import { queryLoop } from './query-loop'
 import { selectProtectedTail } from './repair'
@@ -162,6 +162,14 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
   let userTurns = 0
   let cancelBackgroundReview: (() => void) | undefined
   let replayAbort: AbortController | undefined
+  let dontAsk = new AbortController()
+
+  function dontAskSignal(): AbortSignal {
+    if ((liveTurn?.permissionMode ?? session.permissionMode) !== 'dontAsk' && dontAsk.signal.aborted) {
+      dontAsk = new AbortController()
+    }
+    return dontAsk.signal
+  }
   const applyFlights = new Map<string, Promise<unknown>>()
   const executedAsks = new Set<string>()
   const claimedAsks = new Set<string>()
@@ -655,9 +663,14 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
   }
 
   async function* replayPendingAsks(): AsyncGenerator<StreamEvent, void> {
-    replayAbort = new AbortController()
+    const replay = new AbortController()
+    replayAbort = replay
     try {
       for (const row of await listOwnedPendingAsks()) {
+        if ((liveTurn?.permissionMode ?? session.permissionMode) === 'dontAsk') {
+          await applyAskAnswer(row.callId, 'ignored')
+          continue
+        }
         const event: Extract<StreamEvent, { type: 'permission_ask' }> = {
           type: 'permission_ask',
           id: row.callId,
@@ -669,9 +682,15 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         if (row.externalFiles) event.allowOnce = true
         if (row.sessionId !== session.id) event.childSessionId = row.sessionId
         else if (session.parentSessionId !== undefined) event.childSessionId = session.id
+        const dismiss = dontAskSignal()
         yield event
-        const answer = await opts.askUser(event, replayAbort.signal)
-        await applyAskAnswer(row.callId, answer)
+        try {
+          const answer = await runPrompt(replay.signal, dismiss, (signal) => opts.askUser(event, signal))
+          await applyAskAnswer(row.callId, answer)
+        } catch (error) {
+          if (!(error instanceof DontAskPromptDismissed)) throw error
+          await applyAskAnswer(row.callId, 'ignored')
+        }
       }
     } finally {
       replayAbort = undefined
@@ -1007,8 +1026,11 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
           store: opts.store,
           compact: opts.compact,
           model,
+          getSystem: () => system,
+          dontAskSignal,
           askUser: async (event, signal) => {
             const answer = await opts.askUser(event, signal)
+            if (signal.aborted) return 'ignored'
             if (answer === 'allow' || answer === 'allow_always') claimAsk(event.id)
             return answer
           },
@@ -1222,8 +1244,16 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
       session.permissionMode = mode
       if (liveTurn) liveTurn.permissionMode = mode
       session.updatedAt = Date.now()
-      await opts.store.upsertSession(session)
       if (system !== undefined) system = applyPermissionMode(system, mode)
+      const stopPrompts = mode === 'dontAsk' && current !== 'dontAsk'
+      if (stopPrompts) {
+        dontAsk.abort()
+        opts.onEnterDontAsk?.()
+      }
+      await opts.store.upsertSession(session)
+      if (stopPrompts) {
+        await Promise.all([...childEngines.values()].map((child) => child.setPermissionMode(mode)))
+      }
     },
 
     async setFollowup(text: string) {

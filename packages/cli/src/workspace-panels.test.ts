@@ -225,6 +225,29 @@ test('/mode lets the user select and cancel a permission mode with the keyboard'
   })
 })
 
+test('the permission dialog can open the mode picker', async () => {
+  await withApp(async ({ engine, frame, press, paint, permit }) => {
+    const controller = new AbortController()
+    const approval = permit({
+      type: 'permission_ask', id: 'call', tool: 'Bash', input: { command: 'echo hi' }, message: 'Run?',
+    }, controller.signal).catch(() => undefined)
+    try {
+      await paint()
+      expect(frame()).toContain('Allow Bash?')
+      await press('/')
+      expect(frame()).toContain('Permission mode')
+      await press('\x1b[B')
+      await press('\x1b[B')
+      await press('\x1b[B')
+      await press('\r')
+      expect(engine.session.permissionMode).toBe('dontAsk')
+    } finally {
+      controller.abort()
+      await approval
+    }
+  })
+})
+
 test('/theme selects and persists a theme, and Escape cancels the picker', async () => {
   await withApp(async ({ home, frame, press }) => {
     const path = join(home, 'config.yaml')

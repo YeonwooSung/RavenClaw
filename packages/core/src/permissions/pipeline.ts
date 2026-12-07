@@ -16,6 +16,9 @@ export async function decidePermission(opts: DecidePermissionOpts): Promise<Perm
   if (denyRule) {
     return { behavior: 'deny', reason: 'rule', message: `denied by ${denyRule.scope} rule` }
   }
+  if (opts.mode === 'dontAsk' && opts.name === 'AskUser') {
+    return { behavior: 'deny', reason: 'mode', message: 'dontAsk mode does not allow questions' }
+  }
 
   const checked = await opts.tool.checkPermissions(opts.input, opts.ctx)
   if (checked.behavior === 'deny') return checked
@@ -78,7 +81,7 @@ export async function decidePermission(opts: DecidePermissionOpts): Promise<Perm
     return { behavior: 'allow', reason: 'mode' }
   }
   if (opts.mode === 'dontAsk' && opts.name !== 'ExitPlanMode') {
-    if (opts.name === 'Fetch' || opts.name === 'AskUser') {
+    if (opts.name === 'Fetch') {
       return { behavior: 'deny', reason: 'mode', message: leftover.message }
     }
     if (opts.tool.isReadOnly()) return { behavior: 'allow', reason: 'mode' }

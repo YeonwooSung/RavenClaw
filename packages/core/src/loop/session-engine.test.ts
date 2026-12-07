@@ -1826,6 +1826,27 @@ describe('background review and nudges', () => {
 })
 
 describe('replayPendingAsks', () => {
+  test('dontAsk pairs saved prompts without asking again', async () => {
+    const store = createMemoryStore()
+    const session = makeSession({ permissionMode: 'dontAsk' })
+    await store.createSession(session)
+    await store.upsertPendingAsk({
+      callId: 'saved-ask', sessionId: session.id, kind: 'leftover',
+      tool: 'Bash', message: 'Run this?', input: { command: 'true' }, createdAt: 1,
+    })
+    const engine = await createSessionEngine({
+      ...engineOpts({ provider: createFakeProvider([]), store, session }),
+      askUser: async () => { throw new Error('unexpected prompt') },
+    })
+    const events = []
+    for await (const event of engine.replayPendingAsks()) events.push(event)
+    expect(events).toEqual([])
+    expect(await store.listPendingAsks(session.id)).toEqual([])
+    expect(await store.loadMessages(session.id)).toContainEqual(expect.objectContaining({
+      role: 'tool', toolUseId: 'saved-ask', ok: false,
+    }))
+  })
+
   test('resume with a pending row replays permission_ask without submitMessage', async () => {
     const asks: string[] = []
     const store = createMemoryStore()

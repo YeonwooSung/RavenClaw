@@ -28,7 +28,7 @@ import {
   loadPermissionRules,
   persistAllowAlways,
 } from '../permissions/rules'
-import { isAbortError, nextOrAbort } from './abort'
+import { DontAskPromptDismissed, isAbortError, nextOrAbort, runPrompt } from './abort'
 import { formatSettledOutput } from './format-output'
 import { partitionToolCalls } from '../tools/partition'
 import { toolCallTool } from '../tools/tool-call'
@@ -392,7 +392,7 @@ export function assembleRequest(state: LoopState): ProviderRequest {
   const tools = state.turn.graceUsed ? [] : wireToolsForTurn(state)
   return {
     model: state.turn.model,
-    system: state.system ?? [],
+    system: state.getSystem?.() ?? state.system ?? [],
     messages,
     tools,
     maxTokens: requestMaxTokens(state),
@@ -1291,6 +1291,12 @@ async function executeOneCall(
   const recordResult = (outcome: ResearchToolResult['outcome'], executed = false) => {
     state.research?.toolResult({ round: state.turn.round, tool: callName, outcome, executed })
   }
+  const cancelPrompt = (error: DontAskPromptDismissed, executed = false) => {
+    recordResult('cancelled', executed)
+    const result = { toolUseId: call.id, ok: false, content: error.message }
+    events.push({ type: 'tool_result', id: call.id, result })
+    return { messages: [makeToolMessage(call.id, false, result.content)], events, abortRest: false }
+  }
 
   const parsed = tool.parse(resolved.input)
   if (!parsed.ok) {
@@ -1390,6 +1396,8 @@ async function executeOneCall(
       try {
         const userDenial = denialKey('permission_user_denied')
         const answer = await serializedAsk(async () => {
+          const dismiss = state.dontAskSignal?.()
+          if (state.turn.permissionMode === 'dontAsk') throw new DontAskPromptDismissed()
           if (userDenial !== undefined && state.deniedBashCalls?.has(userDenial)) {
             return denyPermission('permission_user_denied', decision.message)
           }
@@ -1408,8 +1416,11 @@ async function executeOneCall(
             pending.withheldAssistantId = state.assistantMessage.id
           }
           await state.store.upsertPendingAsk(pending)
-          emit(event)
-          const answer = await state.askUser(event, signal)
+          const answer = await runPrompt(signal, dismiss, async (promptSignal) => {
+            if (state.turn.permissionMode === 'dontAsk') throw new DontAskPromptDismissed()
+            emit(event)
+            return state.askUser(event, promptSignal)
+          })
           return answer === 'deny' ? denyPermission('permission_user_denied', decision.message) : answer
         })
         if (typeof answer === 'object') return answer
@@ -1437,6 +1448,9 @@ async function executeOneCall(
         if (decision.externalFiles) ctx.externalFiles = decision.externalFiles
         allowed = true
       } catch (error) {
+        if (error instanceof DontAskPromptDismissed && !signal.aborted) {
+          return cancelPrompt(error)
+        }
         if (error instanceof Error && error.name === 'AskWaiterExpired') {
           recordResult('cancelled')
           return { messages: [], events, abortRest: false }
@@ -1509,7 +1523,12 @@ async function executeOneCall(
       }
     }
     executing = true
-    const output = await tool.execute(input, executeCtx)
+    const output = callName === 'AskUser'
+      ? await runPrompt(executeSignal, state.dontAskSignal?.(), (promptSignal) => {
+        if (state.turn.permissionMode === 'dontAsk') throw new DontAskPromptDismissed()
+        return tool.execute(input, { ...executeCtx, signal: promptSignal })
+      })
+      : await tool.execute(input, executeCtx)
     executing = false
     const formatted = formatSettledOutput(tool, output)
     if (
@@ -1574,6 +1593,9 @@ async function executeOneCall(
     }
   } catch (error) {
     executing = false
+    if (error instanceof DontAskPromptDismissed && !signal.aborted) {
+      return cancelPrompt(error, true)
+    }
     if (!blockInterrupt && (isAbortError(error) || signal.aborted)) {
       recordResult('cancelled', true)
       return { messages: pairMissing([call.id], 'aborted'), events, abortRest: true }

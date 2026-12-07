@@ -679,21 +679,26 @@ describe('openEngine', () => {
     expect(names).toContain('AskUser')
   })
 
-  test('TUI dontAsk reads an external file without a permission prompt', async () => {
+  test('TUI dontAsk reads an external file and blocks task questions without prompting', async () => {
     const home = mkdtempSync(join(tmpdir(), 'raven-tui-dont-ask-'))
     tempDirs.push(home)
     const cwd = join(home, 'workspace')
     mkdirSync(cwd)
     writeFileSync(join(home, 'note.txt'), 'external file content')
+    const question = { questions: [{ question: 'Which section?', options: [{ label: 'Summary' }, { label: 'Details' }] }] }
     const provider = createFakeProvider([
       [
         { type: 'tool_call', id: 'read', name: 'Read', input: { path: '../note.txt' } },
         { type: 'stop', reason: 'tool_use' },
       ],
+      [
+        { type: 'tool_call', id: 'ask', name: 'AskUser', input: question },
+        { type: 'stop', reason: 'tool_use' },
+      ],
       [{ type: 'text_delta', text: 'done' }, { type: 'stop', reason: 'end' }],
     ])
     const store = createMemoryStore()
-    const { engine } = await openEngine({
+    const { engine, askQuestions } = await openEngine({
       provider, store, cwd,
       config: { ...testResolvedConfig(), home, permissionMode: 'dontAsk' },
       lockHolderName: 'tui',
@@ -702,16 +707,62 @@ describe('openEngine', () => {
         throw new Error('unexpected permission prompt')
       },
     })
+    let asked = 0
+    askQuestions.bind(async () => {
+      asked += 1
+      return 'Summary'
+    })
     try {
       const events: StreamEvent[] = []
-      for await (const event of engine.submitMessage('Read the note.')) {
+      for await (const event of engine.submitMessage('Read the note and ask which section to use.')) {
         events.push(event)
       }
       expect(events.some((event) => event.type === 'permission_ask')).toBe(false)
       expect(events).toContainEqual(expect.objectContaining({
         type: 'tool_result', id: 'read', result: expect.objectContaining({ ok: true, content: expect.stringContaining('external file content') }),
       }))
+      expect(asked).toBe(0)
+      expect(JSON.stringify((await store.loadSession(engine.session.id)).messages))
+        .toContain('dontAsk mode does not allow questions')
       expect(engine.session.permissionMode).toBe('dontAsk')
+    } finally {
+      await engine.close()
+    }
+  })
+
+  test('switching to dontAsk closes an open task question without ending the turn', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'raven-tui-stop-question-'))
+    tempDirs.push(home)
+    const question = { questions: [{ question: 'Which?', options: [{ label: 'One' }, { label: 'Two' }] }] }
+    const provider = createFakeProvider([
+      [
+        { type: 'tool_call', id: 'ask', name: 'AskUser', input: question },
+        { type: 'stop', reason: 'tool_use' },
+      ],
+      [{ type: 'text_delta', text: 'continued' }, { type: 'stop', reason: 'end' }],
+    ])
+    const store = createMemoryStore()
+    const { engine, askQuestions } = await openEngine({
+      provider, store, cwd: home,
+      config: { ...testResolvedConfig(), home, permissionMode: 'default' },
+      lockHolderName: 'tui', askUserHost: true,
+      async askUser() { return 'allow' },
+    })
+    let questionOpened!: (signal: AbortSignal) => void
+    const opened = new Promise<AbortSignal>((resolve) => { questionOpened = resolve })
+    askQuestions.bind(async (_input, signal) => {
+      questionOpened(signal)
+      return new Promise(() => {})
+    })
+    try {
+      const running = runExec({ engine, prompt: 'Ask the question.', closeEngine: false, write() {} })
+      const signal = await opened
+      await engine.setPermissionMode('dontAsk')
+      const { end, text } = await running
+      expect(signal.aborted).toBe(true)
+      expect(end).toEqual({ reason: 'completed' })
+      expect(text).toBe('continued')
+      expect(provider.requests[1]?.system.some((part) => part.text.includes('Current permission mode: dontAsk'))).toBe(true)
     } finally {
       await engine.close()
     }

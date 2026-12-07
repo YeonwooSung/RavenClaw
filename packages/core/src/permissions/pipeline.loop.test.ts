@@ -348,6 +348,51 @@ describe('permission pipeline in queryLoop', () => {
     }
   })
 
+  test('switching to dontAsk dismisses a live approval and keeps the turn running', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'raven-permission-switch-'))
+    const cwd = join(dir, 'workspace')
+    mkdirSync(cwd)
+    writeFileSync(join(dir, 'note.txt'), 'external note')
+    const store = createMemoryStore()
+    const session = makeSession({ cwd })
+    await store.createSession(session)
+    let askSignal: AbortSignal | undefined
+    const engine = await createSessionEngine({
+      ...engineOpts({
+        session, store, tools: [readTool],
+        provider: createFakeProvider([
+          toolThenStop('before-switch', 'Read', { path: '../note.txt' }),
+          toolThenStop('after-switch', 'Read', { path: '../note.txt' }),
+          textThenStop('done'),
+        ]),
+        askUser: async (_event, signal) => {
+          askSignal = signal
+          return new Promise(() => {})
+        },
+      }),
+      interactiveDontAsk: true,
+    })
+    try {
+      const turn = engine.submitMessage('Read the external note.')
+      let next = await turn.next()
+      while (!next.done && next.value.type !== 'permission_ask') next = await turn.next()
+      expect(next.done).toBe(false)
+      await engine.setPermissionMode('dontAsk')
+      const { events, result } = await collect(turn)
+      expect(askSignal?.aborted).toBe(true)
+      expect(result).toEqual({ reason: 'completed' })
+      expect(events.some((event) => event.type === 'permission_ask')).toBe(false)
+      const results = (await store.loadSession(session.id)).messages.filter((message) => message.role === 'tool')
+      expect(results.map(({ toolUseId, ok }) => [toolUseId, ok])).toEqual([
+        ['before-switch', false], ['after-switch', true],
+      ])
+      expect(await store.listPendingAsks(session.id)).toEqual([])
+    } finally {
+      await engine.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test('replaying an approved external edit uses only the canonical read evidence saved in SQLite', async () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), 'raven-external-replay-')))
     const cwd = join(dir, 'workspace')

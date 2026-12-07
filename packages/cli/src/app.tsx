@@ -112,7 +112,7 @@ const MODE_DESCRIPTIONS: Record<PermissionMode, string> = {
   default: 'Ask when approval is required',
   acceptEdits: 'Auto-approve edits in allowed directories',
   plan: 'Plan with workspace edits blocked',
-  dontAsk: 'Run supported file operations without confirmation',
+  dontAsk: 'Run supported file operations without questions',
 }
 
 export function App(props: AppProps) {
@@ -545,14 +545,14 @@ export function App(props: AppProps) {
 
   const submitLine = useCallback(
     (line: string) => {
-      if (askUserRef.current) {
+      const parsed = handleSlashCommand(line)
+      if (askUserRef.current && !(parsed.type !== 'prompt' && parsed.name === 'mode')) {
         const pending = askUserRef.current
         const answer = parseAskUserAnswer(pending.input, line)
         pending.resolve(answer)
         setNotice(answer)
         return
       }
-      const parsed = handleSlashCommand(line)
       if (parsed.type === 'prompt') {
         if (parsed.text === '') {
           if (!readClipboardImage()) return
@@ -911,7 +911,7 @@ export function App(props: AppProps) {
   } : undefined
   const permissionPage = permissionPanel && panelPage(permissionPanel, permissionHeight, permissionOffset)
   const scrollPermission = permissionPage && permissionPage.length > 0 && permissionPage.lastOffset > 0
-  const permissionScrollHint = scrollPermission ? '  ↑↓ details' : ''
+  const permissionScrollHint = scrollPermission ? '  ↑↓ details  / mode' : '  / mode'
   const fullPermissionKeys = ask?.allowOnce ? PERMISSION_KEYS_ONCE : PERMISSION_KEYS
   const permissionKeys = Bun.stringWidth(fullPermissionKeys + permissionScrollHint) <= size.columns
     ? fullPermissionKeys : ask?.allowOnce ? 'y/n/i · Esc' : 'y/n/a/i · Esc'
@@ -935,12 +935,12 @@ export function App(props: AppProps) {
     const timer = setInterval(refresh, 250)
     return () => clearInterval(timer)
   }, [logsOpen, logPath, selectedLogId, syncTasks])
-  if (screenHeight !== undefined && !ask) {
-    if (askUserRef.current) {
+  if (screenHeight !== undefined && (!ask || pickerPanel)) {
+    if (pickerPanel) {
+      panel = pickerPanel
+    } else if (askUserRef.current) {
       const question = formatAskUserDialog(askUserRef.current.input)
       panel = { key: question, title: 'Question', lines: wrapDisplayText(question, size.columns) }
-    } else if (pickerPanel) {
-      panel = pickerPanel
     } else if (diffOpen && (diffLines || diffView)) {
       sidePanel = 'diff'
       const lines = diffLines ?? (diffView ? formatDiffPanel(diffView, diffSelected) : [])
@@ -1159,7 +1159,7 @@ export function App(props: AppProps) {
     }
 
     if (key.escape) {
-      if (picker && !askRef.current && !askUserRef.current) {
+      if (picker && (picker.kind === 'mode' || (!askRef.current && !askUserRef.current))) {
         setPicker(undefined)
         return
       }
@@ -1221,7 +1221,11 @@ export function App(props: AppProps) {
       return
     }
 
-    if (askRef.current) {
+    if (askRef.current && !picker) {
+      if (input === '/') {
+        submitLine('/mode')
+        return
+      }
       if (scrollPermission && (key.upArrow || key.downArrow)) {
         const direction = key.upArrow ? -1 : 1
         const lastOffset = permissionPage.lastOffset
@@ -1421,7 +1425,7 @@ export function App(props: AppProps) {
             {queuedCount > 0 ? `  ·  ${queuedCount} queued` : ''}
           </Text>
         ) : null}
-        {ask ? (
+        {ask && !picker ? (
           bounded ? (
             <>
               {permissionPanel && permissionPage ? <PanelViewport panel={permissionPanel} page={permissionPage} /> : null}

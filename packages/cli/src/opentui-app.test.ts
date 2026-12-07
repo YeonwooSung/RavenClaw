@@ -275,7 +275,7 @@ describe('runOpenTuiApp', () => {
     expect(written.join('')).toContain('answer:allow')
   })
 
-  test('permission_ask then i ignores via the ask bridge', async () => {
+  test.each(['i', '/mode dontAsk'])('permission_ask then %s dismisses via the ask bridge', async (response) => {
     const answers: Array<'allow' | 'deny' | 'allow_always' | 'ignored'> = []
     const ask = createAskBridge()
     const event: Extract<StreamEvent, { type: 'permission_ask' }> = {
@@ -285,7 +285,8 @@ describe('runOpenTuiApp', () => {
       input: { command: 'ls' },
       message: 'Allow Bash?',
     }
-    const engine = fakeEngine(makeSession(), async function* (text) {
+    const session = makeSession()
+    const engine = fakeEngine(session, async function* (text) {
       expect(text).toBe('run ls')
       yield event
       const answer = await ask.ask(event, new AbortController().signal)
@@ -293,9 +294,10 @@ describe('runOpenTuiApp', () => {
       yield { type: 'text_delta', text: `answer:${answer}` }
       return { reason: 'completed' }
     })
+    engine.setPermissionMode = async (mode) => { session.permissionMode = mode }
     const written: string[] = []
     const code = await runOpenTuiApp(fakeRuntime(engine, { ask }), {
-      input: asyncLines('run ls', 'i', '/quit'),
+      input: asyncLines('run ls', response, '/quit'),
       write: (chunk) => {
         written.push(chunk)
       },
@@ -303,6 +305,7 @@ describe('runOpenTuiApp', () => {
     expect(code).toBe(0)
     expect(answers).toEqual(['ignored'])
     expect(written.join('')).toContain('answer:ignored')
+    expect(session.permissionMode).toBe(response === 'i' ? 'default' : 'dontAsk')
   })
 
   test('permission_ask skip and ignored aliases map to ignored', async () => {

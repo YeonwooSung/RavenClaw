@@ -530,6 +530,7 @@ export interface SessionEngineOptions {
   bare?: boolean
   additionalDirectories?: string[]
   interactiveDontAsk?: boolean
+  onEnterDontAsk?: () => void
   /** Copied onto each Turn. Unset means local. */
   terminalBackend?: 'local' | 'docker'
   sessionLock?: {
@@ -603,8 +604,10 @@ export interface QueryLoopOptions {
   compact: CompactPolicy
   model: ModelProfile
   system?: SystemPart[]
+  getSystem?: () => SystemPart[] | undefined
   hooks?: SessionEngineOptions['hooks']
   askUser: SessionEngineOptions['askUser']
+  dontAskSignal?: () => AbortSignal
   research?: {
     modelAttempt(event: ResearchModelAttempt): void
     toolResult(event: ResearchToolResult): void

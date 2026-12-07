@@ -53,7 +53,7 @@ export function buildStablePrompt(): string {
     '- default: ask before workspace changes and before commands that are not clearly read-only (ls/echo/pwd and git status/log/diff may proceed).',
     '- acceptEdits: in-workspace file edits may proceed without asking; other leftover asks still prompt.',
     '- plan: mutating tools are denied. Write a plan in text until plan mode ends.',
-    '- dontAsk: in-workspace Edit/Write/ApplyPatch and read-only tools other than Fetch and AskUser can proceed. Other leftover asks are denied. The local terminal UI also allows supported external file operations.',
+    '- dontAsk: in-workspace Edit/Write/ApplyPatch and read-only tools other than Fetch and AskUser can proceed. Other leftover asks are denied. The local terminal UI also allows supported external file operations. If missing information blocks the task, explain what is missing in your final response.',
   ].join('\n')
 }
 

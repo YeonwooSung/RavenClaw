@@ -463,7 +463,7 @@ The Ink/OpenTUI ticker also fires due jobs every 15s. Claim-before-execute; over
 | `default` | Ask before leftover-ask tools |
 | `acceptEdits` | In-tree Edit/Write/ApplyPatch proceed |
 | `plan` | Mutating tools denied; write `.ravenclaw/plan.md` |
-| `dontAsk` | In-tree Edit/Write/ApplyPatch and eligible read-only tools proceed. The local TUI also allows supported external file operations. |
+| `dontAsk` | In-tree Edit/Write/ApplyPatch and eligible read-only tools proceed. The local TUI also allows supported external file operations. Switching to this mode dismisses open prompts. |
 
 On the local backend, `Read`, `Write`, `Edit`, `ApplyPatch`, and `NotebookEdit`
 resolve external file paths. In interactive approval modes they show the resolved

@@ -22,7 +22,7 @@ export function PermissionDialog(props: { event: PermissionAsk }) {
     <Box flexDirection="column" borderStyle="single" paddingX={1}>
       <Text bold>Allow {props.event.tool}?</Text>
       <Text>{displayText(permissionAskDetails(props.event))}</Text>
-      <Text dimColor>{props.event.allowOnce ? PERMISSION_KEYS_ONCE : PERMISSION_KEYS}</Text>
+      <Text dimColor>{props.event.allowOnce ? PERMISSION_KEYS_ONCE : PERMISSION_KEYS}{'   / mode'}</Text>
     </Box>
   )
 }
