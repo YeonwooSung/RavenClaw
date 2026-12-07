@@ -46,7 +46,7 @@ import {
 } from './engine'
 import { formatSkillPruneResult } from './skills-list'
 import { dispatchSharedSlash } from './slash/dispatch'
-import { agentTasks, ChildAgentList, formatChildAgentLine } from './child-agents'
+import { agentActivityTitle, type AgentActivity } from './agent-activity'
 import { formatTodoLine, TodoPanel } from './todo-panel'
 import { parseBangLine, runBangCommand } from './bash-line'
 import { appendPrompt, loadPrompts } from './prompt-history'
@@ -87,6 +87,7 @@ import {
   rowsFromMessages,
   selectedToolId,
   shouldToggleExpand,
+  singleLineLabel,
   toggleExpanded,
   Transcript,
   type TranscriptRow,
@@ -114,6 +115,9 @@ const MODE_DESCRIPTIONS: Record<PermissionMode, string> = {
   plan: 'Plan with workspace edits blocked',
   dontAsk: 'Run supported file operations without questions',
 }
+
+const NO_AGENTS: AgentActivity[] = []
+const AGENT_STATUS = { running: 'Running', completed: 'Completed', stopped: 'Stopped', failed: 'Failed' } as const
 
 export function App(props: AppProps) {
   const { exit } = useApp()
@@ -176,6 +180,12 @@ export function App(props: AppProps) {
     () => props.runtime.engine.session.todos ?? loadTodos(props.runtime.cwd),
   )
   const [tasks, setTasks] = useState<TaskSnapshot[]>(() => props.runtime.engine.tasks.list())
+  const [agents, setAgents] = useState(() => props.runtime.agentActivity?.list() ?? NO_AGENTS)
+  const [agentsOpen, setAgentsOpen] = useState(false)
+  const [agentIndex, setAgentIndex] = useState(0)
+  const [agentId, setAgentId] = useState<string>()
+  const [agentAnchor, setAgentAnchor] = useState<TranscriptPosition>()
+  const [agentExpanded, setAgentExpanded] = useState(false)
   const [selectedIndex, setSelectedIndex] = useState<number | undefined>(undefined)
   const [transcriptAnchor, setTranscriptAnchor] = useState<TranscriptPosition>()
   const [panelOffset, setPanelOffset] = useState<{ key: string; line: number }>()
@@ -217,8 +227,18 @@ export function App(props: AppProps) {
   }, [])
 
   const syncTasks = useCallback(() => {
-    const next = runtimeRef.current.engine.tasks.list()
+    const runtime = runtimeRef.current
+    const next = runtime.engine.tasks.list()
     setTasks((current) => sameDisplayedTasks(current, next) ? current : next)
+    setAgents(runtime.agentActivity?.list() ?? NO_AGENTS)
+  }, [])
+
+  const resetAgentView = useCallback(() => {
+    setAgentsOpen(false)
+    setAgentIndex(0)
+    setAgentId(undefined)
+    setAgentAnchor(undefined)
+    setAgentExpanded(false)
   }, [])
 
   const commitRows = useCallback((update: (current: TranscriptRow[]) => TranscriptRow[]) => {
@@ -529,6 +549,7 @@ export function App(props: AppProps) {
         commitRows(() => rowsFromMessages(messages))
         setTodos(next.engine.session.todos ?? loadTodos(next.cwd))
         syncTasks()
+        resetAgentView()
         followTranscript()
         setExpandedIds(new Set())
         setLastAssembleInput(0)
@@ -540,7 +561,7 @@ export function App(props: AppProps) {
         setNotice(message)
       }
     },
-    [bindAsk, closeDiff, closeTerminal, commitRows, followTranscript, liveEvents, replayPending, syncSession, syncTasks, props.onRuntimeChanged],
+    [bindAsk, closeDiff, closeTerminal, commitRows, followTranscript, liveEvents, replayPending, resetAgentView, syncSession, syncTasks, props.onRuntimeChanged],
   )
 
   const submitLine = useCallback(
@@ -584,6 +605,14 @@ export function App(props: AppProps) {
         const theme = runtimeRef.current.config.syntaxTheme ?? DEFAULT_SYNTAX_THEME
         setPickerIndex(SYNTAX_THEMES.indexOf(theme))
         setPicker({ kind: 'theme' })
+        return
+      }
+      if (parsed.name === 'subagents') {
+        if (parsed.arg !== undefined) setNotice('usage: /subagents')
+        else {
+          syncTasks()
+          setAgentsOpen(true)
+        }
         return
       }
       void dispatchSharedSlash(parsed, {
@@ -635,7 +664,9 @@ export function App(props: AppProps) {
               liveEvents.discard()
               commitRows(() => [])
               setTodos(current.engine.session.todos ?? loadTodos(current.cwd))
+              current.agentActivity?.clear()
               syncTasks()
+              resetAgentView()
               followTranscript()
               setExpandedIds(new Set())
               setLastAssembleInput(0)
@@ -803,7 +834,7 @@ export function App(props: AppProps) {
       })
     },
     [applyResume, applyDiffView, bounded, closeDiff, closeTerminal, commitRows, exit, followTranscript, hideTerminal,
-      liveEvents, panelColumns, replaceDraft, runTurn, showTerminal, syncTasks, terminalVisible, viewportHeight],
+      liveEvents, panelColumns, replaceDraft, resetAgentView, runTurn, showTerminal, syncTasks, terminalVisible, viewportHeight],
   )
 
   useEffect(() => {
@@ -884,7 +915,26 @@ export function App(props: AppProps) {
     key: 'theme', title: 'Syntax highlighting theme', selected: pickerIndex,
     lines: SYNTAX_THEMES.map((theme) => `${theme}${theme === syntaxTheme ? ' (current)' : ''} · ${SYNTAX_THEME_LABELS[theme]}`),
   } : undefined
-  const promptActive = !ask && !picker
+  const inspectingAgents = agentsOpen && !ask && !picker && !askUserRef.current
+  const activeAgent = inspectingAgents ? agents.find((agent) => agent.id === agentId) : undefined
+  const activeAgentIndex = Math.min(agentIndex, Math.max(0, agents.length - 1))
+  const agentPanel: SessionPanel | undefined = inspectingAgents && !activeAgent ? {
+    key: 'subagents', title: 'Subagents',
+    lines: agents.length ? agents.map((agent) => {
+      const nested = agent.parentId === sessionId ? '' : '↳ '
+      return `${nested}${AGENT_STATUS[agent.status]} · ${singleLineLabel(agentActivityTitle(agent))}`
+    })
+      : ['No subagents have started in this session.'],
+    ...(agents.length ? { selected: activeAgentIndex } : {}),
+  } : undefined
+  const agentExpandedIds = useMemo(() => new Set(agentExpanded && activeAgent
+    ? activeAgent.rows.flatMap((row) => row.kind === 'tool' ? [row.id] : []) : []), [activeAgent, agentExpanded])
+  const agentOptions = activeAgent && {
+    rows: activeAgent.rows, columns: size.columns, height: Math.max(0, viewportHeight - 1),
+    expandedIds: agentExpandedIds, syntaxTheme,
+  }
+  const agentPage = agentOptions && bounded ? transcriptPage({ ...agentOptions, anchor: agentAnchor }) : undefined
+  const promptActive = !ask && !picker && !inspectingAgents
   const activeQueueDraft = !ask && !askUserRef.current ? queueDraft : undefined
   const suggestions = promptActive && !askUserRef.current && !queueDraft && !historySearch && !find && !menuDismissed
     ? slashSuggestions(draft.text)
@@ -963,7 +1013,7 @@ export function App(props: AppProps) {
   const transcriptColumns = split ? size.columns - sideWidth : size.columns
   const currentPanel = panel && panelPage(panel, viewportHeight,
     panelOffset?.key === panel.key ? panelOffset.line : sidePanel === 'logs' ? Infinity : 0)
-  const showTranscript = bounded && ((!panel && !sidePanel) || split)
+  const showTranscript = bounded && !inspectingAgents && ((!panel && !sidePanel) || split)
   const findDraft = showTranscript && !ask ? find?.draft : undefined
   const findQuery = findDraft?.text.trim() ?? ''
   const matches = useMemo(() => findTranscriptMatches(rows, transcriptColumns, findQuery, syntaxTheme), [rows, transcriptColumns, findQuery, syntaxTheme])
@@ -973,7 +1023,7 @@ export function App(props: AppProps) {
   const visibleExpandedIds = matchRow?.kind === 'tool' ? new Set([...expandedIds, matchRow.id]) : expandedIds
   const transcriptOptions = { rows, columns: transcriptColumns, height: viewportHeight, expandedIds: visibleExpandedIds, syntaxTheme }
   const currentTranscript = showTranscript ? transcriptPage({ ...transcriptOptions, anchor: match ?? transcriptAnchor }) : undefined
-  const showTerminalPane = sidePanel === 'terminal'
+  const showTerminalPane = !inspectingAgents && sidePanel === 'terminal'
   const terminalFocused = showTerminalPane && sideFocused && !findDraft && terminalScreen?.exitCode === undefined
   useLayoutEffect(() => {
     if (showTerminalPane && viewportHeight > 1) terminal.current?.resize(panelColumns, viewportHeight - 1)
@@ -981,9 +1031,14 @@ export function App(props: AppProps) {
 
   const scrollTranscript = (column: number, row: number, distance: number) => {
     const viewport = viewportNode.current?.yogaNode
-    if (!currentTranscript || !viewport || findDraft || column < 1 || column > transcriptColumns) return
+    if (!viewport || findDraft || column < 1) return
     const top = viewport.getComputedTop()
     if (row <= top || row > top + viewport.getComputedHeight()) return
+    if (agentPage && agentOptions && column <= size.columns) {
+      setAgentAnchor((anchor) => transcriptPage({ ...agentOptions, anchor }).scroll(distance))
+      return
+    }
+    if (!currentTranscript || column > transcriptColumns) return
     setSelectedIndex(undefined)
     setTranscriptAnchor((anchor) => transcriptPage({ ...transcriptOptions, anchor }).scroll(distance))
   }
@@ -1033,6 +1088,33 @@ export function App(props: AppProps) {
     if (rawInputConsumed.current) return
     if (key.ctrl && input === 'c') {
       exit()
+      return
+    }
+
+    if (key.ctrl && input === 'y' && !askRef.current && !askUserRef.current && !picker && !queueDraft && !findDraft && !historySearch) {
+      syncTasks()
+      setAgentsOpen((open) => !open)
+      return
+    }
+    if (inspectingAgents) {
+      if (key.escape) {
+        if (activeAgent) setAgentId(undefined)
+        else setAgentsOpen(false)
+      } else if (activeAgent) {
+        if (key.ctrl && input === 'l') setAgentAnchor(undefined)
+        else if (shouldToggleExpand(input, key)) setAgentExpanded((expanded) => !expanded)
+        else if (agentPage && (key.pageUp || key.pageDown)) {
+          if (key.pageDown || agentPage.hasEarlier) setAgentAnchor(key.pageUp ? agentPage.previous : agentPage.next)
+        }
+      } else if (key.upArrow || key.downArrow || key.pageUp || key.pageDown) {
+        const step = key.pageUp || key.pageDown ? Math.max(1, viewportHeight - 1) : 1
+        const direction = key.upArrow || key.pageUp ? -1 : 1
+        setAgentIndex(Math.max(0, Math.min(agents.length - 1, activeAgentIndex + direction * step)))
+      } else if (key.return && agents[activeAgentIndex]) {
+        setAgentId(agents[activeAgentIndex].id)
+        setAgentAnchor(undefined)
+        setAgentExpanded(false)
+      }
       return
     }
 
@@ -1349,10 +1431,14 @@ export function App(props: AppProps) {
   const menuRows = height >= 24 ? 5 : height >= 14 ? 2 : height >= 8 ? 1 : 0
   const menuStart = Math.max(0, commandIndex - menuRows + 1)
   const showAds = funding === 'included' && height >= 24 && !ask
-  const taskSummary = height >= 20 ? agentTasks(tasks) : []
-  const activeTask = taskSummary.find((task) => task.status === 'running') ?? taskSummary.at(-1)
+  const runningAgents = agents.filter((agent) => agent.status === 'running').length
+  const agentSummary = agents.length > 0
+    ? `Subagents · ${runningAgents} running · ${agents.length} total · Ctrl+Y view` : undefined
   const activeTodo = height >= 20 ? (todos.find((todo) => todo.status === 'in_progress') ?? todos.at(-1)) : undefined
-  const hint = findDraft ? '↑↓/Enter next or previous · Esc close'
+  const hint = inspectingAgents ? activeAgent
+    ? 'Ctrl+Y main · Esc list · PgUp/PgDn scroll · Ctrl+L latest · Ctrl+O tool output'
+    : 'Ctrl+Y main · ↑↓ choose · Enter view · Esc close'
+    : findDraft ? '↑↓/Enter next or previous · Esc close'
     : searching ? '↑↓ select · Enter recall · Esc close'
     : activeQueueDraft ? 'Enter save · Esc cancel · Ctrl+J newline'
     : picker?.kind === 'mode' || picker?.kind === 'theme' ? '↑↓ select · Enter apply · Esc cancel'
@@ -1375,7 +1461,20 @@ export function App(props: AppProps) {
           <Box flexShrink={1}><Text dimColor wrap="truncate-middle">{`  ${displayPath}`}</Text></Box>
         </Box>
       ) : null}
-      {bounded ? (
+      {inspectingAgents ? (
+        <Box ref={viewportNode} flexDirection="column" flexGrow={1} flexBasis={0} minHeight={0} overflowY={bounded ? 'hidden' : 'visible'}>
+          {agentPanel ? <PanelViewport panel={agentPanel} page={panelPage(agentPanel, bounded ? viewportHeight : agentPanel.lines.length + 1, 0)} /> : null}
+          {activeAgent ? (
+            <>
+              <Text bold color="cyan" wrap="truncate-end">
+                {`${AGENT_STATUS[activeAgent.status]} · ${singleLineLabel(agentActivityTitle(activeAgent))} · ${singleLineLabel(activeAgent.agent)}${activeAgent.taskId ? ' · Background' : ''}`}
+              </Text>
+              {agentPage ? <TranscriptViewport page={agentPage} selectedIndex={undefined} />
+                : <Transcript rows={activeAgent.rows} expandedIds={agentExpandedIds} syntaxTheme={syntaxTheme} />}
+            </>
+          ) : null}
+        </Box>
+      ) : bounded ? (
         <Box ref={viewportNode} flexDirection={split ? 'row' : 'column'} flexGrow={1} flexBasis={0} minHeight={0} overflowY="hidden">
           {currentTranscript ? (
             <Box width={transcriptColumns} flexDirection="column" overflowY="hidden">
@@ -1397,13 +1496,12 @@ export function App(props: AppProps) {
           {diffOpen && diffLines ? <DiffPanel lines={diffLines} />
             : diffOpen && diffView ? <DiffPanel view={diffView} selected={diffSelected} /> : null}
           <TodoPanel items={todos} />
-          <ChildAgentList tasks={tasks} />
           {picker?.kind === 'resume' ? <ResumePicker sessions={picker.sessions} index={pickerIndex} />
             : pickerPanel ? <PanelViewport panel={pickerPanel} page={panelPage(pickerPanel, pickerPanel.lines.length + 1, 0)} /> : null}
         </>
       )}
       <Box flexDirection="column" flexShrink={0}>
-        {showAds ? (
+        {showAds && !inspectingAgents ? (
           <Box height={bounded ? 5 : undefined}>
             <AdDock
               enabled
@@ -1414,9 +1512,9 @@ export function App(props: AppProps) {
             />
           </Box>
         ) : null}
-        {activeTodo && !panel && !ask ? <Text dimColor wrap="truncate-end">{`Todo ${todos.length} · ${formatTodoLine(activeTodo)}`}</Text> : null}
-        {activeTask && !panel && !ask ? <Text dimColor wrap="truncate-end">{formatChildAgentLine(activeTask)}</Text> : null}
-        {notice && (!bounded || ((!panel || split) && !ask && height >= 8)) ? (
+        {activeTodo && !panel && !ask && !inspectingAgents ? <Text dimColor wrap="truncate-end">{`Todo ${todos.length} · ${formatTodoLine(activeTodo)}`}</Text> : null}
+        {agentSummary && !ask && !inspectingAgents && height >= 8 ? <Text dimColor wrap="truncate-end">{agentSummary}</Text> : null}
+        {notice && !inspectingAgents && (!bounded || ((!panel || split) && !ask && height >= 8)) ? (
           <Text dimColor wrap={bounded ? 'truncate-end' : 'wrap'}>{bounded ? noticeLines[0] : notice}</Text>
         ) : null}
         {(busy || queuedCount > 0) && height >= 8 && !ask ? (
@@ -1434,7 +1532,7 @@ export function App(props: AppProps) {
               </Text>
             </>
           ) : <PermissionDialog event={ask} />
-        ) : picker?.kind === 'mode' || picker?.kind === 'theme' ? null : (
+        ) : inspectingAgents || picker?.kind === 'mode' || picker?.kind === 'theme' ? null : (
           <Composer
             draft={activeQueueDraft ?? findDraft ?? (searching ? promptDraft(historySearch.query) : draft)}
             focused={promptActive && !terminalFocused}
@@ -1478,7 +1576,7 @@ export function App(props: AppProps) {
         {ask && currentTranscript && (currentTranscript.hasEarlier || currentTranscript.hasLater) && height >= 7 ? (
           <Text dimColor wrap="truncate-end">PgUp/PgDn conversation · Ctrl+L latest</Text>
         ) : null}
-        {height >= 7 && (promptActive || currentPanel || picker) ? (
+        {height >= 7 && (promptActive || currentPanel || picker || inspectingAgents) ? (
           <Text dimColor wrap={bounded ? 'truncate-end' : 'wrap'}>{hint}</Text>
         ) : null}
       </Box>

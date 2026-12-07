@@ -1,12 +1,13 @@
 import { Box, Text } from 'ink'
 import { DEFAULT_SYNTAX_THEME, type Message, type StreamEvent, type SyntaxTheme, type ToolResult } from '@ravenclaw/core'
 import { renderPlainTerminalMarkdown, type StyledLine } from './terminal-markdown'
+import { displayText } from './terminal-layout'
 
 export type TranscriptRow =
   | { kind: 'user'; text: string }
   | { kind: 'assistant'; text: string }
   | { kind: 'thinking'; text: string }
-  | { kind: 'tool'; id: string; name: string; input: unknown; result?: ToolResult; progress?: string }
+  | { kind: 'tool'; id: string; name: string; input: unknown; result?: ToolResult; progress?: string; taskLabel?: string }
   | { kind: 'status'; message: string }
   | { kind: 'compact'; summary: string }
   | { kind: 'error'; message: string }
@@ -75,11 +76,131 @@ export function visibleToolResult(
 ): string | undefined {
   const content = row.result?.content
   if (!content) return undefined
+  if (row.name === 'Agent' && dispatchedTaskId(content)) return undefined
+  if (row.name === 'TaskOutput') {
+    const task = parseTaskOutput(row, content)
+    if (task) return task.output ? clipToolResult(task.output) : undefined
+    if (content.startsWith('TaskOutput failed: ')) return clipToolResult(content.slice('TaskOutput failed: '.length))
+  }
   if (row.result?.ok && isCompactTool(row.name) && expandedIds?.has(row.id) !== true) return undefined
   return clipToolResult(content)
 }
 
+type ToolRow = Extract<TranscriptRow, { kind: 'tool' }>
+
+export function formatTranscriptTool(row: ToolRow): { label: string; mark: string; color: string; failed: boolean } {
+  let label = formatToolRow(row.name, row.input)
+  const content = row.result?.content ?? ''
+  let status = row.result ? row.result.ok ? 'completed' : 'failed' : 'running'
+  let dispatched = false
+  if (row.name === 'Agent') {
+    const taskId = dispatchedTaskId(content)
+    if (taskId) {
+      label += ' · Started in background'
+      dispatched = true
+    } else if (/^(?:Agent failed:|Unknown subagent:|Subagent '.+' is not spawnable|incomplete:|persist_failed:)/.test(content)) {
+      status = 'failed'
+    } else if (content.startsWith('aborted:')) {
+      status = 'killed'
+    }
+  } else if (row.name === 'TaskOutput' || row.name === 'TaskStop' || row.name === 'TaskSteer') {
+    if (row.taskLabel) label = `${taskAction(row.name)} · ${row.taskLabel}`
+    const task = row.name === 'TaskOutput' ? parseTaskOutput(row, content) : undefined
+    if (task) {
+      status = task.status
+      const state = task.status === 'running' ? 'Running' : task.status === 'completed' ? 'Completed'
+        : task.status === 'killed' ? 'Stopped' : 'Failed'
+      label += ` · ${state}${task.timedOut ? ' (wait timed out)' : ''}`
+    } else if (content.startsWith(`${row.name} failed:`)) status = 'failed'
+  }
+  const failed = status === 'failed'
+  const mark = dispatched ? '↗' : failed ? '✗' : status === 'killed' ? '■' : status === 'completed' ? '✓' : '…'
+  const color = failed ? 'red' : status === 'killed' ? 'yellow' : status === 'completed' && !dispatched ? 'green' : 'cyan'
+  return { label, mark, color, failed }
+}
+
+function dispatchedTaskId(content: string): string | undefined {
+  if (!content.startsWith('{') || !content.includes('"dispatched"')) return undefined
+  try {
+    const handle = JSON.parse(content)
+    if (handle?.status === 'dispatched' && typeof handle.taskId === 'string' && typeof handle.childSessionId === 'string') {
+      return handle.taskId
+    }
+  } catch {
+    // Agent results may be arbitrary text.
+  }
+  return undefined
+}
+
+function parseTaskOutput(row: ToolRow, content: string) {
+  const match = /^task \S+  (running|completed|failed|killed)(?:\n|$)/.exec(content)
+  if (!match) return undefined
+  let output = content.slice(match[0].length)
+  const block = (row.input as { block?: unknown } | null | undefined)?.block === true
+  const timedOut = match[1] === 'running' && block && output.split('\n', 1)[0] === 'timed out waiting for completion'
+  if (timedOut) output = output.replace(/^timed out waiting for completion\n?/, '')
+  if (match[1] !== 'running') {
+    const exit = /^exit_code=(-?\d+)(?:\n|$)/.exec(output)
+    if (exit) output = (exit[1] === '0' ? '' : `Exit code ${exit[1]}\n`) + output.slice(exit[0].length)
+  }
+  return { status: match[1], timedOut, output: output.trimEnd() }
+}
+
+function taskAction(name: string): string {
+  return name === 'TaskOutput' ? 'Task output' : name === 'TaskStop' ? 'Stop task' : 'Message task'
+}
+
+function taskIdFromInput(name: string, input: unknown): string | undefined {
+  if (name !== 'TaskOutput' && name !== 'TaskStop' && name !== 'TaskSteer') return undefined
+  const args = input as { task_id?: unknown; taskId?: unknown } | null | undefined
+  const id = name === 'TaskSteer' ? args?.taskId : args?.task_id
+  return typeof id === 'string' ? id : undefined
+}
+
+export function singleLineLabel(text: string): string {
+  return clip(displayText(text).replace(/\s+/g, ' ').trim(), 76)
+}
+
+function agentLabel(input: unknown): string {
+  const args = input as { description?: unknown; prompt?: unknown; subagent?: unknown } | null | undefined
+  const description = typeof args?.description === 'string' ? singleLineLabel(args.description) : ''
+  const prompt = typeof args?.prompt === 'string' ? singleLineLabel(args.prompt) : ''
+  const role = typeof args?.subagent === 'string' ? singleLineLabel(args.subagent) : ''
+  return description || prompt || role
+}
+
+function toolCallRow(rows: TranscriptRow[], id: string, name: string, input: unknown): ToolRow {
+  const row: ToolRow = { kind: 'tool', id, name, input }
+  const taskId = taskIdFromInput(name, input)
+  if (taskId) {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const item = rows[i]
+      if (item?.kind !== 'tool' || !item.result?.ok || !item.result.content.includes(taskId)) continue
+      if (item.name === 'Agent' && dispatchedTaskId(item.result.content) === taskId) {
+        const label = agentLabel(item.input)
+        if (label) row.taskLabel = label
+        break
+      }
+      if (item.name === 'Bash' && item.result.content.split('\n', 1)[0] === `started background task ${taskId}`) {
+        row.taskLabel = formatToolRow(item.name, item.input)
+        break
+      }
+    }
+  }
+  return row
+}
+
 export function formatToolRow(name: string, input: unknown): string {
+  if (name === 'Agent') {
+    const batch = (input as { agents?: unknown } | null | undefined)?.agents
+    if (Array.isArray(batch) && batch.length > 0) return `Subagents · ${batch.length} in parallel`
+    const title = agentLabel(input)
+    return title ? `Subagent · ${title}` : 'Subagent'
+  }
+  if (name === 'TaskOutput' || name === 'TaskStop' || name === 'TaskSteer') {
+    const id = taskIdFromInput(name, input)
+    return id ? `${taskAction(name)} · ${singleLineLabel(id)}` : taskAction(name)
+  }
   const label = toolArg(name, input)
   return label ? `${name} ${label}` : name
 }
@@ -125,7 +246,7 @@ export function applyStreamEvent(rows: TranscriptRow[], event: StreamEvent): Tra
     case 'tool_call':
       return [
         ...rows,
-        { kind: 'tool', id: event.id, name: event.name, input: event.input },
+        toolCallRow(rows, event.id, event.name, event.input),
       ]
     case 'tool_progress': {
       const index = rows.findLastIndex((row) => row.kind === 'tool' && row.id === event.id)
@@ -136,7 +257,8 @@ export function applyStreamEvent(rows: TranscriptRow[], event: StreamEvent): Tra
     case 'tool_result':
       return rows.map((row) =>
         row.kind === 'tool' && row.id === event.id
-          ? { kind: 'tool', id: row.id, name: row.name, input: row.input, result: event.result }
+          ? { kind: 'tool', id: row.id, name: row.name, input: row.input, result: event.result,
+              ...(row.taskLabel !== undefined ? { taskLabel: row.taskLabel } : {}) }
           : row,
       )
     case 'status':
@@ -168,12 +290,7 @@ export function rowsFromMessages(messages: Message[]): TranscriptRow[] {
         } else if (block.type === 'thinking' && block.text) {
           rows.push({ kind: 'thinking', text: block.text })
         } else if (block.type === 'tool_use') {
-          rows.push({
-            kind: 'tool',
-            id: block.id,
-            name: block.name,
-            input: block.input,
-          })
+          rows.push(toolCallRow(rows, block.id, block.name, block.input))
         }
       }
       continue
@@ -246,12 +363,12 @@ function TranscriptItem(props: {
       return <Text dimColor inverse={selected}>{row.text}</Text>
     case 'tool': {
       const result = visibleToolResult(row, props.expandedIds)
-      const collapsed = result === undefined && Boolean(row.result?.ok && row.result.content)
-      const mark = row.result ? (row.result.ok ? '✓' : '✗') : '…'
+      const collapsed = result === undefined && isCompactTool(row.name) && Boolean(row.result?.ok && row.result.content)
+      const { label, mark, color, failed } = formatTranscriptTool(row)
       const header = (
         <Text inverse={selected}>
-          <Text color={row.result ? (row.result.ok ? 'green' : 'red') : 'cyan'}>{mark}</Text>
-          {` ${formatToolRow(row.name, row.input)}`}
+          <Text color={color}>{mark}</Text>
+          {` ${label}`}
           {collapsed ? <Text dimColor>{selected ? '  (Ctrl+O to expand)' : '  …'}</Text> : null}
         </Text>
       )
@@ -260,7 +377,7 @@ function TranscriptItem(props: {
         <Box flexDirection="column">
           {header}
           <Box paddingLeft={2}>
-            {row.result?.ok ? <Text dimColor>{result}</Text> : <Text color="red">{result}</Text>}
+            {failed ? <Text color="red">{result}</Text> : <Text dimColor>{result}</Text>}
           </Box>
         </Box>
       )

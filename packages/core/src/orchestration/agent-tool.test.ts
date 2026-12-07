@@ -33,7 +33,7 @@ import { editTool } from '../tools/edit'
 import { readTool } from '../tools/read'
 import { setChildOutput } from '../tools/set-output'
 import { skillTool } from '../tools/skill'
-import { createAgentTool, MAX_PARALLEL_CHILDREN } from './agent-tool'
+import { createAgentTool, MAX_PARALLEL_CHILDREN, type AgentActivityEvent } from './agent-tool'
 import { taskSteerTool } from '../tools/task'
 import { createTaskRegistry } from '../tasks/registry'
 import { drainAgentMail } from '../tasks/mailbox'
@@ -249,6 +249,7 @@ function createTestAgent(
     specialistModel?: string
     modelResolver?: ModelResolver
     askUser?: SessionEngineOptions['askUser']
+    onAgentActivity?: (event: AgentActivityEvent) => void
   } = {},
 ) {
   const store = over.store ?? createMemoryStore()
@@ -267,6 +268,7 @@ function createTestAgent(
   if (over.childMaxRounds !== undefined) opts.childMaxRounds = over.childMaxRounds
   if (over.maxAgentDepth !== undefined) opts.maxAgentDepth = over.maxAgentDepth
   if (over.system !== undefined) opts.system = over.system
+  if (over.onAgentActivity !== undefined) opts.onAgentActivity = over.onAgentActivity
   return { store, provider, tool: createAgentTool(opts) }
 }
 
@@ -1882,7 +1884,8 @@ describe('createAgentTool', () => {
     try {
       await store.createSession(session)
       const provider = createFakeProvider([textThenStop('bg-done')])
-      const { tool } = createTestAgent({ store, provider })
+      const activity: AgentActivityEvent[] = []
+      const { tool } = createTestAgent({ store, provider, onAgentActivity: (event) => { activity.push(event) } })
       const tasks = createTaskRegistry()
       const turn = makeTurn(session)
       const ctx = { ...makeCtx(turn), tasks }
@@ -1911,6 +1914,9 @@ describe('createAgentTool', () => {
       const children = await store.listSessions({ parentSessionId: session.id })
       expect(children).toHaveLength(1)
       expect(children[0]?.id).toBe(parsed.childSessionId)
+      expect(activity[0]).toMatchObject({ type: 'started', id: parsed.childSessionId, parentId: session.id, taskId: parsed.taskId })
+      expect(activity).toContainEqual({ type: 'stream', id: parsed.childSessionId, event: { type: 'text_delta', text: 'bg-done' } })
+      expect(activity.at(-1)).toEqual({ type: 'finished', id: parsed.childSessionId, status: 'completed', result: 'bg-done' })
 
       const notices = await drainAgentMail(store, session.id)
       expect(notices).toHaveLength(1)

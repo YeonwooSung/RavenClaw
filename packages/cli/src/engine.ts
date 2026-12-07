@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { createAgentActivity } from './agent-activity'
 import { filterToolsByAllowList } from './allowed-tools'
 import { createAskUserBridge, elicitViaAskUser, type AskUserBridge } from './ask-host'
 import {
@@ -288,6 +289,7 @@ export function createSessionTools(opts: {
   deferredCatalog?: Tool[]
   modelResolver?: ModelResolver
   specialistModel?: string
+  onAgentActivity?: Parameters<typeof createAgentTool>[0]['onAgentActivity']
 }): Tool[] {
   const networkOn = opts.network === true
   const root = createRootTools(opts.store, opts.bash ?? bashTool, opts.askTool, networkOn, opts.backend)
@@ -318,6 +320,7 @@ export function createSessionTools(opts: {
   if (opts.system !== undefined) agentOpts.system = opts.system
   if (opts.hooks !== undefined) agentOpts.hooks = opts.hooks
   if (opts.modelResolver !== undefined) agentOpts.modelResolver = opts.modelResolver
+  if (opts.onAgentActivity !== undefined) agentOpts.onAgentActivity = opts.onAgentActivity
   if (opts.specialistModel !== undefined && opts.specialistModel !== '') {
     agentOpts.specialistModel = opts.specialistModel
   }
@@ -381,6 +384,7 @@ export function createAskBridge(): AskBridge {
 
 export interface CliRuntimeBase {
   engine?: SessionEngine
+  agentActivity?: ReturnType<typeof createAgentActivity> | undefined
   store: SessionStore
   provider: Provider
   config: ResolvedConfig
@@ -437,6 +441,7 @@ export async function openEngine(opts: {
   askQuestions: AskUserBridge
   mcpErrors: Array<{ name: string; message: string }>
   modelResolver: ModelResolver
+  agentActivity: ReturnType<typeof createAgentActivity> | undefined
 }> {
   const askQuestions = createAskUserBridge()
   const session = opts.session ?? newSessionRecord({
@@ -491,8 +496,10 @@ async function finishOpenEngine(
   askQuestions: AskUserBridge
   mcpErrors: Array<{ name: string; message: string }>
   modelResolver: ModelResolver
+  agentActivity: ReturnType<typeof createAgentActivity> | undefined
 }> {
   const { session, lockHolderId, askQuestions } = ready
+  const agentActivity = opts.lockHolderName === 'tui' ? createAgentActivity() : undefined
   const compact = compactPolicyFromConfig(opts.config.compact)
   applyAuxCompactPolicy(compact, {
     config: opts.config,
@@ -564,6 +571,7 @@ async function finishOpenEngine(
       mcpTools,
       deferredCatalog,
       hooks,
+      onAgentActivity: agentActivity?.observe,
       askTool:
         opts.askUserHost === true
           ? createAskUserTool((input, signal) => askQuestions.ask(input, signal))
@@ -673,6 +681,7 @@ async function finishOpenEngine(
     askQuestions,
     mcpErrors,
     modelResolver,
+    agentActivity,
   }
   } catch (error) {
     if (mcpCloser) {
@@ -936,7 +945,7 @@ export async function bootCli(
   if (wantBackgroundReview(config, opts.surface, funding)) {
     engineOpts.backgroundReview = true
   }
-  const { engine, mcpCloser, askQuestions, mcpErrors, modelResolver } = await openEngine(engineOpts)
+  const { engine, mcpCloser, askQuestions, mcpErrors, modelResolver, agentActivity } = await openEngine(engineOpts)
   const mcpStatus = mcpErrors.length > 0 ? formatMcpLoadErrors(mcpErrors) : undefined
   const wt = opts.flags.worktree
   if (wt !== undefined && wt !== false) {
@@ -957,6 +966,7 @@ export async function bootCli(
         askQuestions,
         mcpErrors,
         modelResolver,
+        agentActivity,
         ...(mcpStatus !== undefined ? { status: mcpStatus } : {}),
         lockHolderId,
         lockHolderName,
@@ -975,6 +985,7 @@ export async function bootCli(
     askQuestions,
     mcpErrors,
     modelResolver,
+    agentActivity,
     ...(mcpStatus !== undefined ? { status: mcpStatus } : {}),
     lockHolderId,
     lockHolderName,
@@ -1015,7 +1026,7 @@ export async function resumeRuntime(
       profile: getModelProfile(loaded.session.model, profileOverridesFor(runtime.config, loaded.session.model)),
     }
     : runtime.config
-  const { engine, mcpCloser, askQuestions, mcpErrors, modelResolver } = await openEngine({
+  const { engine, mcpCloser, askQuestions, mcpErrors, modelResolver, agentActivity } = await openEngine({
     provider: resumed.provider,
     liveKind: resumed.kind,
     store: runtime.store,
@@ -1057,6 +1068,7 @@ export async function resumeRuntime(
     askQuestions,
     mcpErrors,
     modelResolver,
+    agentActivity,
     status: mcpStatus,
     hasPaidCapacityPlan: resumed.hasPaidCapacityPlan,
     lockHolderId,
@@ -1098,7 +1110,7 @@ export async function openNewSession(
   const prevEngine = runtime.engine
   const lockHolderId = runtime.lockHolderId ?? crypto.randomUUID()
   const lockHolderName = runtime.lockHolderName ?? 'tui'
-  const { engine, mcpCloser, askQuestions, mcpErrors, modelResolver } = await openEngine({
+  const { engine, mcpCloser, askQuestions, mcpErrors, modelResolver, agentActivity } = await openEngine({
     provider,
     store: runtime.store,
     config: runtime.config,
@@ -1131,6 +1143,7 @@ export async function openNewSession(
     askQuestions,
     mcpErrors,
     modelResolver,
+    agentActivity,
     status: mcpStatus,
     hasPaidCapacityPlan: access.admitted ? access.hasPaidCapacityPlan : false,
     remainingSessions: access.admitted ? access.remainingSessions : undefined,

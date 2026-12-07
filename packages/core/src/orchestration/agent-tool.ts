@@ -76,6 +76,15 @@ export interface AgentInput extends AgentChildInput {
   agents?: AgentChildInput[]
 }
 
+export type AgentActivityStatus = 'running' | 'completed' | 'stopped' | 'failed'
+type ChildCompletion = { result: string; status: Exclude<AgentActivityStatus, 'running'> }
+
+export type AgentActivityEvent = { id: string } & (
+  | { type: 'started'; parentId: string; agent: string; prompt: string; description?: string; taskId?: string }
+  | { type: 'stream'; event: StreamEvent }
+  | { type: 'finished'; status: Exclude<AgentActivityStatus, 'running'>; result?: string }
+)
+
 const childInputProperties = {
   prompt: { type: 'string', minLength: 1 },
   context: { type: 'string' },
@@ -123,6 +132,7 @@ export function createAgentTool(opts: {
   hooks?: PermissionHook[]
   /** Deepest nesting level. Unset uses DEFAULT_MAX_AGENT_DEPTH. */
   maxAgentDepth?: number
+  onAgentActivity?: (event: AgentActivityEvent) => void
 }): Tool<AgentInput, string> {
   const maxAgentDepth = opts.maxAgentDepth ?? DEFAULT_MAX_AGENT_DEPTH
   // Per-instance: nested children get this same tool, so the whole root tree shares it.
@@ -221,17 +231,51 @@ async function spawnChild(
   ctx: ToolContext,
   opts: AgentToolOpts,
   graph: AgentGraph,
-  childSessionId?: string,
+  childSessionId = crypto.randomUUID(),
   taskId?: string,
 ): Promise<string> {
+  let completion: ChildCompletion | undefined
+  const emit: typeof opts.onAgentActivity = opts.onAgentActivity && ((event) => {
+    try {
+      opts.onAgentActivity?.(event)
+    } catch {
+      // Host observers must not interrupt child execution.
+    }
+  })
+  emit?.({
+    type: 'started', id: childSessionId, parentId: ctx.turn.sessionId,
+    agent: input.subagent ?? 'general', prompt: input.prompt,
+    ...(input.description !== undefined ? { description: input.description } : {}),
+    ...(taskId !== undefined ? { taskId } : {}),
+  })
+  try {
+    completion = await runChild(input, ctx, opts, graph, childSessionId, taskId,
+      emit && ((event) => emit({ type: 'stream', id: childSessionId, event })))
+    return completion.result
+  } finally {
+    emit?.({ type: 'finished', id: childSessionId,
+      status: ctx.signal.aborted ? 'stopped' : completion?.status ?? 'failed',
+      ...(completion ? { result: completion.result } : {}) })
+  }
+}
+
+async function runChild(
+  input: AgentChildInput,
+  ctx: ToolContext,
+  opts: AgentToolOpts,
+  graph: AgentGraph,
+  childSessionId: string,
+  taskId: string | undefined,
+  observe?: (event: StreamEvent) => void,
+): Promise<ChildCompletion> {
   const projectCwd = ctx.turn.projectCwd ?? ctx.turn.cwd
   const targetId = input.subagent ?? 'general'
   if (!spawnableFrom(ctx.turn, projectCwd).has(targetId)) {
-    return `Subagent '${targetId}' is not spawnable`
+    return { result: `Subagent '${targetId}' is not spawnable`, status: 'failed' }
   }
 
   const definition = getAgentDefinition(targetId, projectCwd)
-  if (!definition) return `Unknown subagent: ${input.subagent}`
+  if (!definition) return { result: `Unknown subagent: ${input.subagent}`, status: 'failed' }
   const childDepth = (ctx.turn.agentDepth ?? 0) + 1
 
   const maxRounds =
@@ -251,7 +295,7 @@ async function spawnChild(
   let childProfile: ModelProfile
   if (opts.modelResolver !== undefined) {
     const resolved = opts.modelResolver.resolve(childModel)
-    if (!resolved.ok) return `Agent failed: ${resolved.error}`
+    if (!resolved.ok) return { result: `Agent failed: ${resolved.error}`, status: 'failed' }
     childProvider = resolved.provider
     childProfile = resolved.profile
   } else {
@@ -304,6 +348,7 @@ async function spawnChild(
   })
   let engine: SessionEngine | undefined
   let result = INCOMPLETE_TEXT
+  let status: ChildCompletion['status'] = 'failed'
   let report: WorktreeCleanupReport | undefined
 
   try {
@@ -313,9 +358,10 @@ async function spawnChild(
       await opts.store.upsertSession(childSession)
     }
 
-    const oneShot = await maybeRunCommandRunner(input, definition, childTools, childTurn, ctx, opts)
+    const oneShot = await maybeRunCommandRunner(input, definition, childTools, childTurn, ctx, opts, observe)
     if (oneShot?.done) {
       result = oneShot.text
+      status = oneShot.ok ? 'completed' : 'failed'
     } else {
       if (oneShot && !oneShot.done) appendCommandOutput(userMessage, oneShot.text)
 
@@ -352,7 +398,7 @@ async function spawnChild(
       if (taskId !== undefined) ctx.tasks?.attachEngine(taskId, engine)
       const unlinkEngine = linkEngineAbort(ctx.signal, engine)
       try {
-        const end = await drainLoop(engine.submitMessage(userPayload))
+        const end = await drainLoop(engine.submitMessage(userPayload), observe)
         syncChildFromEngine(childSession, childTurn, engine, parentCwd)
         const loaded = await opts.store.loadSession(childSession.id).catch(() => undefined)
         if (loaded) childTurn.messages = loaded.messages
@@ -363,6 +409,8 @@ async function spawnChild(
           ctx.signal,
           childSession.id,
         )
+        status = end.reason === 'completed' ? 'completed'
+          : end.reason === 'aborted' || end.reason === 'cancelled' || end.reason === 'hook_stopped' ? 'stopped' : 'failed'
       } finally {
         unlinkEngine()
         await engine.close({ releaseLock: false }).catch(() => undefined)
@@ -376,6 +424,7 @@ async function spawnChild(
     if (error instanceof PersistError) throw error
     if (isAbortError(error) || ctx.signal.aborted || childAbort.signal.aborted) {
       result = ABORTED_TEXT
+      status = 'stopped'
     } else {
       const structured = takeChildOutput(childSession.id)
       if (structured !== undefined) result = boundChildResult(structured)
@@ -394,7 +443,7 @@ async function spawnChild(
     report = isolated.cleanup()
   }
   if (isolated.created && report) result = appendWorktreeLine(result, report)
-  return result
+  return { result, status }
 }
 
 function appendWorktreeLine(body: string, report: WorktreeCleanupReport): string {
@@ -684,10 +733,12 @@ function bindChildTurnFields(
 
 async function drainLoop(
   gen: AsyncGenerator<StreamEvent, RoundEnd>,
+  observe?: (event: StreamEvent) => void,
 ): Promise<RoundEnd> {
   while (true) {
     const next = await gen.next()
     if (next.done) return next.value
+    observe?.(next.value)
   }
 }
 
@@ -744,7 +795,8 @@ async function maybeRunCommandRunner(
   childTurn: Turn,
   ctx: ToolContext,
   opts: { store: SessionStore; hooks?: PermissionHook[] },
-): Promise<{ done: true; text: string } | { done: false; text: string } | undefined> {
+  observe?: (event: StreamEvent) => void,
+): Promise<{ done: true; text: string; ok: boolean } | { done: false; text: string } | undefined> {
   if (definition.id !== 'command-runner') return undefined
   const command = resolveCommand(input)
   if (command === undefined) return undefined
@@ -768,7 +820,7 @@ async function maybeRunCommandRunner(
     ...(opts.hooks !== undefined ? { hooks: opts.hooks } : {}),
   })
   if (decision.behavior === 'deny') {
-    return { done: true, text: decision.message }
+    return { done: true, text: decision.message, ok: false }
   }
   if (decision.behavior === 'ask') return undefined
 
@@ -782,22 +834,30 @@ async function maybeRunCommandRunner(
   try {
     await opts.store.persistToolCalls(childTurn.sessionId, asst)
   } catch {
-    return { done: true, text: PERSIST_FAILED_TEXT }
+    return { done: true, text: PERSIST_FAILED_TEXT, ok: false }
   }
 
+  observe?.({ type: 'tool_call', id: toolUseId, name: 'Bash', input: value })
   const output = await bash.execute(value, {
     turn: childTurn,
     signal: childTurn.abort.signal,
-    onProgress: ctx.onProgress,
+    onProgress: observe ? (text) => {
+      ctx.onProgress(text)
+      observe({ type: 'tool_progress', id: toolUseId, text })
+    } : ctx.onProgress,
   })
-  const text = formatSettledOutput(bash, output).content
+  const formatted = formatSettledOutput(bash, output)
+  const text = formatted.content
+  const ok = !(output && typeof output === 'object' && 'exitCode' in output
+    && typeof output.exitCode === 'number' && output.exitCode !== 0)
+  observe?.({ type: 'tool_result', id: toolUseId, result: { toolUseId, ok, ...formatted } })
   try {
     await opts.store.persistToolResults(childTurn.sessionId, [makeToolMessage(toolUseId, true, text)])
   } catch {
     // pairing is best-effort once the one-shot has returned
   }
   if (text.length < COMMAND_RUNNER_ONESHOT_LIMIT) {
-    return { done: true, text: boundChildResult(text) }
+    return { done: true, text: boundChildResult(text), ok }
   }
   return { done: false, text }
 }

@@ -1,18 +1,49 @@
 import { describe, expect, test } from 'bun:test'
-import type { ToolResult } from '@ravenclaw/core'
+import type { Message, ToolResult } from '@ravenclaw/core'
 import {
   RESULT_CLIP,
   TRANSCRIPT_EXPAND_KEY,
   TRANSCRIPT_WINDOW,
   clipToolResult,
+  formatTranscriptTool,
   windowedRows,
   isCompactTool,
+  rowsFromMessages,
   selectedToolId,
   shouldToggleExpand,
   toggleExpanded,
   visibleToolResult,
   type TranscriptRow,
 } from './transcript'
+
+test('restored agent dispatch and task output show the work and its actual status', () => {
+  const messages: Message[] = [
+    { role: 'assistant', id: 'a1', createdAt: 0, blocks: [
+      { type: 'tool_use', id: 'start', name: 'Agent', input: { prompt: 'Inspect the design', description: 'Review design' } },
+    ] },
+    { role: 'tool', id: 'r1', toolUseId: 'start', ok: true, createdAt: 0, blocks: [
+      { type: 'text', text: '{"status":"dispatched","taskId":"b_review","childSessionId":"child-review"}' },
+    ] },
+    { role: 'assistant', id: 'a2', createdAt: 0, blocks: [
+      { type: 'tool_use', id: 'poll', name: 'TaskOutput', input: { task_id: 'b_review', block: true } },
+      { type: 'tool_use', id: 'finished', name: 'TaskOutput', input: { task_id: 'b_review' } },
+    ] },
+    { role: 'tool', id: 'r2', toolUseId: 'poll', ok: true, createdAt: 0, blocks: [
+      { type: 'text', text: 'task b_review  running\ntimed out waiting for completion' },
+    ] },
+    { role: 'tool', id: 'r3', toolUseId: 'finished', ok: true, createdAt: 0, blocks: [
+      { type: 'text', text: 'task b_review  completed\nexit_code=0\nReview complete.' },
+    ] },
+  ]
+  const tools = rowsFromMessages(messages).filter((row) => row.kind === 'tool')
+  expect(tools.map((row) => formatTranscriptTool(row).label)).toEqual([
+    'Subagent · Review design · Started in background',
+    'Task output · Review design · Running (wait timed out)',
+    'Task output · Review design · Completed',
+  ])
+  expect(tools.map((row) => formatTranscriptTool(row).mark)).toEqual(['↗', '…', '✓'])
+  expect(tools.map((row) => visibleToolResult(row))).toEqual([undefined, undefined, 'Review complete.'])
+})
 
 function toolRow(
   name: string,

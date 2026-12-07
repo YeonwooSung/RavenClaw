@@ -2,7 +2,7 @@ import { Box, Text } from 'ink'
 import { DEFAULT_SYNTAX_THEME, type SyntaxTheme } from '@ravenclaw/core'
 import { displayText, wrapDisplayText } from './terminal-layout'
 import { renderTerminalMarkdown, type StyledLine, type StyledRange, type TerminalStyle } from './terminal-markdown'
-import { formatToolRow, renderStyledLine, visibleToolResult, type TranscriptRow } from './transcript'
+import { formatTranscriptTool, isCompactTool, renderStyledLine, visibleToolResult, type TranscriptRow } from './transcript'
 
 export interface TranscriptPosition {
   row: number
@@ -42,18 +42,18 @@ function sourceLines(row: TranscriptRow, columns: number, expandedIds: ReadonlyS
       break
     case 'tool': {
       const result = visibleToolResult(row, expandedIds)
-      const mark = row.result ? (row.result.ok ? '✓' : '✗') : '…'
-      const collapsed = result === undefined && Boolean(row.result?.ok && row.result.content)
+      const { label, mark, color, failed } = formatTranscriptTool(row)
+      const collapsed = result === undefined && isCompactTool(row.name) && Boolean(row.result?.ok && row.result.content)
       source = [{
-        text: `${mark} ${formatToolRow(row.name, row.input)}${collapsed ? '  ·  Ctrl+O to expand' : ''}`,
+        text: `${mark} ${label}${collapsed ? '  ·  Ctrl+O to expand' : ''}`,
         bold: true,
-        color: row.result ? (row.result.ok ? 'green' : 'red') : 'cyan',
+        color,
       }]
       const output = result ?? (!row.result && row.progress
         ? displayText(row.progress).trimEnd().split('\n').slice(-3).join('\n') : undefined)
       if (output) {
         for (const text of displayText(output).replace(/\n$/, '').split('\n')) {
-          source.push({ text: `│ ${text}`, ...(row.result?.ok === false ? { color: 'red' } : { dimColor: true }) })
+          source.push({ text: `│ ${text}`, ...(failed ? { color: 'red' } : { dimColor: true }) })
         }
       }
       break

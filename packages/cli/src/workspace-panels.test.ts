@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { createElement } from 'react'
 import { render } from 'ink'
-import { createMemoryStore, loadConfig, type Message } from '@ravenclaw/core'
+import { createMemoryStore, loadConfig, type Message, type Provider } from '@ravenclaw/core'
 import { App, type AppProps } from './app'
 import { createAskBridge, openEngine, providerFromConfig } from './engine'
 import { findTranscriptMatches } from './transcript-viewport'
@@ -20,16 +20,18 @@ async function withApp(
     paint: () => Promise<void>
     permit: ReturnType<typeof createAskBridge>['ask']
   }) => Promise<void>,
-  opts?: Pick<AppProps, 'openTerminal'>,
+  opts?: Pick<AppProps, 'openTerminal'> & { stream?: Provider['stream'] },
 ) {
   const home = mkdtempSync(join(tmpdir(), 'raven-workspace-panels-'))
   try {
     const config = loadConfig({ home, flags: { provider: 'ollama', bare: true } })
     const provider = await providerFromConfig(config)
+    const { stream, ...appOptions } = opts ?? {}
+    if (stream) provider.stream = stream
     const store = createMemoryStore()
     const ask = createAskBridge()
     const base = { config, provider, store, ask, cwd: home, lockHolderId: 'panels-test', lockHolderName: 'tui' as const }
-    const { engine } = await openEngine({ ...base, askUser: ask.ask, tools: [] })
+    const { engine, agentActivity } = await openEngine({ ...base, askUser: ask.ask, ...(stream ? {} : { tools: [] }) })
     const input = new PassThrough()
     const ready = new Promise<void>((resolve) => input.once('raw-mode-ready', resolve))
     const stdin = Object.assign(input, {
@@ -49,7 +51,7 @@ async function withApp(
       blocks: [{ type: 'text', text: Array.from({ length: 30 }, (_, i) => `saved line ${i + 1}`).join('\n') }],
       createdAt: 0,
     }]
-    const instance = render(createElement(App, { runtime: { ...base, engine }, initialMessages, ...opts }), {
+    const instance = render(createElement(App, { runtime: { ...base, engine, agentActivity }, initialMessages, ...appOptions }), {
       stdin, stdout: screen as unknown as NodeJS.WriteStream, debug: true, patchConsole: false, exitOnCtrlC: false,
     })
     const paint = () => new Promise<void>((resolve) => setImmediate(resolve))
@@ -77,6 +79,70 @@ async function withApp(
     rmSync(home, { recursive: true, force: true })
   }
 }
+
+test('subagent activity streams independently and keeps the main draft and scroll position', async () => {
+  let finishChild!: () => void
+  const childGate = new Promise<void>((resolve) => { finishChild = resolve })
+  let request = 0
+  await withApp(async ({ frame, press }) => {
+    try {
+      await press('Delegate the review')
+      await press('\r')
+      for (let i = 0; i < 100 && !frame().includes('Spawn a nested agent?'); i++) await Bun.sleep(5)
+      expect(frame()).toContain('Spawn a nested agent?')
+      await press('y')
+      for (let i = 0; i < 150 && !frame().includes('1 running'); i++) await Bun.sleep(5)
+      expect(frame()).toContain('1 running')
+
+      await press('next draft')
+      await press('\x1b[5~')
+      const firstLine = frame().match(/saved line \d+/)?.[0]
+      expect(firstLine).toBeDefined()
+      await press('\x19')
+      expect(frame()).toContain('Running · Review design')
+      await press('\r')
+      expect(frame()).toContain('Inspect the design')
+      expect(frame()).toContain('Review in progress')
+      expect(frame()).not.toContain('saved line')
+
+      await press('\x19')
+      expect(frame()).toContain('next draft')
+      expect(frame().match(/saved line \d+/)?.[0]).toBe(firstLine)
+      expect(frame()).not.toContain('Review in progress')
+      await press('\x19')
+      expect(frame()).toContain('Review in progress')
+
+      finishChild()
+      for (let i = 0; i < 150 && !frame().includes('Completed · Review design'); i++) await Bun.sleep(5)
+      expect(frame()).toContain('Completed · Review design')
+      expect(frame()).toContain('Review complete')
+      await press('\x1b')
+      expect(frame()).toContain('Subagents')
+      expect(frame()).toContain('Completed · Review design')
+      await press('\x1b')
+      expect(frame()).toContain('next draft')
+    } finally {
+      finishChild()
+    }
+  }, {
+    async *stream() {
+      request++
+      if (request === 1) {
+        yield { type: 'tool_call', id: 'agent-review', name: 'Agent', input: { prompt: 'Inspect the design', description: 'Review design' } }
+        yield { type: 'stop', reason: 'tool_use' }
+        return
+      }
+      if (request === 2) {
+        yield { type: 'text_delta', text: 'Review in progress. ' }
+        await childGate
+        yield { type: 'text_delta', text: 'Review complete.' }
+      } else {
+        yield { type: 'text_delta', text: 'Main response' }
+      }
+      yield { type: 'stop', reason: 'end' }
+    },
+  })
+})
 
 test('mouse wheel scrolls the conversation by lines and preserves the composer draft', async () => {
   await withApp(async ({ frame, press }) => {

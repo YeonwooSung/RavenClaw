@@ -512,6 +512,7 @@ export async function runOpenTuiApp(
         }
         case 'logs':
         case 'terminal':
+        case 'subagents':
           write(`The /${parsed.name} pane is available in the default Ink TUI.\n`)
           continue
         default:

@@ -32,6 +32,7 @@ export const SLASH_COMMANDS: readonly SlashCommandSpec[] = [
   },
   { name: 'permissions', usage: '/permissions', summary: 'list extra permission rule files' },
   { name: 'tasks', usage: '/tasks [kill <id>|steer <id> <text>]', summary: 'list, stop, or steer background tasks' },
+  { name: 'subagents', usage: '/subagents', summary: 'inspect live subagents in Ink' },
   { name: 'logs', usage: '/logs', summary: 'toggle Bash logs and task status in Ink' },
   { name: 'terminal', usage: '/terminal [close]', summary: 'toggle or close the interactive shell pane in Ink' },
   { name: 'undo', usage: '/undo', summary: 'restore files from the last edit checkpoint' },
