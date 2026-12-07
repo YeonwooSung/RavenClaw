@@ -586,7 +586,9 @@ describe('permission pipeline in queryLoop', () => {
         m.role === 'tool' && m.toolUseId === 'h1',
     )
     expect(toolMsg?.ok).toBe(false)
-    expect(toolMsg?.blocks[0]?.text).toBe(denyText('file hook'))
+    expect(toolMsg?.blocks[0]?.text).toBe(
+      `${denyText('file hook')}\nUse a permitted alternative or explain what approval is needed. Do not retry this command without new user direction.`,
+    )
   })
 
   test('setPermissionMode upserts permissionMode and prePlanMode before return', async () => {

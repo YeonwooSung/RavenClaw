@@ -79,6 +79,7 @@ export interface LoopState extends QueryLoopOptions {
   sawVerifyCommand: boolean
   lastEmptyFingerprint?: string
   stalls?: { blockedThisRound: boolean; recentRounds: boolean[]; finalRound: boolean }
+  deniedBashCalls?: Set<string>
 }
 
 const EMPTY_COMPLETION_NUDGE =
@@ -399,6 +400,9 @@ export function assembleRequest(state: LoopState): ProviderRequest {
 }
 
 const STALL_TEXT = 'stall: same tool+args+result repeated 3 times; change approach.'
+const BASH_DENIAL_HINT =
+  'Use a permitted alternative or explain what approval is needed. Do not retry this command without new user direction.'
+const REPEATED_BASH_DENIAL_TEXT = `permission_denied: this Bash command was already denied this turn. ${BASH_DENIAL_HINT}`
 const STALL_FINAL_NOTICE =
   'Repeated tool calls stalled this turn. Answer the user now: summarize what you accomplished, what is still incomplete, and what blocked you. Do not call tools.'
 const STALL_ROUND_WINDOW = 10
@@ -1013,6 +1017,7 @@ async function injectHintTexts(state: LoopState, texts: string[]): Promise<strin
     }
     state.turn.messages = after
     if (state.stalls && !state.stalls.finalRound) state.stalls.recentRounds.length = 0
+    state.deniedBashCalls?.clear()
     injected.push(text)
   }
   return injected
@@ -1297,16 +1302,33 @@ async function executeOneCall(
     }
   }
   let input = parsed.value
+  type Denial = 'permission_policy_denied' | 'permission_hook_denied' | 'permission_user_denied'
+  const denialKey = (outcome: Denial) => {
+    const command = callName === 'Bash' ? commandOrPath(input) : undefined
+    return command === undefined ? undefined : JSON.stringify([state.turn.cwd, state.turn.permissionMode, outcome, command])
+  }
+  const denyPermission = (outcome: Denial, message: string) => {
+    const key = denialKey(outcome)
+    let content = denyText(message)
+    if (key !== undefined && state.deniedBashCalls?.has(key)) {
+      recordBlockedRound(state)
+      recordResult('permission_repeat_blocked')
+      content = REPEATED_BASH_DENIAL_TEXT
+      events.push({ type: 'tool_result', id: call.id, result: { toolUseId: call.id, ok: false, content } })
+    } else {
+      recordResult(outcome)
+      if (key !== undefined) {
+        (state.deniedBashCalls ??= new Set()).add(key)
+        content += `\n${BASH_DENIAL_HINT}`
+      }
+    }
+    return { messages: [makeToolMessage(call.id, false, content)], events, abortRest: false }
+  }
 
   if (state.lifecycle) {
     const pre = await state.lifecycle.run('PreToolUse', { name: callName, input })
     if (pre?.preventContinuation === true) {
-      recordResult('permission_denied')
-      return {
-        messages: [makeToolMessage(call.id, false, denyText(pre.message ?? 'stopped by hook'))],
-        events,
-        abortRest: false,
-      }
+      return denyPermission('permission_hook_denied', pre.message ?? 'stopped by hook')
     }
     if (pre?.updatedInput !== undefined) {
       const reparsed = tool.parse(pre.updatedInput)
@@ -1349,12 +1371,9 @@ async function executeOneCall(
       ...(state.hooks !== undefined ? { hooks: state.hooks } : {}),
     })
     if (decision.behavior === 'deny') {
-      recordResult('permission_denied')
-      return {
-        messages: [makeToolMessage(call.id, false, denyText(decision.message))],
-        events,
-        abortRest: false,
-      }
+      const outcome = decision.reason === 'hook' ? 'permission_hook_denied'
+        : decision.reason === 'user' ? 'permission_user_denied' : 'permission_policy_denied'
+      return denyPermission(outcome, decision.message)
     }
     if (decision.behavior === 'ask') {
       const event: Extract<StreamEvent, { type: 'permission_ask' }> = {
@@ -1368,7 +1387,11 @@ async function executeOneCall(
       if (decision.externalFiles) event.allowOnce = true
       if (state.parentSessionId !== undefined) event.childSessionId = state.turn.sessionId
       try {
+        const userDenial = denialKey('permission_user_denied')
         const answer = await serializedAsk(async () => {
+          if (userDenial !== undefined && state.deniedBashCalls?.has(userDenial)) {
+            return denyPermission('permission_user_denied', decision.message)
+          }
           const pending: PendingAsk = {
             callId: call.id,
             sessionId: state.turn.sessionId,
@@ -1385,18 +1408,12 @@ async function executeOneCall(
           }
           await state.store.upsertPendingAsk(pending)
           emit(event)
-          return state.askUser(event, signal)
+          const answer = await state.askUser(event, signal)
+          return answer === 'deny' ? denyPermission('permission_user_denied', decision.message) : answer
         })
-        if (answer === 'deny') {
-          recordResult('permission_denied')
-          return {
-            messages: [makeToolMessage(call.id, false, denyText(decision.message))],
-            events,
-            abortRest: false,
-          }
-        }
+        if (typeof answer === 'object') return answer
         if (answer === 'ignored') {
-          recordResult('permission_denied')
+          recordResult('permission_ignored')
           return {
             messages: [makeToolMessage(call.id, false, IGNORED_TEXT)],
             events,
@@ -1458,7 +1475,7 @@ async function executeOneCall(
 
   if (isStalled(state, callName, input)) {
     recordBlockedRound(state)
-    recordResult('execution_error')
+    recordResult('stall_blocked')
     events.push({
       type: 'tool_result',
       id: call.id,

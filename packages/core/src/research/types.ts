@@ -26,7 +26,17 @@ export interface ResearchModelAttempt {
 export interface ResearchToolResult {
   round: number
   tool: string
-  outcome: 'success' | 'permission_denied' | 'cancelled' | 'execution_error'
+  outcome:
+    | 'success'
+    | 'permission_denied' // Legacy records did not distinguish the source.
+    | 'permission_policy_denied'
+    | 'permission_hook_denied'
+    | 'permission_user_denied'
+    | 'permission_ignored'
+    | 'permission_repeat_blocked'
+    | 'stall_blocked'
+    | 'cancelled'
+    | 'execution_error'
   executed: boolean
 }
 

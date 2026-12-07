@@ -271,7 +271,7 @@ describe('research recording', () => {
       { round: 3, attempt: 4, model: 'fallback', outcome: 'completed' },
     ])
     expect(seen.tools).toEqual([
-      { round: 1, tool: 'Echo', outcome: 'permission_denied', executed: false },
+      { round: 1, tool: 'Echo', outcome: 'permission_user_denied', executed: false },
       { round: 2, tool: 'Bash', outcome: 'execution_error', executed: true },
     ])
     expect(seen.endings).toEqual(['completed'])
@@ -368,6 +368,90 @@ describe('research recording', () => {
     await expect(finish(engine.submitMessage('record this admitted turn'))).rejects.toThrow('private error details')
     expect(seen.starts).toHaveLength(1)
     expect(seen.endings).toEqual(['turn_error'])
+  })
+
+  test.each(['user', 'policy'])('stops retrying a Bash command denied by %s', async (source) => {
+    const store = createMemoryStore()
+    const session = makeSession()
+    await store.createSession(session)
+    const seen = observeResearch()
+    let promptCount = 0
+    let executed = 0
+    const bash: Tool = {
+      ...createAskEcho(),
+      name: 'Bash',
+      parse(input) { return { ok: true, value: input } },
+      async checkPermissions() {
+        return source === 'policy'
+          ? { behavior: 'deny', reason: 'rule', message: 'denied by rule' }
+          : { behavior: 'ask', message: 'Run this?' }
+      },
+      async execute() { executed += 1; return 'should not run' },
+    }
+    const provider = createFakeProvider([
+      ...Array.from({ length: 6 }, (_, index) => toolThenStop(`denied-${index}`, 'Bash', {
+        command: 'test command', timeout: 100 + index,
+      })),
+      textThenStop('Approval is needed.'),
+    ])
+    const engine = await createSessionEngine({
+      ...engineOpts({ provider, store, session, tools: [bash] }),
+      askUser: async () => { promptCount += 1; return 'deny' },
+      maxRounds: 80,
+      research: seen.observer,
+    })
+    expect(await finish(engine.submitMessage('try the command'))).toEqual({ reason: 'tool_stalled' })
+    expect(provider.streamCount).toBe(7)
+    expect(promptCount).toBe(source === 'user' ? 1 : 0)
+    expect(executed).toBe(0)
+    expect(seen.tools.map((event) => event.outcome)).toEqual([
+      source === 'user' ? 'permission_user_denied' : 'permission_policy_denied',
+      ...Array(5).fill('permission_repeat_blocked'),
+    ])
+    expect(seen.endings).toEqual(['tool_stalled'])
+    const messages = await store.loadMessages(session.id)
+    expect(JSON.stringify(messages)).toContain('Use a permitted alternative or explain what approval is needed.')
+    expect(messages.filter((message) => message.role === 'tool')).toHaveLength(6)
+  })
+
+  test('keeps a skipped prompt, a hook denial, and a permitted alternative distinct', async () => {
+    const store = createMemoryStore()
+    const session = makeSession()
+    await store.createSession(session)
+    const seen = observeResearch()
+    const bash: Tool<{ command: string }, string> = {
+      name: 'Bash',
+      description: 'Bash test tool',
+      inputSchema: { type: 'object' },
+      isConcurrencySafe: () => false,
+      isReadOnly: () => false,
+      parse(input) {
+        return { ok: true, value: input as { command: string } }
+      },
+      async checkPermissions(input) {
+        if (input.command === 'skip') return { behavior: 'ask', message: 'Run the command?' }
+        if (input.command === 'hook') return { behavior: 'deny', reason: 'hook', message: 'Blocked by hook' }
+        return { behavior: 'allow', reason: 'mode' }
+      },
+      async execute(input) { return input.command },
+    }
+    const provider = createFakeProvider([
+      toolThenStop('skip', 'Bash', { command: 'skip' }),
+      toolThenStop('hook', 'Bash', { command: 'hook' }),
+      toolThenStop('alternative', 'Bash', { command: 'alternative' }),
+      textThenStop('done with an alternative'),
+    ])
+    const engine = await createSessionEngine({
+      ...engineOpts({ provider, store, session, tools: [bash] }),
+      askUser: async () => 'ignored',
+      research: seen.observer,
+    })
+    expect(await finish(engine.submitMessage('try alternatives'))).toEqual({ reason: 'completed' })
+    expect(seen.tools.map(({ outcome, executed }) => [outcome, executed])).toEqual([
+      ['permission_ignored', false],
+      ['permission_hook_denied', false],
+      ['success', true],
+    ])
   })
 
   test('does not collect an unpersisted user turn', async () => {

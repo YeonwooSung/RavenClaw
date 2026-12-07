@@ -7,11 +7,14 @@ import {
   createMemoryStore,
   defaultConfig,
   getModelProfile,
+  bashTool,
   openRavenclawLog,
   openResearchStore,
   type Provider,
+  type ProviderChunk,
 } from '@ravenclaw/core'
 import { bootCli, openEngine } from './engine'
+import { runResearchCommand } from './research-command'
 import {
   createSessionResearch,
   lastSessionResearchError,
@@ -194,5 +197,60 @@ test.each(['prepare', 'close'] as const)('retries failed research end writes on 
   } finally {
     runtime.close()
     db.close()
+  }
+})
+
+test('new CLI turns report denied Bash repeats and an abandoned turn without storing command text', async () => {
+  const path = join(home, 'research.db')
+  const store = createMemoryStore()
+  const config = defaultConfig()
+  const profile = getModelProfile(config.model)
+  const command = 'private test command'
+  const scripts: ProviderChunk[][] = [
+    ...Array.from({ length: 6 }, (_, index): ProviderChunk[] => [
+      { type: 'tool_call', id: `bash-${index}`, name: 'Bash', input: { command } },
+      { type: 'stop', reason: 'tool_use' },
+    ]),
+    [
+      { type: 'text_delta', text: 'I could not run the command without approval.' },
+      { type: 'stop', reason: 'end' },
+    ],
+  ]
+  const provider: Provider = {
+    id: 'research-runtime-test',
+    apiMode: 'openai_compat',
+    profile: () => profile,
+    async *stream() { yield* scripts.shift() ?? [] },
+  }
+  let prompts = 0
+  const { engine } = await openEngine({
+    cwd: home, config: { ...config, home, profile, env: {} }, provider, store,
+    askUser: async () => { prompts += 1; return 'deny' },
+    tools: [bashTool],
+    sessionResearch: { enabled: true, path },
+  })
+  try {
+    const turn = engine.submitMessage('run the command')
+    let next = await turn.next()
+    while (!next.done) next = await turn.next()
+    expect(next.value).toEqual({ reason: 'tool_stalled' })
+    expect(prompts).toBe(1)
+    const abandoned = engine.submitMessage('abandon this turn')
+    expect((await abandoned.next()).value).toMatchObject({ type: 'round_start' })
+    await abandoned.return({ reason: 'aborted' })
+
+    const report = runResearchCommand('report', { path, home })
+    expect(report.code).toBe(0)
+    expect(report.text).toContain('End unknown: 0')
+    expect(report.text).toContain('Engine end reasons: aborted 1, tool_stalled 1')
+    expect(report.text).toContain('Tool outcomes: permission_repeat_blocked 5, permission_user_denied 1')
+    const db = new Database(path, { readonly: true })
+    try {
+      expect(JSON.stringify(db.query('SELECT * FROM tool_results').all())).not.toContain(command)
+    } finally {
+      db.close()
+    }
+  } finally {
+    await engine.close()
   }
 })
