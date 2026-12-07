@@ -1,0 +1,6 @@
+{
+  "prompt": "Continue after compaction.",
+  "expect": {
+    "compactSurvivesClosedStream": true
+  }
+}

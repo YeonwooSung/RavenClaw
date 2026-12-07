@@ -62,6 +62,7 @@ type EvalExpect = {
   sandboxFsUsesBackend?: boolean
   dismissOnMessage?: boolean
   toolResultSurvivesWriterContention?: boolean
+  compactSurvivesClosedStream?: boolean
 }
 
 type EvalCase = {
@@ -170,6 +171,10 @@ export async function runEvalDir(dir: string): Promise<void> {
       await runToolResultWriterContention(spec)
       continue
     }
+    if (name === 'compact-stream-close') {
+      await runCompactStreamClose(spec)
+      continue
+    }
     throw new Error(`unknown eval fixture: ${name}`)
   }
 }
@@ -195,6 +200,82 @@ function readCase(path: string): EvalCase {
   }
   const expect = obj.expect as EvalExpect
   return { prompt: obj.prompt, expect }
+}
+
+async function runCompactStreamClose(spec: EvalCase): Promise<void> {
+  const store = createSqliteStore(':memory:')
+  try {
+    const session = makeSession()
+    await store.createSession(session)
+    await store.persistUser(session.id, {
+      id: 'old-user',
+      role: 'user',
+      blocks: [{ type: 'text', text: 'old request' }],
+      createdAt: 1,
+    })
+    await store.persistAssistant(session.id, {
+      id: 'old-assistant',
+      role: 'assistant',
+      blocks: [{ type: 'text', text: 'old reply' }],
+      usage: { input: 20_000, output: 20, cacheRead: 0, cacheWrite: 0 },
+      createdAt: 2,
+    })
+    const loaded = await store.loadSession(session.id)
+    const options = {
+      store,
+      provider: createFakeProvider([textThenStop('done')]),
+      tools: [],
+      compact: { ...defaultCompact(), protectLastMessages: 1 },
+      model: defaultModel(),
+      maxRounds: 4,
+      bare: true,
+      askUser: async () => 'deny' as const,
+    }
+    const engine = await createSessionEngine({ ...options, ...loaded })
+    try {
+      const interrupted = engine.submitMessage(spec.prompt)
+      try {
+        let next = await interrupted.next()
+        while (!next.done && next.value.type !== 'compact') next = await interrupted.next()
+        if (next.done) throw new Error('compact-stream-close: expected compaction before interrupting')
+        await store.upsertSession(session)
+      } finally {
+        await interrupted.return({ reason: 'aborted' })
+      }
+      if (!spec.expect.compactSurvivesClosedStream) return
+      if (engine.session.compactGeneration !== 1) {
+        throw new Error('compact-stream-close: live engine lost the committed generation')
+      }
+      const [stored] = await store.listSessions!()
+      if (stored?.compactGeneration !== 1) {
+        throw new Error('compact-stream-close: a stale write lowered the committed generation')
+      }
+      await engine.compactNow()
+      if ((await store.loadSession(session.id)).session.compactGeneration !== 2) {
+        throw new Error('compact-stream-close: subsequent compaction did not advance the generation')
+      }
+
+      // Reproduce the persisted counter left by older versions.
+      sqliteStoreDatabase(store)?.run('UPDATE sessions SET compact_generation = 0 WHERE id = ?', [session.id])
+      const resumed = await store.loadSession(session.id)
+      if (resumed.session.compactGeneration !== 2) {
+        throw new Error('compact-stream-close: could not resume with the last committed generation')
+      }
+      const resumedEngine = await createSessionEngine({ ...options, ...resumed })
+      try {
+        await resumedEngine.compactNow()
+        if (resumedEngine.session.compactGeneration !== 3) {
+          throw new Error('compact-stream-close: resumed compaction did not advance the generation')
+        }
+      } finally {
+        await resumedEngine.close()
+      }
+    } finally {
+      await engine.close()
+    }
+  } finally {
+    sqliteStoreDatabase(store)?.close()
+  }
 }
 
 async function runToolResultWriterContention(spec: EvalCase): Promise<void> {

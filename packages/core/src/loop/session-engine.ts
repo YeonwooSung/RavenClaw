@@ -1189,6 +1189,11 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         else if (!isAbortError(error)) researchEnd = 'turn_error'
         throw error
       } finally {
+        if (turn.compactGeneration > session.compactGeneration) {
+          // Compaction commits before its event is yielded, even if the stream is closed there.
+          session.compactGeneration = turn.compactGeneration
+          messages = turn.messages
+        }
         if (research && researchTurn) {
           // Returning the generator early skips the normal query-loop result.
           const reason = researchEnd ?? (turn.cancelKind === 'cancel' ? 'cancelled' : 'aborted')

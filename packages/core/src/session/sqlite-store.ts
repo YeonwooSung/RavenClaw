@@ -475,7 +475,7 @@ export function createSqliteStore(dbPath: string): SessionStore {
        model = excluded.model,
        permission_mode = excluded.permission_mode,
        pre_plan_mode = excluded.pre_plan_mode,
-       compact_generation = excluded.compact_generation,
+       compact_generation = MAX(sessions.compact_generation, excluded.compact_generation),
        usage_json = excluded.usage_json,
        title = excluded.title,
        parent_session_id = excluded.parent_session_id,
@@ -492,6 +492,9 @@ export function createSqliteStore(dbPath: string): SessionStore {
     `UPDATE sessions SET todos_json = ?, updated_at = ? WHERE id = ?`,
   )
   const selectSession = db.query(`SELECT * FROM sessions WHERE id = ?`)
+  const selectLatestCompactGeneration = db.query<{ generation: number | null }, [string]>(
+    `SELECT MAX(generation) AS generation FROM compact_boundaries WHERE session_id = ?`,
+  )
   const insertMessage = db.query(
     `INSERT INTO messages (
        id, session_id, created_at, role, blocks_json, tool_use_id, ok,
@@ -963,6 +966,9 @@ export function createSqliteStore(dbPath: string): SessionStore {
           throw new PersistError('unknown', `session not found: ${sessionId}`)
         }
         session = sessionFromRow(row)
+        // Older versions could overwrite the counter with a stale session snapshot.
+        const latest = selectLatestCompactGeneration.get(sessionId)?.generation
+        if (latest != null) session.compactGeneration = Math.max(session.compactGeneration, latest)
         active = readActiveMessages(sessionId)
       } catch (error) {
         throw toPersistError(error)

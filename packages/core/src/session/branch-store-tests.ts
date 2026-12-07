@@ -88,16 +88,22 @@ export function registerBranchStoreTests(open: () => SessionStore): void {
       expect(await ids(store, 's1')).toEqual(['a'])
     })
 
-    test('upsertSession does not change the leaf path', async () => {
+    test('a stale session upsert preserves the compacted path and generation', async () => {
       const store = open()
       await store.createSession(session())
       await store.persistUser('s1', user('a', 1))
       await store.persistUser('s1', user('b', 2))
       const loaded = await store.loadSession('s1')
+      await store.spliceCompactPath('s1', {
+        generation: 1,
+        summaryText: 'summary',
+        inserted: [user('summary', 3)],
+        boundaryId: 'b',
+      })
       await store.upsertSession({ ...loaded.session, title: 'renamed', updatedAt: 9 })
-      expect(await ids(store, 's1')).toEqual(['a', 'b'])
-      const again = await store.loadSession('s1')
-      expect(again.session.title).toBe('renamed')
+      expect(await ids(store, 's1')).toEqual(['summary', 'b'])
+      const [persisted] = await store.listSessions!()
+      expect(persisted).toMatchObject({ title: 'renamed', compactGeneration: 1 })
     })
 
     test('tool results chain in argument order', async () => {

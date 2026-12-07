@@ -243,7 +243,9 @@ export function createMemoryStore(): SessionStore {
     async upsertSession(session) {
       await withWrite(async () => {
         const prev = sessions.get(session.id)
-        sessions.set(session.id, keepLeaf(session, prev?.leafId))
+        const next = keepLeaf(session, prev?.leafId)
+        if (prev) next.compactGeneration = Math.max(next.compactGeneration, prev.compactGeneration)
+        sessions.set(session.id, next)
       })
     },
 
