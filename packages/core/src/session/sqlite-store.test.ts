@@ -98,6 +98,9 @@ describe('createSqliteStore', () => {
     expect(loaded.session.lastEnd).toEqual({ reason: 'cancelled' })
     expect(loaded.session.jobError).toBe('git commit failed')
     expect(loaded.session.followup).toBe('run tests')
+    loaded.session.lastEnd = { reason: 'tool_stalled' }
+    await store.upsertSession(loaded.session)
+    expect((await store.loadSession('s1')).session.lastEnd).toEqual({ reason: 'tool_stalled' })
     delete loaded.session.jobError
     delete loaded.session.followup
     loaded.session.lastEnd = { reason: 'completed' }

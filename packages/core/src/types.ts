@@ -205,6 +205,7 @@ export type RoundEnd =
   | { reason: 'completed' }
   | { reason: 'hook_stopped' }
   | { reason: 'max_rounds'; round: number }
+  | { reason: 'tool_stalled' }
   | { reason: 'aborted' }
   | { reason: 'cancelled' }
   | { reason: 'context_full' }

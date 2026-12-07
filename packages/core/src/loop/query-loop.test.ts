@@ -3270,6 +3270,89 @@ describe('queryLoop via SessionEngine', () => {
       'stall: same tool+args+result repeated 3 times; change approach.',
     )
   })
+
+  test.each(['summary', 'tool call', 'empty'])('repeated stalls allow one final round (%s response)', async (response) => {
+    const store = createMemoryStore()
+    const session = makeSession()
+    await store.createSession(session)
+    const echo = createEcho()
+    const stalledRounds = new Set([3, 5, 7, 9, 11])
+    const scripts: StreamScript[] = Array.from({ length: 12 }, (_, round) => [
+      ...Array.from({ length: stalledRounds.has(round) ? 2 : Number(round < 3) }, (_, call) => ({
+        type: 'tool_call' as const,
+        id: `repeat-${round}-${call}`,
+        name: 'Echo',
+        input: { text: 'repeat' },
+      })),
+      ...toolThenStop(`fresh-${round}`, 'Echo', { text: `fresh-${round}` }),
+    ])
+    const summary = 'I made partial progress and could not finish.'
+    if (response === 'summary') scripts.push(textThenStop(summary))
+    else if (response === 'tool call') scripts.push(toolThenStop('omitted', 'Echo', { text: 'do not execute' }))
+    else scripts.push([{ type: 'stop', reason: 'end' }])
+    scripts.push(toolThenStop('new-turn', 'Echo', { text: 'repeat' }), textThenStop('resumed'))
+    const provider = createFakeProvider(scripts)
+    const engine = await createSessionEngine(engineOpts({ provider, store, session, tools: [echo], maxRounds: 80 }))
+
+    const { result } = await collect(engine.submitMessage('work until done'))
+    expect(result).toEqual({ reason: 'tool_stalled' })
+    expect(provider.streamCount).toBe(13)
+    expect(provider.requests.slice(0, 12).every((req) => req.tools.length > 0)).toBe(true)
+    const finalRequest = provider.requests[12]
+    expect(finalRequest?.tools).toEqual([])
+    expect(JSON.stringify(finalRequest?.messages)).toContain('summarize what you accomplished')
+    expect(echo.executeCount).toBe(15)
+    const loaded = await store.loadSession(session.id)
+    expect(loaded.session.lastEnd).toEqual(result)
+    expect(unpairedToolUseIds(loaded.messages)).toEqual([])
+    if (response === 'summary') expect(loaded.messages.at(-1)?.blocks).toEqual([{ type: 'text', text: summary }])
+    if (response === 'tool call') expect(loaded.messages.at(-1)?.blocks).toEqual([{ type: 'text', text: TOOLS_OMITTED_TEXT }])
+
+    expect((await collect(engine.submitMessage('try a new turn'))).result).toEqual({ reason: 'completed' })
+    expect(echo.executeCount).toBe(16)
+  })
+
+  test('old stall rounds expire when the model changes approach', async () => {
+    const store = createMemoryStore()
+    const session = makeSession()
+    await store.createSession(session)
+    const echo = createEcho()
+    const scripts = [
+      ...Array.from({ length: 7 }, (_, round) => toolThenStop(`repeat-${round}`, 'Echo', { text: 'repeat' })),
+      ...Array.from({ length: 10 }, (_, round) => toolThenStop(`fresh-${round}`, 'Echo', { text: `fresh-${round}` })),
+      toolThenStop('repeat-later', 'Echo', { text: 'repeat' }),
+      toolThenStop('finish', 'Echo', { text: 'finish' }),
+      textThenStop('done'),
+    ]
+    const provider = createFakeProvider(scripts)
+    const engine = await createSessionEngine(engineOpts({ provider, store, session, tools: [echo], maxRounds: 30 }))
+
+    expect((await collect(engine.submitMessage('continue with new calls'))).result).toEqual({ reason: 'completed' })
+    expect(provider.requests.every((req) => req.tools.length > 0)).toBe(true)
+    expect(echo.executeCount).toBe(14)
+  })
+
+  test('user steering at the stall limit keeps tools available for a new approach', async () => {
+    const store = createMemoryStore()
+    const session = makeSession()
+    await store.createSession(session)
+    const echo = createEcho()
+    const provider = createFakeProvider([
+      ...Array.from({ length: 8 }, (_, round) => toolThenStop(`repeat-${round}`, 'Echo', { text: 'repeat' })),
+      toolThenStop('fresh', 'Echo', { text: 'fresh' }),
+      textThenStop('done'),
+    ])
+    const engine = await createSessionEngine(engineOpts({ provider, store, session, tools: [echo], maxRounds: 20 }))
+    const turn = engine.submitMessage('find a solution')
+    const blocked = await consumeUntil(turn, (event) => event.type === 'tool_result' && event.id === 'repeat-7')
+    expect(blocked.done).toBe(false)
+    engine.enqueueSteer('Try a different input.')
+
+    expect((await collect(turn)).result).toEqual({ reason: 'completed' })
+    expect(provider.requests[8]?.tools.map((tool) => tool.name)).toContain('Echo')
+    expect(JSON.stringify(provider.requests[8]?.messages)).toContain('Try a different input.')
+    expect(echo.executeCount).toBe(4)
+  })
 })
 
 function stubNamedTool(name: string): Tool {

@@ -78,7 +78,7 @@ export async function writeFollowup(
   return { ok: true }
 }
 
-const RUN_REASONS = new Set(['completed', 'hook_stopped', 'max_rounds', 'context_full'])
+const RUN_REASONS = new Set(['completed', 'hook_stopped', 'max_rounds', 'context_full', 'tool_stalled'])
 const CLEAR_REASONS = new Set([
   'cancelled',
   'aborted',

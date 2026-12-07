@@ -1041,7 +1041,10 @@ describe('createAgentTool', () => {
       yield { type: 'tool_call' as const, id: `c${n}`, name: 'Read', input: { n } }
       yield { type: 'stop' as const, reason: 'tool_use' as const }
     }
-    const { tool } = createTestAgent({ store, provider, childMaxRounds })
+    const read = stubTool('Read')
+    read.parse = (input) => ({ ok: true, value: input })
+    const tools = [read, ...parentPool().filter((candidate) => candidate.name !== read.name)]
+    const { tool } = createTestAgent({ store, provider, childMaxRounds, tools })
     await tool.execute(
       { prompt: 'loop', subagent },
       makeCtx(makeTurn(session, cwd !== undefined ? { cwd } : {})),

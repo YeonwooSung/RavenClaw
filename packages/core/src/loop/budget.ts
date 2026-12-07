@@ -30,6 +30,6 @@ export function shouldEnterGrace(turn: Turn, lastHadToolUse: boolean): boolean {
   return lastHadToolUse && turn.round >= turn.maxRounds && !turn.graceUsed
 }
 
-export function suffixGraceNotice(messages: Message[]): Message[] {
-  return injectMidTurn(messages, `\n${GRACE_NOTICE}`)
+export function suffixGraceNotice(messages: Message[], notice = GRACE_NOTICE): Message[] {
+  return injectMidTurn(messages, `\n${notice}`)
 }

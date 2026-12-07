@@ -173,6 +173,7 @@ describe('RoundEnd mapping', () => {
     expect(isRoundEnd({ reason: 'cancelled' })).toBe(true)
     expect(roundEndToStopReason({ reason: 'cancelled' })).toBe('cancelled')
     expect(roundEndToStopReason({ reason: 'max_rounds', round: 8 })).toBe('max_turn_requests')
+    expect(roundEndToStopReason({ reason: 'tool_stalled' })).toBe('max_turn_requests')
     expect(roundEndToStopReason({ reason: 'context_full' })).toBe('max_tokens')
     expect(roundEndToStopReason({ reason: 'model_error', error: 'boom' })).toBe('refusal')
     expect(roundEndToStopReason({ reason: 'persist_failed', error: 'io' })).toBe('refusal')

@@ -78,6 +78,7 @@ export interface LoopState extends QueryLoopOptions {
   mutatedThisTurn: boolean
   sawVerifyCommand: boolean
   lastEmptyFingerprint?: string
+  stalls?: { blockedThisRound: boolean; recentRounds: boolean[]; finalRound: boolean }
 }
 
 const EMPTY_COMPLETION_NUDGE =
@@ -123,6 +124,7 @@ function resetPending(state: LoopState): void {
   state.streamAborted = false
   state.assistantMessage = null
   state.toolResults = []
+  if (state.stalls) state.stalls.blockedThisRound = false
 }
 
 function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
@@ -246,7 +248,12 @@ export async function* beginRound(state: LoopState): AsyncGenerator<StreamEvent,
     return { action: 'return', end: abortEnd(state.turn) }
   }
 
-  if (shouldEnterGrace(state.turn, state.lastHadToolUse)) {
+  const stalls = state.stalls
+  if (stalls && stalls.recentRounds.filter(Boolean).length >= STALL_ROUND_LIMIT) {
+    stalls.finalRound = true
+    yield { type: 'status', message: 'Repeated tool calls stalled. Finishing the turn without tools.' }
+  }
+  if (stalls?.finalRound || shouldEnterGrace(state.turn, state.lastHadToolUse)) {
     state.turn.graceUsed = true
     resetPending(state)
     yield { type: 'round_start', round: state.turn.round, turnId: state.turn.id }
@@ -373,7 +380,7 @@ export async function* maybeCompact(
 
 export function assembleRequest(state: LoopState): ProviderRequest {
   let messages = state.turn.graceUsed
-    ? suffixGraceNotice(state.turn.messages)
+    ? suffixGraceNotice(state.turn.messages, state.stalls?.finalRound ? STALL_FINAL_NOTICE : undefined)
     : state.turn.messages
   if (!state.model.supportsThinking) {
     messages = messages.map((msg) => {
@@ -392,7 +399,22 @@ export function assembleRequest(state: LoopState): ProviderRequest {
 }
 
 const STALL_TEXT = 'stall: same tool+args+result repeated 3 times; change approach.'
+const STALL_FINAL_NOTICE =
+  'Repeated tool calls stalled this turn. Answer the user now: summarize what you accomplished, what is still incomplete, and what blocked you. Do not call tools.'
+const STALL_ROUND_WINDOW = 10
+const STALL_ROUND_LIMIT = 5
 const TOOLCALL_BRIDGES = new Set(['ToolCall', 'ToolSearch'])
+
+function finalRoundEnd(state: LoopState): Extract<RoundEnd, { reason: 'max_rounds' | 'tool_stalled' }> {
+  return state.stalls?.finalRound
+    ? { reason: 'tool_stalled' }
+    : { reason: 'max_rounds', round: state.turn.round }
+}
+
+function recordBlockedRound(state: LoopState): void {
+  state.stalls ??= { blockedThisRound: false, recentRounds: [], finalRound: false }
+  state.stalls.blockedThisRound = true
+}
 
 function snapshotFrozenNames(state: LoopState): string[] {
   return filterToolsForTurn(state.tools, state.turn).map((tool) => tool.name)
@@ -755,14 +777,14 @@ export async function* normalizeResponse(
   }
 
   if (!hasTools) {
-    if (isTruncatedStop(state.lastStopReason) && state.outputNudges < 3) {
+    if (!state.stalls?.finalRound && isTruncatedStop(state.lastStopReason) && state.outputNudges < 3) {
       state.outputNudges += 1
       const fail = await applyMidTurnHint(state, asst, TRUNCATION_NUDGE)
       if (fail) return { action: 'return', end: fail }
       yield { type: 'status', message: 'output truncated; continuing' }
       return { action: 'continue' }
     }
-    if (isEmptyCompletion(state)) {
+    if (!state.stalls?.finalRound && isEmptyCompletion(state)) {
       if (state.pendingThinking.trim() !== '' && state.thinkingNudges < 2) {
         state.thinkingNudges += 1
         const fail = await applyMidTurnHint(state, asst, THINKING_ONLY_NUDGE)
@@ -784,11 +806,12 @@ export async function* normalizeResponse(
       }
     }
     if (state.turn.graceUsed) {
-      const stopped = yield* runStopHook(state, asst, { reason: 'max_rounds', round: state.turn.round })
+      const end = finalRoundEnd(state)
+      const stopped = yield* runStopHook(state, asst, end)
       if (stopped) return stopped
       const fail = await persistAssistantOnce(state, asst)
       if (fail) return { action: 'return', end: fail }
-      return { action: 'return', end: { reason: 'max_rounds', round: state.turn.round } }
+      return { action: 'return', end }
     }
     if (
       state.jsonSchema !== undefined &&
@@ -834,7 +857,7 @@ export async function* normalizeResponse(
     state.turn.messages.push(...omitted)
     const fail = await persistResultsWithRetry(state, omitted)
     if (fail) return { action: 'return', end: fail }
-    return { action: 'return', end: { reason: 'max_rounds', round: state.turn.round } }
+    return { action: 'return', end: finalRoundEnd(state) }
   }
 
   return { action: 'continue' }
@@ -941,6 +964,12 @@ export async function* finalizeRound(
 ): AsyncGenerator<StreamEvent, PhaseResult> {
   const fail = await persistResultsWithRetry(state, state.toolResults)
   if (fail) return { action: 'return', end: fail }
+  if (state.stalls) {
+    // Count once per round even when only some calls in the batch were blocked.
+    const { recentRounds, blockedThisRound } = state.stalls
+    recentRounds.push(blockedThisRound)
+    if (recentRounds.length > STALL_ROUND_WINDOW) recentRounds.shift()
+  }
   const queued = await injectQueued(state)
   if (queued !== undefined) {
     yield { type: 'status', message: `queued: ${steerPreview(queued)}` }
@@ -983,6 +1012,7 @@ async function injectHintTexts(state: LoopState, texts: string[]): Promise<strin
       }
     }
     state.turn.messages = after
+    if (state.stalls && !state.stalls.finalRound) state.stalls.recentRounds.length = 0
     injected.push(text)
   }
   return injected
@@ -1045,7 +1075,7 @@ export async function persistAssistantOnce(
 async function* runStopHook(
   state: LoopState,
   asst: Extract<Message, { role: 'assistant' }>,
-  end: Extract<RoundEnd, { reason: 'completed' | 'max_rounds' }>,
+  end: Extract<RoundEnd, { reason: 'completed' | 'max_rounds' | 'tool_stalled' }>,
 ): AsyncGenerator<StreamEvent, PhaseResult | undefined> {
   if (!state.lifecycle) return undefined
   const stop = await state.lifecycle.run('Stop', {
@@ -1427,7 +1457,13 @@ async function executeOneCall(
   }
 
   if (isStalled(state, callName, input)) {
+    recordBlockedRound(state)
     recordResult('execution_error')
+    events.push({
+      type: 'tool_result',
+      id: call.id,
+      result: { toolUseId: call.id, ok: false, content: STALL_TEXT },
+    })
     return {
       messages: [makeToolMessage(call.id, false, STALL_TEXT)],
       events,
