@@ -44,9 +44,18 @@ export async function decidePermission(opts: DecidePermissionOpts): Promise<Perm
   }
 
   if (leftover.behavior === 'ask' && leftover.externalFiles) {
-    return opts.mode === 'dontAsk'
-      ? { behavior: 'deny', reason: 'mode', message: 'external file access requires explicit approval' }
-      : leftover
+    if (opts.mode !== 'dontAsk') return leftover
+    if (opts.ctx.turn.interactiveDontAsk) {
+      for (const { path, target } of leftover.externalFiles) {
+        const externalDeny = firstMatch(opts.rules, 'deny', opts.name, { path })
+          ?? firstMatch(opts.rules, 'deny', opts.name, { path: target })
+        if (externalDeny) {
+          return { behavior: 'deny', reason: 'rule', message: `denied by ${externalDeny.scope} rule` }
+        }
+      }
+      return { behavior: 'allow', reason: 'mode', externalFiles: leftover.externalFiles }
+    }
+    return { behavior: 'deny', reason: 'mode', message: 'external file access requires explicit approval' }
   }
 
   if (leftover.behavior === 'ask') {
@@ -91,7 +100,7 @@ export async function decidePermission(opts: DecidePermissionOpts): Promise<Perm
 
 export function verifyExternalFileApproval(decision: PermissionDecision, approved: readonly ExternalFile[]): void {
   if (decision.behavior === 'deny') throw new Error(decision.message)
-  const files = decision.behavior === 'ask' ? decision.externalFiles : undefined
+  const files = decision.externalFiles
   if (!files || files.length !== approved.length || !approved.every((file) =>
     files.some((other) => file.path === other.path && file.target === other.target))) {
     throw new Error('external file target changed; request approval again')

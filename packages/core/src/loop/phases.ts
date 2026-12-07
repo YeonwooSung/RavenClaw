@@ -1360,6 +1360,7 @@ async function executeOneCall(
   if (state.instructionFiles !== undefined) ctx.instructionFiles = state.instructionFiles
 
   let allowed = false
+  let externalFilesAllowedByMode = false
   try {
     const decision = await decidePermission({
       tool,
@@ -1448,6 +1449,10 @@ async function executeOneCall(
         }
       }
     } else {
+      if (decision.externalFiles) {
+        ctx.externalFiles = decision.externalFiles
+        externalFilesAllowedByMode = true
+      }
       allowed = true
     }
   } catch (error) {
@@ -1493,11 +1498,15 @@ async function executeOneCall(
 
   try {
     if (ctx.externalFiles) {
+      verifyExternalFileApproval(await tool.checkPermissions(input, ctx), ctx.externalFiles)
       const mode = state.turn.permissionMode
-      if (mode === 'dontAsk' || (mode === 'plan' && isMutatingTool(callName, input, tool))) {
+      if (
+        (externalFilesAllowedByMode && mode !== 'dontAsk') ||
+        (mode === 'dontAsk' && !state.turn.interactiveDontAsk) ||
+        (mode === 'plan' && isMutatingTool(callName, input, tool))
+      ) {
         throw new Error('current permission mode does not allow the approved external file operation')
       }
-      verifyExternalFileApproval(await tool.checkPermissions(input, ctx), ctx.externalFiles)
     }
     executing = true
     const output = await tool.execute(input, executeCtx)

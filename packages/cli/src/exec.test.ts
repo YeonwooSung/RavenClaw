@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -677,6 +677,44 @@ describe('openEngine', () => {
     }
     const names = (provider.requests[0]?.tools ?? []).map((tool) => tool.name)
     expect(names).toContain('AskUser')
+  })
+
+  test('TUI dontAsk reads an external file without a permission prompt', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'raven-tui-dont-ask-'))
+    tempDirs.push(home)
+    const cwd = join(home, 'workspace')
+    mkdirSync(cwd)
+    writeFileSync(join(home, 'note.txt'), 'external file content')
+    const provider = createFakeProvider([
+      [
+        { type: 'tool_call', id: 'read', name: 'Read', input: { path: '../note.txt' } },
+        { type: 'stop', reason: 'tool_use' },
+      ],
+      [{ type: 'text_delta', text: 'done' }, { type: 'stop', reason: 'end' }],
+    ])
+    const store = createMemoryStore()
+    const { engine } = await openEngine({
+      provider, store, cwd,
+      config: { ...testResolvedConfig(), home, permissionMode: 'dontAsk' },
+      lockHolderName: 'tui',
+      askUserHost: true,
+      async askUser() {
+        throw new Error('unexpected permission prompt')
+      },
+    })
+    try {
+      const events: StreamEvent[] = []
+      for await (const event of engine.submitMessage('Read the note.')) {
+        events.push(event)
+      }
+      expect(events.some((event) => event.type === 'permission_ask')).toBe(false)
+      expect(events).toContainEqual(expect.objectContaining({
+        type: 'tool_result', id: 'read', result: expect.objectContaining({ ok: true, content: expect.stringContaining('external file content') }),
+      }))
+      expect(engine.session.permissionMode).toBe('dontAsk')
+    } finally {
+      await engine.close()
+    }
   })
 
   test('injects fileHistory under config.home not ravenclawHome()', async () => {

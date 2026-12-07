@@ -628,6 +628,7 @@ async function finishOpenEngine(
   if (extraDirs.length > 0) engineOpts.additionalDirectories = extraDirs
   engineOpts.sessionLock = { holderId: lockHolderId }
   if (opts.verifyOnStop === true) engineOpts.verifyOnStop = true
+  if (opts.lockHolderName === 'tui' && opts.askUserHost === true) engineOpts.interactiveDontAsk = true
   if (opts.backgroundReview === true) engineOpts.backgroundReview = true
   if (refreshMcp !== undefined) {
     engineOpts.refreshTools = async () => {

@@ -120,7 +120,7 @@ export type Message =
       createdAt: number
       /** mtimeMs of a successful Read, used to restore stale checks after crash. */
       readMtimeMs?: number
-      /** Canonical target of an explicitly approved external Read. */
+      /** Canonical target of an authorized external Read. */
       externalReadPath?: string
     }
 
@@ -133,6 +133,8 @@ export interface Turn {
   graceUsed: boolean
   abort: AbortController
   permissionMode: PermissionMode
+  /** Enables supported external-file operations in local TUI dontAsk mode. */
+  interactiveDontAsk?: boolean
   prePlanMode?: PermissionMode
   usage: TokenUsage
   compactGeneration: number
@@ -271,7 +273,7 @@ export interface ToolResult {
 }
 
 export type PermissionDecision =
-  | { behavior: 'allow'; reason: PermissionReason }
+  | { behavior: 'allow'; reason: PermissionReason; externalFiles?: readonly ExternalFile[] }
   | { behavior: 'deny'; reason: PermissionReason; message: string }
   | { behavior: 'ask'; message: string; saveAs?: PermissionScope; externalFiles?: readonly ExternalFile[] }
 
@@ -527,6 +529,7 @@ export interface SessionEngineOptions {
   jsonSchema?: unknown
   bare?: boolean
   additionalDirectories?: string[]
+  interactiveDontAsk?: boolean
   /** Copied onto each Turn. Unset means local. */
   terminalBackend?: 'local' | 'docker'
   sessionLock?: {

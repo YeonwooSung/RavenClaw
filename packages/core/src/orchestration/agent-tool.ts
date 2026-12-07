@@ -334,6 +334,7 @@ async function spawnChild(
         bare: true,
       }
       if (ctx.instructionFiles !== undefined) engineOpts.instructionFiles = ctx.instructionFiles
+      if (ctx.turn.interactiveDontAsk) engineOpts.interactiveDontAsk = true
       const system = childSystemParts(definition, opts.system)
       if (system !== undefined) engineOpts.system = system
       if (opts.hooks !== undefined) engineOpts.hooks = opts.hooks

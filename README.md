@@ -463,14 +463,15 @@ The Ink/OpenTUI ticker also fires due jobs every 15s. Claim-before-execute; over
 | `default` | Ask before leftover-ask tools |
 | `acceptEdits` | In-tree Edit/Write/ApplyPatch proceed |
 | `plan` | Mutating tools denied; write `.ravenclaw/plan.md` |
-| `dontAsk` | Leftover asks become denials, except in-tree Edit/Write/ApplyPatch and read-only tools. Fetch and AskUser stay denied. |
+| `dontAsk` | In-tree Edit/Write/ApplyPatch and eligible read-only tools proceed. The local TUI also allows supported external file operations. |
 
 On the local backend, `Read`, `Write`, `Edit`, `ApplyPatch`, and `NotebookEdit`
-show the resolved paths and ask for one-time approval when accessing files outside
-the workspace. To modify an existing file, first approve its `Read`, then approve
-the edit request. External changes are excluded from Raven's file-history undo.
-Protected paths, headless or `dontAsk` access, and Docker workspace boundaries
-still enforce their usual restrictions.
+resolve external file paths. In interactive approval modes they show the resolved
+paths and request one-time approval. Local TUI `dontAsk` grants access for each
+eligible file operation automatically. Reads before edits, explicit deny rules,
+protected paths, and Docker workspace boundaries still apply. External changes
+are excluded from Raven's file-history undo. Headless `dontAsk` denies external
+file access.
 
 There is no `bypass` mode. Headless `raven exec` uses `dontAsk` plus optional `--tools-preset` / project `.ravenclaw/permissions.json` — see [docs/headless.md](docs/headless.md). File hooks: `~/.ravenclaw/hooks.json` and `<cwd>/.ravenclaw/hooks.json`. `pre_tool` / `PreToolUse` can allow or deny. Lifecycle events: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `SessionStart`, `SessionEnd`, `Stop`. `--bare` skips them.
 

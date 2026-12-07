@@ -112,7 +112,7 @@ const MODE_DESCRIPTIONS: Record<PermissionMode, string> = {
   default: 'Ask when approval is required',
   acceptEdits: 'Auto-approve edits in allowed directories',
   plan: 'Plan with workspace edits blocked',
-  dontAsk: 'Deny requests that still need approval',
+  dontAsk: 'Run supported file operations without confirmation',
 }
 
 export function App(props: AppProps) {
