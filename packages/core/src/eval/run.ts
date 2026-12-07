@@ -7,6 +7,7 @@ import { createSessionEngine } from '../loop/session-engine'
 import { maybeRunFollowup, writeFollowup } from '../session/followup'
 import { jobDiff } from '../session/job-diff'
 import { createMemoryStore } from '../session/memory-store'
+import { createSqliteStore, sqliteStoreDatabase } from '../session/sqlite-store'
 import { createFileHistory } from '../session/file-history'
 import { rewindLastTurn, rewindToCheckpoint } from '../session/rewind'
 import { createGlobTool } from '../tools/glob'
@@ -60,6 +61,7 @@ type EvalExpect = {
   sandboxSearchUsesBackend?: boolean
   sandboxFsUsesBackend?: boolean
   dismissOnMessage?: boolean
+  toolResultSurvivesWriterContention?: boolean
 }
 
 type EvalCase = {
@@ -164,6 +166,10 @@ export async function runEvalDir(dir: string): Promise<void> {
       await runSandboxFs(spec)
       continue
     }
+    if (name === 'tool-result-writer-contention') {
+      await runToolResultWriterContention(spec)
+      continue
+    }
     throw new Error(`unknown eval fixture: ${name}`)
   }
 }
@@ -189,6 +195,75 @@ function readCase(path: string): EvalCase {
   }
   const expect = obj.expect as EvalExpect
   return { prompt: obj.prompt, expect }
+}
+
+async function runToolResultWriterContention(spec: EvalCase): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), 'raven-eval-writer-'))
+  const path = join(dir, 'state.db')
+  const store = createSqliteStore(path)
+  try {
+    const session = makeSession({ cwd: dir })
+    await store.createSession(session)
+    await store.createSession(makeSession({ id: 'other-session', cwd: dir }))
+    const output = 'original result under contention'
+    const callId = 'call_writer_contention'
+    const engine = await createSessionEngine({
+      session,
+      store,
+      provider: createFakeProvider([toolThenStop(callId, 'Echo', { text: output }), textThenStop('done')]),
+      tools: [createAskEcho()],
+      compact: defaultCompact(),
+      model: defaultModel(),
+      maxRounds: 8,
+      bare: true,
+      askUser: async () => 'allow',
+    })
+
+    const turn = engine.submitMessage(spec.prompt)
+    try {
+      let next = await turn.next()
+      while (!next.done && next.value.type !== 'tool_result') next = await turn.next()
+      if (next.done) throw new Error('tool-result-writer-contention: expected a tool result')
+
+      // SQLite waits synchronously, so the competing writer must be able to commit in another process.
+      const writer = Bun.spawn([process.execPath, '--eval', `
+        import { Database } from 'bun:sqlite'
+        const db = new Database(process.argv[1])
+        db.exec('BEGIN IMMEDIATE')
+        db.run("UPDATE sessions SET updated_at = 2 WHERE id = 'other-session'")
+        console.log('locked')
+        await Bun.sleep(750)
+        db.exec('COMMIT')
+        db.close()
+      `, path], { stdout: 'pipe', stderr: 'inherit' })
+      try {
+        const ready = await writer.stdout.getReader().read()
+        if (ready.done) throw new Error('tool-result-writer-contention: competing writer did not start')
+        do {
+          next = await turn.next()
+        } while (!next.done)
+        if (await writer.exited !== 0) throw new Error('tool-result-writer-contention: competing writer failed')
+        if (spec.expect.toolResultSurvivesWriterContention) {
+          const { messages } = await store.loadSession(session.id)
+          const results = messages.filter(
+            (row): row is Extract<Message, { role: 'tool' }> => row.role === 'tool' && row.toolUseId === callId,
+          )
+          const result = results[0]
+          if (next.value.reason !== 'completed' || results.length !== 1 || !result?.ok ||
+              !result.blocks.some((block) => block.type === 'text' && block.text === output)) {
+            throw new Error(`tool-result-writer-contention: expected completion with the original result, got ${next.value.reason}`)
+          }
+        }
+      } finally {
+        await writer.exited
+      }
+    } finally {
+      await turn.return({ reason: 'aborted' })
+    }
+  } finally {
+    sqliteStoreDatabase(store)?.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
 }
 
 async function runPendingAskPersist(spec: EvalCase): Promise<void> {

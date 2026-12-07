@@ -1,0 +1,4 @@
+{
+  "prompt": "Echo a result while another session writes",
+  "expect": { "toolResultSurvivesWriterContention": true }
+}

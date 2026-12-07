@@ -1101,8 +1101,11 @@ export function createSqliteStore(dbPath: string): SessionStore {
     },
 
     async persistToolResults(sessionId, msgs) {
+      if (msgs.length === 0) return
       await withWrite(async () => {
-        persistToolsTx(sessionId, msgs)
+        // Wait for the writer before reading the leaf or existing results.
+        // In WAL mode, a deferred read transaction may fail immediately when upgraded to a writer.
+        persistToolsTx.immediate(sessionId, msgs)
       })
     },
 
