@@ -1,3 +1,4 @@
+import { saveToolResults } from './save-tool-results'
 import type { Verification } from './verification'
 import { classifyToolOutcome } from './tool-outcome'
 import { isTruncatedStop, snapshotFrozenNames } from './model-executor'
@@ -163,7 +164,7 @@ export async function persistResultsWithRetry(
   results: Array<Extract<Message, { role: 'tool' }>>,
 ): Promise<RoundEnd | undefined> {
   try {
-    await state.store.persistToolResults(state.turn.sessionId, results)
+    await saveToolResults(state.store, state.turn.sessionId, results)
   } catch (first) {
     const incomplete = pairMissing(
       results.map((row) => row.toolUseId),

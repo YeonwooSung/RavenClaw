@@ -1,3 +1,4 @@
+import { saveToolResults } from './save-tool-results'
 import { resolve } from 'node:path'
 import { runAutocompact } from '../compact/prune'
 import { mechanicalSummary } from '../compact/summarize'
@@ -220,7 +221,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
     row: Extract<Message, { role: 'tool' }>,
     targetSessionId = session.id,
   ): Promise<void> {
-    await opts.store.persistToolResults(targetSessionId, [row])
+    await saveToolResults(opts.store, targetSessionId, [row])
     if (targetSessionId !== session.id) return
     messages = [...messages, row]
     if (liveTurn) liveTurn.messages = [...liveTurn.messages, row]

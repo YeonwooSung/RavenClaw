@@ -621,7 +621,7 @@ describe('queryLoop via SessionEngine', () => {
     expect(echo.executeCount).toBe(0)
   })
 
-  test('6. persistToolResults fail after execute: retry once, no next assemble', async () => {
+  test('6. persistToolResults persistent lock: retry original then incomplete, no next assemble', async () => {
     const store = createMemoryStore()
     const session = makeSession({ id: 'sess_persist_results' })
     await store.createSession(session)
@@ -642,12 +642,12 @@ describe('queryLoop via SessionEngine', () => {
     const { result } = await collect(engine.submitMessage('call'))
 
     expect(echo.executeCount).toBe(1)
-    expect(resultCalls).toBe(2)
+    expect(resultCalls).toBe(3)
     expect(result.reason).toBe('results_persist_failed')
     expect(provider.streamCount).toBe(1)
   })
 
-  test('6b. persistToolResults fail then incomplete retry succeeds: still no next assemble', async () => {
+  test('6b. transient lock preserves the original result and continues without re-execution', async () => {
     const store = createMemoryStore()
     const session = makeSession({ id: 'sess_persist_results_retry_ok' })
     await store.createSession(session)
@@ -661,7 +661,7 @@ describe('queryLoop via SessionEngine', () => {
     const echo = createEcho()
     const provider = createFakeProvider([
       toolThenStop('call_z', 'Echo', { text: 'once' }),
-      textThenStop('should not run'),
+      textThenStop('done'),
     ])
     const engine = await createSessionEngine(
       engineOpts({ provider, store, session, tools: [echo] }),
@@ -671,13 +671,13 @@ describe('queryLoop via SessionEngine', () => {
 
     expect(echo.executeCount).toBe(1)
     expect(resultCalls).toBe(2)
-    expect(result.reason).toBe('results_persist_failed')
-    expect(provider.streamCount).toBe(1)
+    expect(result.reason).toBe('completed')
+    expect(provider.streamCount).toBe(2)
     const loaded = await store.loadSession(session.id)
     const toolRow = loaded.messages.find((msg) => msg.role === 'tool')
-    expect(toolRow?.ok).toBe(false)
+    expect(toolRow?.ok).toBe(true)
     expect(toolRow && toolRow.role === 'tool' ? toolRow.blocks[0]?.text : '').toBe(
-      INCOMPLETE_TEXT,
+      'once',
     )
   })
 
@@ -1281,7 +1281,7 @@ describe('queryLoop via SessionEngine', () => {
     expect(await store.listPendingAsks(session.id)).toHaveLength(0)
   })
 
-  test('applyAskAnswer persist failure after execute pairs incomplete and does not re-execute', async () => {
+  test('applyAskAnswer recovers from a busy store and does not re-execute', async () => {
     const store = createMemoryStore()
     const session = makeSession({ id: 'sess_persist_fail' })
     await store.createSession(session)
@@ -1321,8 +1321,8 @@ describe('queryLoop via SessionEngine', () => {
     expect(await store.listPendingAsks(session.id)).toHaveLength(0)
     const loaded = await store.loadSession(session.id)
     const toolRow = loaded.messages.find((m) => m.role === 'tool')
-    expect(toolRow?.ok).toBe(false)
-    expect(toolRow && toolRow.role === 'tool' ? toolRow.blocks[0]?.text : '').toBe(INCOMPLETE_TEXT)
+    expect(toolRow?.ok).toBe(true)
+    expect(toolRow && toolRow.role === 'tool' ? toolRow.blocks[0]?.text : '').toBe('hi')
     expect(await engine.applyAskAnswer('call_1', 'allow')).toBe('matched')
     expect(echo.executeCount).toBe(1)
   })

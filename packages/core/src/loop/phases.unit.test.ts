@@ -414,7 +414,7 @@ describe('persistResultsWithRetry', () => {
       ...store,
       async persistToolResults() {
         calls += 1
-        if (calls === 1) throw new PersistError('busy', 'busy')
+        if (calls === 1) throw new PersistError('unknown', 'failed')
       },
     }
     const current = state({ store: failing })

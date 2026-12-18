@@ -1,3 +1,4 @@
+import { saveToolResults } from '../loop/save-tool-results'
 import { classifyToolOutcome } from '../loop/tool-outcome'
 import { createSessionEngine } from '../loop/session-engine'
 import { openRavenclawLog, wrapSessionEngineLog } from '../log'
@@ -857,7 +858,7 @@ async function maybeRunCommandRunner(
   const { ok } = outcome
   observe?.({ type: 'tool_result', id: toolUseId, result: { toolUseId, ok, ...formatted } })
   try {
-    await opts.store.persistToolResults(childTurn.sessionId, [makeToolMessage(toolUseId, ok, text)])
+    await saveToolResults(opts.store, childTurn.sessionId, [makeToolMessage(toolUseId, ok, text)])
   } catch {
     // pairing is best-effort once the one-shot has returned
   }
