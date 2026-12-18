@@ -140,6 +140,19 @@ describe('ApplyPatch', () => {
     expect(applyPatchTool.parse({}).ok).toBe(false)
   })
 
+  test('reports how many operations succeeded before a failure', async () => {
+    const root = fixtureRoot()
+    const ctx = makeCtx(root)
+    const result = await applyPatchTool.execute({
+      operations: [
+        { type: 'create_file', path: 'first.txt', diff: '+created' },
+        { type: 'delete_file', path: 'missing.txt' },
+      ],
+    }, ctx)
+    expect(result).toMatch(/^ApplyPatch failed: applied 1 operations before failure\./)
+    expect(readFileSync(join(root, 'first.txt'), 'utf8')).toContain('created')
+  })
+
   test('create_file uses + lines as content and does not require a prior Read', async () => {
     const root = fixtureRoot()
     const history = mockHistory()

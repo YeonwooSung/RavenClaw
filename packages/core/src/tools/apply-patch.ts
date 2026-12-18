@@ -94,7 +94,10 @@ export function createApplyPatchTool(backend?: TerminalBackend): Tool<ApplyPatch
       for (const [i, op] of input.operations.entries()) {
         const path = paths[i]!
         const result = await applyOne(op, path, ctx, fs)
-        if (result.ok === false) return `ApplyPatch failed: ${result.message}`
+        if (result.ok === false) {
+          const partial = i > 0 ? `applied ${i} operations before failure. ` : ''
+          return `ApplyPatch failed: ${partial}${result.message}`
+        }
         actions.push(result.action)
         if (op.type !== 'delete_file' && !isApprovedExternalFile(ctx, path)) {
           lintPaths.push(path)
