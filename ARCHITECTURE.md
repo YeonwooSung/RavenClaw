@@ -289,6 +289,10 @@ Lock holders (`SessionLockHolderName`): `'tui' | 'serve' | 'exec' | 'cron' | 'ac
 
 ## queryLoop phases
 
+The loop delegates request construction, streaming, retries and fallback to `model-executor.ts`. The result classifier in `tool-outcome.ts` keeps tool events and stored messages consistent.
+
+`verification.ts` tracks edits and checks for one turn, including synchronous children in the same tree. A foreground check must succeed after the last detected edit. Each failed command must itself succeed on retry. After two reminders, unresolved turns end with `verification_failed` or `completed_unverified`. The CLI enables this by default. SDK callers can opt in with `flags.verifyOnStop`. Shell detection is heuristic. Keep independent CI checks and use the [coding benchmark](docs/benchmark.md) to measure task outcomes.
+
 `queryLoop` (`packages/core/src/loop/query-loop.ts`) is a `while (true)` over eight phases. Each phase returns `{ action: 'continue' | 'break' | 'return', end? }`.
 
 ```mermaid

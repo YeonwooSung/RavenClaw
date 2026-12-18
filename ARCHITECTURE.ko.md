@@ -19,7 +19,11 @@ English: [ARCHITECTURE.md](ARCHITECTURE.md)
 
 아래 규칙은 구현 편의로 우회하지 않는다.
 
-**`queryLoop`는 하나다.** 구현은 `packages/core/src/loop/query-loop.ts`에만 있다. Ink, OpenTUI, `exec`, `acp`, `serve`, Slack, Discord, SDK는 각자 루프를 다시 만들지 않는다. 호스트의 역할은 입력을 모으고, 권한 질문을 중계하고, 스트림을 그리는 것이다.
+**`queryLoop`는 하나다.** 모델 요청 생성, 스트리밍, 재시도와 대체 모델 선택은 `model-executor.ts`에서 처리한다. `tool-outcome.ts`에서 도구 반환값을 판정해 이벤트와 저장된 메시지에 같은 결과를 기록한다.
+
+`verification.ts`는 한 턴의 변경과 검증을 추적한다. 같은 작업 트리에서 동기 실행되는 하위 에이전트도 이 상태를 공유한다. 마지막 변경 후 포그라운드 검사가 성공해야 하며 실패한 명령은 같은 명령으로 다시 성공해야 한다. 모델에 최대 두 번 재시도를 요청한다. 해결되지 않으면 `verification_failed` 또는 `completed_unverified`로 끝낸다. CLI는 기본 활성화되며 SDK에서는 `flags.verifyOnStop`으로 켠다. 셸 명령 판정에는 한계가 있어 배포 전 CI를 별도로 실행해야 한다. [코딩 평가](docs/benchmark.md)에서는 외부 채점기로 변경 결과를 확인한다.
+
+구현은 `packages/core/src/loop/query-loop.ts`에만 있다. Ink, OpenTUI, `exec`, `acp`, `serve`, Slack, Discord, SDK는 각자 루프를 다시 만들지 않는다. 호스트의 역할은 입력을 모으고, 권한 질문을 중계하고, 스트림을 그리는 것이다.
 
 **호스트는 `SessionEngine.submitMessage`만 호출한다.** 엔진은 `packages/core/src/loop/session-engine.ts`의 `createSessionEngine`이 만든다. 사용자 한 번의 제출이 하나의 `Turn`이 되고, 그 안에서 `queryLoop`가 라운드를 돌린다. 호스트가 `provider.stream`을 직접 부르거나 툴을 직접 실행하지 않는다.
 
