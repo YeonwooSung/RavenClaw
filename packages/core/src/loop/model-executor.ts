@@ -1,0 +1,318 @@
+import type { ProviderErrorLike, ProviderRequest, StreamEvent, TokenUsage } from '../types'
+import type { LoopState, PhaseResult } from './phases'
+import type { ResearchModelAttempt } from '../research/types'
+import { markLastRequestAt } from '../compact/last-request'
+import { runAutocompact } from '../compact/prune'
+import { compactSummary } from '../compact/summarize'
+import { getModelProfile } from '../cost/models'
+import { forgetReadsNotInTail } from '../tools/read-files'
+import { filterToolsForTurn } from '../tools/skill'
+import { isAbortError, nextOrAbort } from './abort'
+import { suffixGraceNotice } from './budget'
+import { selectProtectedTail } from './repair'
+
+function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
+  return {
+    input: a.input + b.input,
+    output: a.output + b.output,
+    cacheRead: a.cacheRead + b.cacheRead,
+    cacheWrite: a.cacheWrite + b.cacheWrite,
+  }
+}
+
+function isProviderErrorLike(error: unknown): error is ProviderErrorLike {
+  return typeof error === 'object' && error !== null && 'retryable' in error
+}
+
+function isAuthError(error: unknown): boolean {
+  if (!isProviderErrorLike(error)) return false
+  return error.status === 401 || error.status === 403
+}
+
+export function isTruncatedStop(reason: string | null): boolean {
+  if (reason === null || reason === '') return false
+  const n = reason.toLowerCase()
+  return n.includes('max_token') || n.includes('length') || n === 'max_output_tokens'
+}
+
+const ESCALATED_OUTPUT_TOKENS = 64_000
+const ESCALATE_CONTEXT_GUARD = 1_000
+
+export function escalatedOutputTokens(model: { contextWindow: number; reserveOutputTokens: number }): number | null {
+  const next = Math.min(ESCALATED_OUTPUT_TOKENS, model.contextWindow - ESCALATE_CONTEXT_GUARD)
+  if (!Number.isFinite(next) || next <= model.reserveOutputTokens) return null
+  return next
+}
+
+function requestMaxTokens(state: LoopState): number {
+  if (!state.outputEscalated) return state.model.reserveOutputTokens
+  return escalatedOutputTokens(state.model) ?? state.model.reserveOutputTokens
+}
+
+function isRetryable(error: unknown): boolean {
+  if (isAuthError(error)) return false
+  return isProviderErrorLike(error) && error.retryable
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+const STALL_FINAL_NOTICE =
+  'Repeated tool calls stalled this turn. Answer the user now: summarize what you accomplished, what is still incomplete, and what blocked you. Do not call tools.'
+
+export function snapshotFrozenNames(state: LoopState): string[] {
+  return filterToolsForTurn(state.tools, state.turn).map((tool) => tool.name)
+}
+
+function wireToolsForTurn(
+  state: LoopState,
+): Array<{ name: string; description: string; inputSchema: unknown }> {
+  if (state.turn.frozenToolNames === undefined) {
+    state.turn.frozenToolNames = snapshotFrozenNames(state)
+  }
+  const byName = new Map(state.tools.map((tool) => [tool.name, tool]))
+  const tools: Array<{ name: string; description: string; inputSchema: unknown }> = []
+  for (const name of state.turn.frozenToolNames) {
+    const tool = byName.get(name)
+    if (!tool) continue
+    tools.push({
+      name: tool.name,
+      description: tool.description,
+      inputSchema: tool.inputSchema,
+    })
+  }
+  return tools
+}
+
+export function assembleRequest(state: LoopState): ProviderRequest {
+  let messages = state.turn.graceUsed
+    ? suffixGraceNotice(state.turn.messages, state.stalls?.finalRound ? STALL_FINAL_NOTICE : undefined)
+    : state.turn.messages
+  if (!state.model.supportsThinking) {
+    messages = messages.map((msg) => {
+      if (msg.role !== 'assistant') return msg
+      return { ...msg, blocks: msg.blocks.filter((block) => block.type !== 'thinking') }
+    })
+  }
+  const tools = state.turn.graceUsed ? [] : wireToolsForTurn(state)
+  return {
+    model: state.turn.model,
+    system: state.getSystem?.() ?? state.system ?? [],
+    messages,
+    tools,
+    maxTokens: requestMaxTokens(state),
+  }
+}
+
+const CONTEXT_OVERFLOW = /prompt too long|context.?length|too many tokens/i
+
+function isContextOverflow(error: unknown): boolean {
+  if (isProviderErrorLike(error) && error.status === 413) return true
+  return CONTEXT_OVERFLOW.test(error instanceof Error ? error.message : String(error))
+}
+
+export async function* streamModel(
+  state: LoopState,
+  req: ProviderRequest,
+): AsyncGenerator<StreamEvent, PhaseResult> {
+  const maxTries = 8
+  const baseMs = 500
+  let compactRetried = false
+  let current = req
+
+  for (let attempt = 0; attempt < maxTries; attempt++) {
+    if (state.turn.abort.signal.aborted) {
+      state.streamAborted = true
+      return { action: 'continue' }
+    }
+
+    state.pendingText = ''
+    state.pendingThinking = ''
+    delete state.pendingOpenAIReasoning
+    state.pendingToolCalls = []
+    state.streamAborted = false
+    state.lastStopReason = null
+
+    const model = current.model
+    const recordedAttempt = ++state.modelAttempts
+    const recordAttempt = (outcome: ResearchModelAttempt['outcome']) => {
+      state.research?.modelAttempt({ round: state.turn.round, attempt: recordedAttempt, model, outcome })
+    }
+    try {
+      const iterator = state.provider
+        .stream(current, state.turn.abort.signal)
+        [Symbol.asyncIterator]()
+      markLastRequestAt(state.turn.sessionId)
+      while (true) {
+        const step = await nextOrAbort(iterator, state.turn.abort.signal)
+        if (step === 'aborted') {
+          state.streamAborted = true
+          recordAttempt('cancelled')
+          try {
+            await iterator.return?.()
+          } catch {
+            // ignore iterator cleanup
+          }
+          return { action: 'continue' }
+        }
+        if (step.done) break
+        const chunk = step.value
+        switch (chunk.type) {
+          case 'text_delta':
+            state.pendingText += chunk.text
+            yield { type: 'text_delta', text: chunk.text }
+            break
+          case 'thinking_delta':
+            state.pendingThinking += chunk.text
+            yield { type: 'thinking_delta', text: chunk.text }
+            break
+          case 'openai_reasoning':
+            state.pendingOpenAIReasoning ??= []
+            state.pendingOpenAIReasoning.push(chunk)
+            break
+          case 'tool_call':
+            state.pendingToolCalls.push({
+              id: chunk.id,
+              name: chunk.name,
+              input: chunk.input,
+            })
+            yield { type: 'tool_call', id: chunk.id, name: chunk.name, input: chunk.input }
+            break
+          case 'usage':
+            state.pendingUsage = chunk.usage
+            state.turn.usage = addUsage(state.turn.usage, chunk.usage)
+            yield { type: 'usage', usage: chunk.usage }
+            break
+          case 'stop':
+            state.lastStopReason = chunk.reason
+            break
+        }
+      }
+      const bumped = escalatedOutputTokens(state.model)
+      if (
+        bumped !== null &&
+        !state.outputEscalated &&
+        current.maxTokens < bumped &&
+        state.pendingToolCalls.length === 0 &&
+        isTruncatedStop(state.lastStopReason)
+      ) {
+        recordAttempt('output_escalated')
+        state.outputEscalated = true
+        current = { ...current, maxTokens: bumped }
+        yield { type: 'status', message: 'output truncated; escalating' }
+        continue
+      }
+      recordAttempt('completed')
+      return { action: 'continue' }
+    } catch (error) {
+      if (isAbortError(error) || state.turn.abort.signal.aborted) {
+        recordAttempt('cancelled')
+        state.streamAborted = true
+        return { action: 'continue' }
+      }
+      if (isContextOverflow(error)) {
+        if (compactRetried || state.overflowCompacted) {
+          recordAttempt('failed')
+          return { action: 'return', end: { reason: 'context_full' } }
+        }
+        compactRetried = true
+        const recovered = yield* reactiveCompact(state)
+        if (recovered.aborted) {
+          recordAttempt('cancelled')
+          state.streamAborted = true
+          return { action: 'continue' }
+        }
+        if (!recovered.ok) {
+          recordAttempt('failed')
+          return { action: 'return', end: { reason: 'model_error', error } }
+        }
+        recordAttempt('context_retry')
+        current = assembleRequest(state)
+        attempt = -1
+        continue
+      }
+      if (isAuthError(error) || !isRetryable(error)) {
+        recordAttempt('failed')
+        return { action: 'return', end: { reason: 'model_error', error } }
+      }
+      const fallback = state.fallbackModel
+      if (
+        fallback !== undefined &&
+        fallback !== '' &&
+        fallback !== state.turn.model &&
+        !state.fallbackUsed
+      ) {
+        state.fallbackUsed = true
+        const resolved = state.modelResolver?.resolve(fallback)
+        if (resolved !== undefined && !resolved.ok) {
+          yield { type: 'status', message: `fallback model ${fallback} unavailable: ${resolved.error}` }
+        } else {
+          recordAttempt('fallback')
+          if (resolved !== undefined) state.provider = resolved.provider
+          state.turn.model = fallback
+          state.model = resolved !== undefined ? resolved.profile : getModelProfile(fallback)
+          yield { type: 'status', message: `fallback model ${fallback}` }
+          current = assembleRequest(state)
+          attempt = -1
+          continue
+        }
+      }
+      if (attempt === maxTries - 1) {
+        recordAttempt('failed')
+        return { action: 'return', end: { reason: 'model_error', error } }
+      }
+      recordAttempt('retry')
+      const backoff = baseMs * 2 ** attempt
+      const jitter = Math.random() * backoff * 0.25
+      await sleep(backoff + jitter)
+    }
+  }
+
+  return {
+    action: 'return',
+    end: { reason: 'model_error', error: new Error('retries exhausted') },
+  }
+}
+
+async function* reactiveCompact(
+  state: LoopState,
+): AsyncGenerator<StreamEvent, { ok: boolean; aborted: boolean }> {
+  if (state.turn.abort.signal.aborted) return { ok: false, aborted: true }
+  try {
+    const tail = selectProtectedTail(state.turn.messages, state.compact.protectLastMessages)
+    const cut = state.turn.messages.length - tail.length
+    if (cut <= 0) return { ok: false, aborted: false }
+    const middle = state.turn.messages.slice(0, cut)
+    const summary = await compactSummary(
+      middle,
+      state.compact,
+      state.provider,
+      state.model,
+      state.turn.abort.signal,
+    )
+    if (state.turn.abort.signal.aborted) return { ok: false, aborted: true }
+    const result = await runAutocompact({
+      messages: state.turn.messages,
+      compact: state.compact,
+      model: state.model,
+      store: state.store,
+      sessionId: state.turn.sessionId,
+      generation: state.turn.compactGeneration,
+      summary,
+      cwd: state.turn.projectCwd ?? state.turn.cwd,
+      ...(state.todos !== undefined ? { todos: state.todos } : {}),
+    })
+    state.turn.messages = result.messages
+    forgetReadsNotInTail(state.turn, result.messages)
+    state.turn.compactGeneration = result.generation
+    state.overflowCompacted = true
+    yield { type: 'compact', summary, generation: result.generation }
+    return { ok: true, aborted: false }
+  } catch (error) {
+    if (isAbortError(error) || state.turn.abort.signal.aborted) {
+      return { ok: false, aborted: true }
+    }
+    return { ok: false, aborted: false }
+  }
+}
