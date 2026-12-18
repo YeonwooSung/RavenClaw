@@ -18,7 +18,7 @@ These are product contracts. Do not soften them in hosts, tools, or docs.
 
 4. **leftover-ask vs `dontAsk` vs `acceptEdits`.** There is no `bypass` / yolo / auto-allow-all-Bash mode. `dontAsk` is not bypass: leftover asks become denials, except in-tree `Edit` / `Write` / `ApplyPatch` and read-only tools. `Fetch` and `AskUser` stay denied under `dontAsk`. See `decidePermission` in `packages/core/src/permissions/pipeline.ts` and [docs/headless.md](docs/headless.md).
 
-5. **Default tool prefix is small and frozen for the turn.** `assembleRequest` snapshots `frozenToolNames` on first use (`phases.ts`). Deferred tools (network when `tools.network` is off, MCP) are not on the wire until `ToolSearch` / `ToolCall`. The prefix does not grow mid-turn.
+5. **The initial tool list sets an upper bound.** `model-executor.ts` intersects the initial names with currently enabled tools before each request. Newly deferred tools remain behind `ToolSearch` and `ToolCall`.
 
 6. **Ads only on included-model sessions.** `@ravenclaw/ads` must not import `@ravenclaw/core`. The isolation test in `packages/ads/src/isolation.test.ts` forbids `@ravenclaw/core`, `ink`, and `react` in ads source. `hasPaidCapacityPlan` raises session caps; it does not silence ads.
 
@@ -395,13 +395,13 @@ sequenceDiagram
 6. After all batches: `refreshTools()` may append newly ready MCP tools (`appendDeferredMcpTools`) — they stay off the frozen prefix.
 7. If abort: persist results, return `aborted`.
 
-**Stall detection:** same `name + stableJson(input) + resultText` three times → next identical call returns `stall: same tool+args+result repeated 3 times; change approach.` without executing.
+**Stall detection:** same `name + stableJson(input) + resultText` three times → next identical call returns `stall: same tool+args+result repeated 3 times; change approach.` without executing. A round also counts when a tool is unavailable or the entire batch fails permission or parsing checks. Two blocked rounds in ten trigger a change-of-approach hint. Five trigger one final response without tools.
 
 **ToolCall bridge:** `ToolCall` is on the frozen prefix. Its target must *not* be on the prefix (`toolCallTargetText`). That is how deferred MCP / network tools run without growing the default schema.
 
 ### `finalizeRound`
 
-`persistResultsWithRetry`: first `persistToolResults`; on failure write `pairMissing(..., 'incomplete')` and return `results_persist_failed`. Then inject at most one queued host prompt and any steers.
+On a busy or locked store, `saveToolResults` waits 50 ms and retries the original rows once with the same IDs. No tool runs again. If saving fails, `persistResultsWithRetry` attempts to persist incomplete placeholders and returns `results_persist_failed`.
 
 ## Pairing / persist-before-execute
 
@@ -641,7 +641,7 @@ Disabled list: `$RAVENCLAW_HOME/skills-disabled.json` (`packages/core/src/skills
 - `llmSummarize: false` in the policy object; **config default is `true`** (`defaultConfig.compact.llmSummarize`). `compactPolicyFromConfig` overlays config onto the policy.
 - cache-expiry compact: 1h idle and ≥2000 estimated tokens
 
-Threshold = `contextWindow - reserveOutputTokens - autoCompactBuffer`. Hard limit = `contextWindow - blockingBufferWhenManual`. Autocompact only fires when the last assistant usage (`anchoredTokens`) crosses the threshold — estimates alone will not compact, they only trip `context_full` at the hard limit.
+The soft threshold is `contextWindow - reserveOutputTokens - autoCompactBuffer`. After compaction in the same turn, only fresh usage anchors count. Below the hard limit including reserved output, wait for new messages worth 20% of the soft threshold (at least 1,024 estimated tokens). Each request can still recover once from a provider context overflow.
 
 `mechanicalSummary` lists user text clips and tool names + path/command/pattern. `compactSummary` asks the provider for a factual span summary (1024 max tokens). `runAutocompact` writes a compact boundary, inactivates old message rows (`active=0`), and inserts a summary user/assistant pair (`buildPostCompactMessages` in `repair.ts`).
 

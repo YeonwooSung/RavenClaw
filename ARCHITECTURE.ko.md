@@ -31,7 +31,7 @@ English: [ARCHITECTURE.md](ARCHITECTURE.md)
 
 **leftover-ask / `dontAsk` / `acceptEdits`는 서로 다르다.** 툴의 `checkPermissions`가 `ask`를 반환한 상태가 leftover-ask다. `default`는 그 leftover를 호스트에게 묻는다. `acceptEdits`는 트리 안 `Edit` / `Write` / `ApplyPatch`(그리고 일부 `Memory` 경로)만 승격한다. `dontAsk`는 leftover를 거절로 바꾼다. 트리 안 파일 편집과 읽기 전용 툴은 예외로 허용하지만, `Fetch`와 `AskUser`는 읽기 전용이어도 거절한다. bypass/yolo 모드는 없다. `dontAsk`는 bypass가 아니다.
 
-**기본 툴 prefix는 턴 동안 frozen이다.** 첫 `assembleRequest`가 `filterToolsForTurn` 결과를 `turn.frozenToolNames`에 찍는다. 같은 턴에서 MCP가 뒤늦게 붙거나 스킬이 allow-list를 줄여도, 모델에 보이는 prefix 이름은 바뀌지 않는다. 새 이름은 `ToolSearch` / `ToolCall`로만 연다.
+**턴 시작 시 도구 목록의 상한을 정한다.** 첫 요청에서 `frozenToolNames`를 기록하고, 이후 요청에서는 현재 실행 가능한 이름만 남긴다. 스킬이 제한한 도구는 다음 요청부터 제외한다. 뒤늦게 추가된 MCP 도구는 `ToolSearch`와 `ToolCall`로 접근한다.
 
 **광고는 included 세션만.** `session.funding === 'included'`일 때만 피드에 접촉한다. `@ravenclaw/ads`는 `@ravenclaw/core`를 import하면 안 된다. 빈 `ads.feedUrl`은 소켓을 열지 않고 house floor만 쓴다. BYOK 세션은 광고 피드를 보지 않는다.
 
@@ -302,7 +302,7 @@ SDK `createRootTools`에 없는 CLI 루트 툴: `NotebookEdit`, `TaskSteer`, `Ad
 5. `streamModel` — Provider SSE를 소비한다. 재시도 최대 8회, 지수 백오프. 413/context overflow면 reactive compact 한 번. retryable이면 `--fallback-model`로 한 번 갈아탄다(`fallbackUsed` 표시). `modelResolver`가 있으면(cli/sdk는 항상 넘긴다) `resolve(fallback)`을 호출한다. ok면 `state.provider`, `state.model`, `turn.model`을 바꾸고 재시도한다. `ok:false`면 `fallback model <id> unavailable: <error>`를 내보내고 라이브 provider에서 기존 백오프를 이어 간다(included 세션은 provider kind를 넘지 않는다). resolver가 없으면 같은 provider에서 `turn.model` + `getModelProfile`만 바꾼다. 잘린 텍스트만 있으면 output token을 최대 64k까지 올린다.
 6. `normalizeResponse` — abort면 `aborted`로 pair한다. 툴이 없으면 empty-completion ladder를 탄다. 툴이 있고 grace면 `tools_omitted`으로 pair하고 끝낸다.
 7. `runToolRound` — **먼저** `persistToolCalls`한다. 실패면 `persist_failed`로 pair하고 실행하지 않는다. 그다음 `partitionToolCalls`로 배치를 나누고 `decidePermission` 후 실행한다.
-8. `finalizeRound` — 툴 결과를 `persistToolResults`한다(실패 시 incomplete로 재시도). queued / steering 힌트를 주입한다.
+8. `finalizeRound`는 도구 결과를 저장한다. 일시적인 busy 또는 locked 오류가 나면 50ms 후 같은 메시지 ID로 결과 저장만 한 번 더 시도한다. 저장에 실패하면 incomplete 기록을 시도하고 `results_persist_failed`로 종료한다.
 
 `injectMidTurnHint` (`packages/core/src/prompt/cache.ts`)가 mid-turn 텍스트의 유일한 writer다. 마지막 tool 텍스트, 없으면 마지막 assistant 텍스트에 suffix한다. 둘 다 없으면 user 행을 추가한다. `/steer`, empty nudge, verify-on-stop, memory/learn nudge, queue 모두 이 함수를 탄다.
 
@@ -320,7 +320,7 @@ empty-completion ladder (`normalizeResponse`):
 
 prefix freeze: `wireToolsForTurn`이 `frozenToolNames`를 한 번 찍고 그 이름만 와이어에 올린다. `ToolCall`로 frozen 이름이나 `ToolCall`/`ToolSearch` 자신을 다시 부르는 것은 거절한다. 스킬 `allowed-tools`는 턴 스코프 allow-list다. `Skill` / `EnterPlanMode` / `ExitPlanMode` / `Agent` / `ToolCall` / `ToolSearch`는 항상 남는다.
 
-같은 툴+인자+결과가 3번 반복되면 stall로 막는다.
+동일 도구와 인자에서 같은 결과가 세 번 나오면 다음 반복 호출을 막는다. 사용할 수 없는 도구를 요청한 라운드와 권한 거절이나 입력 오류로 모든 호출이 거부된 라운드도 정체로 센다. 최근 열 라운드 중 두 번 정체되면 다른 접근을 안내하고 다섯 번이면 도구 없이 결과와 한계를 보고하도록 한다.
 
 ---
 
@@ -549,7 +549,7 @@ TUI 트랜스크립트 창은 `TRANSCRIPT_WINDOW = 200`이다. compact의 `prote
 
 라운드 전 `maybeCompact`는 먼저 tool-result budget과 microcompact(`Read`/`Grep`/`Glob`/`Bash`/`Agent` 결과를 stub)를 한다. 그래도 임계를 넘으면 중간을 요약하고 `runAutocompact`가 옛 메시지를 `active=0`으로 내린다. `/compact`는 `compactNow`로 같은 경로를 탄다. `liveTurn !== null`이면 한 슬롯 플래그만 세우고, `liveTurn`이 null이 된 뒤에 돌린다 (라이브 transcript를 splice하지 않음).
 
-모델이 413을 주면 reactive compact를 한 번 시도한다. 이미 overflow compact를 했으면 `context_full`이다.
+같은 턴에서 압축 후에는 새 메시지를 기준으로 사용량을 판단한다. 한도에 근접하지 않았다면 새 메시지가 압축 기준의 20%(최소 1,024 추정 토큰)까지 쌓이기를 기다린다. 모델이 413을 반환하면 자동 압축 여부와 무관하게 해당 요청에서 한 번 압축 후 재시도한다.
 
 ---
 
