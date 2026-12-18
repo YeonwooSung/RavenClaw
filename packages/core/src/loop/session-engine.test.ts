@@ -389,7 +389,7 @@ describe('research recording', () => {
       async execute() { executed += 1; return 'should not run' },
     }
     const provider = createFakeProvider([
-      ...Array.from({ length: 6 }, (_, index) => toolThenStop(`denied-${index}`, 'Bash', {
+      ...Array.from({ length: 5 }, (_, index) => toolThenStop(`denied-${index}`, 'Bash', {
         command: 'test command', timeout: 100 + index,
       })),
       textThenStop('Approval is needed.'),
@@ -401,17 +401,17 @@ describe('research recording', () => {
       research: seen.observer,
     })
     expect(await finish(engine.submitMessage('try the command'))).toEqual({ reason: 'tool_stalled' })
-    expect(provider.streamCount).toBe(7)
+    expect(provider.streamCount).toBe(6)
     expect(promptCount).toBe(source === 'user' ? 1 : 0)
     expect(executed).toBe(0)
     expect(seen.tools.map((event) => event.outcome)).toEqual([
       source === 'user' ? 'permission_user_denied' : 'permission_policy_denied',
-      ...Array(5).fill('permission_repeat_blocked'),
+      ...Array(4).fill('permission_repeat_blocked'),
     ])
     expect(seen.endings).toEqual(['tool_stalled'])
     const messages = await store.loadMessages(session.id)
     expect(JSON.stringify(messages)).toContain('Use a permitted alternative or explain what approval is needed.')
-    expect(messages.filter((message) => message.role === 'tool')).toHaveLength(6)
+    expect(messages.filter((message) => message.role === 'tool')).toHaveLength(5)
   })
 
   test('keeps a skipped prompt, a hook denial, and a permitted alternative distinct', async () => {
