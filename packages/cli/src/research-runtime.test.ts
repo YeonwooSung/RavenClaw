@@ -207,7 +207,7 @@ test('new CLI turns report denied Bash repeats and an abandoned turn without sto
   const profile = getModelProfile(config.model)
   const command = 'private test command'
   const scripts: ProviderChunk[][] = [
-    ...Array.from({ length: 6 }, (_, index): ProviderChunk[] => [
+    ...Array.from({ length: 5 }, (_, index): ProviderChunk[] => [
       { type: 'tool_call', id: `bash-${index}`, name: 'Bash', input: { command } },
       { type: 'stop', reason: 'tool_use' },
     ]),
@@ -243,7 +243,7 @@ test('new CLI turns report denied Bash repeats and an abandoned turn without sto
     expect(report.code).toBe(0)
     expect(report.text).toContain('End unknown: 0')
     expect(report.text).toContain('Engine end reasons: aborted 1, tool_stalled 1')
-    expect(report.text).toContain('Tool outcomes: permission_repeat_blocked 5, permission_user_denied 1')
+    expect(report.text).toContain('Tool outcomes: permission_repeat_blocked 4, permission_user_denied 1')
     const db = new Database(path, { readonly: true })
     try {
       expect(JSON.stringify(db.query('SELECT * FROM tool_results').all())).not.toContain(command)
