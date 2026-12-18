@@ -659,6 +659,12 @@ export async function* finalizeRound(
 ): AsyncGenerator<StreamEvent, PhaseResult> {
   const fail = await persistResultsWithRetry(state, state.toolResults)
   if (fail) return { action: 'return', end: fail }
+  // Changing command arguments cannot resolve a missing permission. Count
+  // fully rejected batches, but allow mixed batches to make progress.
+  if (state.toolResults.length && state.toolResults.every(row => {
+    const first = row.blocks[0]
+    return !row.ok && first?.type === 'text' && /^(permission_denied|parse_failed):/.test(first.text)
+  })) recordBlockedRound(state)
   if (state.stalls) {
     // Count once per round even when only some calls in the batch were blocked.
     const { recentRounds, blockedThisRound } = state.stalls
@@ -708,6 +714,7 @@ async function injectHintTexts(state: LoopState, texts: string[]): Promise<strin
     }
     state.turn.messages = after
     if (state.stalls && !state.stalls.finalRound) state.stalls.recentRounds.length = 0
+    delete state.turn.stallCounts
     state.deniedBashCalls?.clear()
     injected.push(text)
   }
@@ -965,6 +972,10 @@ async function executeOneCall(
 
   const resolved = resolveCallTool(state, call)
   if (!resolved.ok) {
+    recordBlockedRound(state)
+    events.push({ type: 'tool_result', id: call.id, result: {
+      toolUseId: call.id, ok: false, content: resolved.message,
+    } })
     state.research?.toolResult({
       round: state.turn.round,
       tool: '(unresolved)',

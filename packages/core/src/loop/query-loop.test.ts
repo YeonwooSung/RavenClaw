@@ -3292,6 +3292,29 @@ describe('queryLoop via SessionEngine', () => {
     )
   })
 
+  test.each(['unavailable', 'denied', 'invalid'])('bounds repeated %s calls even when arguments vary', async kind => {
+    const store = createMemoryStore()
+    const session = makeSession({ permissionMode: 'dontAsk' })
+    await store.createSession(session)
+    const bash = {
+      ...stubNamedTool('Bash'),
+      checkPermissions: async () => ({ behavior: 'deny' as const, reason: 'mode' as const, message: 'blocked' }),
+    }
+    const name = kind === 'invalid' ? 'Echo' : 'Bash'
+    const provider = createFakeProvider([
+      ...Array.from({ length: 5 }, (_, i) => toolThenStop('call-' + i, name, { command: 'git ls-files ' + i })),
+      textThenStop('unable to finish'),
+    ])
+    const tools = kind === 'denied' ? [bash] : [createEcho()]
+    const engine = await createSessionEngine(engineOpts({ provider, store, session, tools, maxRounds: 80 }))
+    const { result, events } = await collect(engine.submitMessage('review'))
+    expect(result.reason).toBe('tool_stalled')
+    expect(JSON.stringify(provider.requests[2]?.messages)).toContain('Stop repeating probes')
+    expect(provider.requests[5]?.tools).toEqual([])
+    if (kind === 'unavailable') expect(events.filter(e => e.type === 'tool_result')).toHaveLength(5)
+    expect(pairingHolds((await store.loadSession(session.id)).messages)).toBe(true)
+  })
+
   test.each(['summary', 'tool call', 'empty'])('repeated stalls allow one final round (%s response)', async (response) => {
     const store = createMemoryStore()
     const session = makeSession()

@@ -91,6 +91,12 @@ export function assembleRequest(state: LoopState): ProviderRequest {
   let messages = state.turn.graceUsed
     ? suffixGraceNotice(state.turn.messages, state.stalls?.finalRound ? STALL_FINAL_NOTICE : undefined)
     : state.turn.messages
+  const stalls = state.stalls
+  if (!state.turn.graceUsed && stalls?.blockedThisRound === false &&
+      stalls.recentRounds.at(-1) && stalls.recentRounds.filter(Boolean).length === 2) {
+    messages = suffixGraceNotice(messages,
+      'Several tool attempts were blocked. Stop repeating probes. Use available tools and evidence to produce the requested deliverable now if possible. Report any remaining limitation.')
+  }
   if (!state.model.supportsThinking) {
     messages = messages.map((msg) => {
       if (msg.role !== 'assistant') return msg
