@@ -266,7 +266,7 @@ describe('assembleRequest', () => {
     expect(assembleRequest(current).maxTokens).toBe(1_500)
   })
 
-  test('freezes the isEnabled snapshot and ignores a later skill jail', () => {
+  test('keeps the initial tool ceiling and honors later skill restrictions', () => {
     const read = { ...echo(), name: 'Read' }
     const edit = { ...echo(), name: 'Edit' }
     const current = state({ tools: [read, edit, gated()] })
@@ -275,7 +275,7 @@ describe('assembleRequest', () => {
     expect(current.turn.frozenToolNames).toEqual(['Read', 'Edit'])
     current.turn.skillAllowedTools = ['Read']
     const second = assembleRequest(current)
-    expect(second.tools.map((tool) => tool.name)).toEqual(['Read', 'Edit'])
+    expect(second.tools.map((tool) => tool.name)).toEqual(['Read'])
   })
 
   test('ToolSearch select does not add a deferred MCP name to later assembleRequest tools', () => {

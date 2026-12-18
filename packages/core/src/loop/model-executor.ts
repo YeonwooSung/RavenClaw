@@ -71,7 +71,9 @@ function wireToolsForTurn(
   if (state.turn.frozenToolNames === undefined) {
     state.turn.frozenToolNames = snapshotFrozenNames(state)
   }
-  const byName = new Map(state.tools.map((tool) => [tool.name, tool]))
+  // Freeze the upper bound for the turn, but never advertise a revoked tool.
+  const live = filterToolsForTurn(state.tools, state.turn)
+  const byName = new Map(live.map((tool) => [tool.name, tool]))
   const tools: Array<{ name: string; description: string; inputSchema: unknown }> = []
   for (const name of state.turn.frozenToolNames) {
     const tool = byName.get(name)

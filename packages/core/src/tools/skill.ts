@@ -221,7 +221,7 @@ function readSkillBody(skillDir: string): string {
   const body = extractBody(markdown)
   const parts: string[] = []
   if (fm.allowedTools !== undefined && fm.allowedTools.length > 0) {
-    parts.push(`This skill suggests: ${fm.allowedTools.join(', ')}.`)
+    parts.push(`This skill restricts task tools to: ${fm.allowedTools.join(', ')}.`)
   }
   if (body.length > 0) parts.push(body)
   return capBody(parts.join('\n\n'))

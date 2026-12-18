@@ -2226,19 +2226,8 @@ describe('queryLoop via SessionEngine', () => {
         'ExitPlanMode',
       ])
       expect(provider.requests[1]?.tools.map((tool) => tool.name)).toEqual([
-        'Read',
-        'Grep',
-        'Edit',
-        'Write',
-        'Bash',
-        'Skill',
-        'Agent',
-        'EnterPlanMode',
-        'ExitPlanMode',
+        'Read', 'Grep', 'Skill', 'Agent', 'EnterPlanMode', 'ExitPlanMode',
       ])
-      expect(provider.requests[1]?.tools.map((tool) => tool.name)).toContain('Edit')
-      expect(provider.requests[1]?.tools.map((tool) => tool.name)).toContain('Write')
-      expect(provider.requests[1]?.tools.map((tool) => tool.name)).toContain('Bash')
 
       const loaded = await store.loadSession(session.id)
       expect(pairingHolds(loaded.messages)).toBe(true)
@@ -2247,7 +2236,7 @@ describe('queryLoop via SessionEngine', () => {
           m.role === 'tool' && m.toolUseId === 'sk1',
       )
       expect(skillResult?.ok).toBe(true)
-      expect(skillResult?.blocks[0]?.text).toContain('This skill suggests: Read, Grep.')
+      expect(skillResult?.blocks[0]?.text).toContain('This skill restricts task tools to: Read, Grep.')
       expect(skillResult?.blocks[0]?.text).toContain('Use Read and Grep only.')
     } finally {
       if (savedHome === undefined) delete process.env.RAVENCLAW_HOME
@@ -2318,8 +2307,8 @@ describe('queryLoop via SessionEngine', () => {
           m.role === 'tool' && m.toolUseId === 'ed1',
       )
       expect(editResult?.ok).toBe(false)
-      expect(editResult?.blocks[0]?.text.startsWith('unknown_tool:')).toBe(true)
-      expect(provider.requests[1]?.tools.map((tool) => tool.name)).toContain('Edit')
+      expect(editResult?.blocks[0]?.text.startsWith('skill_restricted:')).toBe(true)
+      expect(provider.requests[1]?.tools.map((tool) => tool.name)).not.toContain('Edit')
     } finally {
       if (savedHome === undefined) delete process.env.RAVENCLAW_HOME
       else process.env.RAVENCLAW_HOME = savedHome

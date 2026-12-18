@@ -403,6 +403,9 @@ function resolveCallTool(
       const aliased = enabled.find((entry) => entry.name === alias)
       if (aliased) return { ok: true, tool: aliased, name: alias, input: call.input }
     }
+    if (state.tools.some(entry => entry.name === call.name) && !skillAllowsName(state.turn, call.name)) {
+      return { ok: false, message: `skill_restricted: ${call.name} is unavailable for the rest of this turn. Use the remaining tools or explain the limitation.` }
+    }
     return { ok: false, message: unknownToolText(call.name) }
   }
 

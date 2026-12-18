@@ -254,7 +254,7 @@ describe('Skill', () => {
 
     const ctx = makeCtx(cwd)
     const out = await skillTool.execute({ name: 'demo' }, ctx)
-    expect(out.startsWith('This skill suggests: Read, Grep.')).toBe(true)
+    expect(out.startsWith('This skill restricts task tools to: Read, Grep.')).toBe(true)
     expect(out).toContain('Use this when reviewing code.')
     expect(out).not.toMatch(/^---/m)
     expect(ctx.turn.skillAllowedTools).toEqual(['Read', 'Grep'])
