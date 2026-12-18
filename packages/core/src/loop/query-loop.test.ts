@@ -1537,7 +1537,7 @@ describe('queryLoop via SessionEngine', () => {
       (m): m is Extract<Message, { role: 'tool' }> =>
         m.role === 'tool' && m.toolUseId === 'call_write',
     )
-    expect(toolRow?.ok).toBe(true)
+    expect(toolRow?.ok).toBe(false)
     expect(toolRow?.blocks[0]?.type === 'text' ? toolRow.blocks[0].text : '').toMatch(
       /changed since last Read/,
     )

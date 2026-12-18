@@ -26,6 +26,7 @@ import { abortTurn, DontAskPromptDismissed, isAbortError, runPrompt } from './ab
 import type { ResearchTurnEndReason } from '../research/types'
 import { queryLoop } from './query-loop'
 import { selectProtectedTail } from './repair'
+import { classifyToolOutcome } from './tool-outcome'
 import { formatSettledOutput } from './format-output'
 import {
   ABORTED_TEXT,
@@ -584,8 +585,9 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
       }
       const output = await tool.execute(parsed.value, ctx)
       const formatted = formatSettledOutput(tool, output)
-      toolRow = makeToolMessage(callId, true, formatted.content, formatted.persistPath)
-      stampReadMtime(ctx, row.tool, parsed.value, toolRow)
+      const result = classifyToolOutcome(row.tool, parsed.value, output, ctx.signal)
+      toolRow = makeToolMessage(callId, result.ok, formatted.content, formatted.persistPath)
+      if (result.ok) stampReadMtime(ctx, row.tool, parsed.value, toolRow)
     } catch (error) {
       const text = executeFailedText(error instanceof Error ? error.message : String(error))
       toolRow = makeToolMessage(callId, false, text)

@@ -448,7 +448,7 @@ describe('createAgentTool', () => {
       (msg): msg is Extract<Message, { role: 'tool' }> =>
         msg.role === 'tool' && msg.toolUseId === 'e1',
     )
-    expect(editResult?.ok).toBe(true)
+    expect(editResult?.ok).toBe(false)
     expect(editResult?.blocks[0]?.text).toContain('must be Read first')
   })
 

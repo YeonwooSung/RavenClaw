@@ -1,3 +1,4 @@
+import { classifyToolOutcome } from '../loop/tool-outcome'
 import { createSessionEngine } from '../loop/session-engine'
 import { openRavenclawLog, wrapSessionEngineLog } from '../log'
 import { formatSettledOutput } from '../loop/format-output'
@@ -848,11 +849,11 @@ async function maybeRunCommandRunner(
   })
   const formatted = formatSettledOutput(bash, output)
   const text = formatted.content
-  const ok = !(output && typeof output === 'object' && 'exitCode' in output
-    && typeof output.exitCode === 'number' && output.exitCode !== 0)
+  const outcome = classifyToolOutcome('Bash', value, output, childTurn.abort.signal)
+  const { ok } = outcome
   observe?.({ type: 'tool_result', id: toolUseId, result: { toolUseId, ok, ...formatted } })
   try {
-    await opts.store.persistToolResults(childTurn.sessionId, [makeToolMessage(toolUseId, true, text)])
+    await opts.store.persistToolResults(childTurn.sessionId, [makeToolMessage(toolUseId, ok, text)])
   } catch {
     // pairing is best-effort once the one-shot has returned
   }

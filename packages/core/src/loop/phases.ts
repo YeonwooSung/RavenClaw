@@ -1,3 +1,4 @@
+import { classifyToolOutcome } from './tool-outcome'
 import { isTruncatedStop, snapshotFrozenNames } from './model-executor'
 export { assembleRequest, escalatedOutputTokens, streamModel } from './model-executor'
 import { resolve } from 'node:path'
@@ -1224,29 +1225,13 @@ async function executeOneCall(
       })
       : await tool.execute(input, executeCtx)
     executing = false
+    const resultInfo = classifyToolOutcome(callName, input, output, executeSignal)
+    if (resultInfo.ok || resultInfo.changedFiles.length) noteToolSideEffects(state, callName, input)
     const formatted = formatSettledOutput(tool, output)
-    if (
-      callName === 'TodoWrite' &&
-      typeof output === 'string' &&
-      output.startsWith('TodoWrite failed:')
-    ) {
-      recordResult('execution_error', true)
-      events.push({
-        type: 'tool_result',
-        id: call.id,
-        result: { toolUseId: call.id, ok: false, content: formatted.content },
-      })
-      return {
-        messages: [makeToolMessage(call.id, false, formatted.content)],
-        events,
-        abortRest: false,
-      }
-    }
-    noteToolSideEffects(state, callName, input)
-    if (callName === 'TodoWrite') applyWrittenTodos(state, input)
+    if (resultInfo.ok && callName === 'TodoWrite') applyWrittenTodos(state, input)
     const content = ctx.externalFiles ? formatted.content : appendSubdirAgents(state, input, formatted.content, formatted.persistPath)
     recordStall(state, callName, input, content)
-    const outcome = state.research ? executedToolOutcome(callName, output, executeSignal) : 'success'
+    const outcome = resultInfo.outcome
     if (state.lifecycle) {
       const hook = await state.lifecycle.run('PostToolUse', {
         name: callName,
@@ -1254,11 +1239,11 @@ async function executeOneCall(
         output: content,
       })
       if (hook?.preventContinuation === true) {
-        const msg = makeToolMessage(call.id, true, content, formatted.persistPath)
-        stampReadMtime(ctx, callName, input, msg)
+        const msg = makeToolMessage(call.id, resultInfo.ok, content, formatted.persistPath)
+        if (resultInfo.ok) stampReadMtime(ctx, callName, input, msg)
         events.push({ type: 'tool_result', id: call.id, result: {
           toolUseId: call.id,
-          ok: true,
+          ok: resultInfo.ok,
           content,
         } })
         events.push({ type: 'status', message: hook.message ?? 'stopped by hook' })
@@ -1268,7 +1253,7 @@ async function executeOneCall(
     }
     const result: Extract<StreamEvent, { type: 'tool_result' }>['result'] = {
       toolUseId: call.id,
-      ok: true,
+      ok: resultInfo.ok,
       content,
     }
     if (formatted.persistPath !== undefined) result.persistPath = formatted.persistPath
@@ -1277,8 +1262,8 @@ async function executeOneCall(
       id: call.id,
       result,
     })
-    const success = makeToolMessage(call.id, true, content, formatted.persistPath)
-    stampReadMtime(ctx, callName, input, success)
+    const success = makeToolMessage(call.id, resultInfo.ok, content, formatted.persistPath)
+    if (resultInfo.ok) stampReadMtime(ctx, callName, input, success)
     recordResult(outcome, true)
     return {
       messages: [success],
@@ -1307,20 +1292,6 @@ async function executeOneCall(
       abortRest: false,
     }
   }
-}
-
-function executedToolOutcome(name: string, output: unknown, signal: AbortSignal): ResearchToolResult['outcome'] {
-  if (signal.aborted) return 'cancelled'
-  if (name === 'Bash' && output !== null && typeof output === 'object') {
-    // Inspect Bash's structured result without inspecting the command output.
-    try {
-      const exitCode = Object.getOwnPropertyDescriptor(output, 'exitCode')?.value
-      if (typeof exitCode === 'number' && exitCode !== 0) return 'execution_error'
-    } catch {
-      // Custom tool results may be proxies.
-    }
-  }
-  return 'success'
 }
 
 function isEmptyCompletion(state: LoopState): boolean {
