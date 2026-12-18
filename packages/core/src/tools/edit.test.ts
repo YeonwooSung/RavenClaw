@@ -149,6 +149,17 @@ describe('Edit', () => {
     expect(decision.behavior).toBe('allow')
   })
 
+  test('writes replacement patterns literally', async () => {
+    const root = fixtureRoot()
+    const ctx = makeCtx(root)
+    const path = 'literal.txt'
+    const replacement = "[$&] [$$] [$'] [$`]"
+    writeFileSync(join(root, path), 'abc')
+    await readTool.execute({ path }, ctx)
+    await editTool.execute({ path, old_string: 'b', new_string: replacement }, ctx)
+    expect(readFileSync(join(root, path), 'utf8')).toBe('a' + replacement + 'c')
+  })
+
   test('fails without a prior Read and does not write', async () => {
     const root = fixtureRoot()
     writeFileSync(join(root, 'note.txt'), 'alpha\n')

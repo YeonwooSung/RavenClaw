@@ -101,7 +101,7 @@ export function createEditTool(backend?: TerminalBackend): Tool<EditInput, strin
 
       try {
         if (!isApprovedExternalFile(ctx, resolved)) ctx.fileHistory?.snapshot(resolved)
-        const updated = text.replace(replacement.oldString, replacement.newString)
+        const updated = text.replace(replacement.oldString, () => replacement.newString)
         const expectedMtimeMs = isApprovedExternalFile(ctx, resolved) ? ctx.turn.readFileMtimes?.get(resolved) : undefined
         await fs.writeFile(resolved, crlf ? restoreCrlf(updated) : updated,
           expectedMtimeMs === undefined ? undefined : { expectedMtimeMs })
