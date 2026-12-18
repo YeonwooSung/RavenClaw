@@ -15,3 +15,4 @@ bun test packages/sdk
 bun test packages/acp
 bun test packages/tui-opentui
 bun test packages/durable
+bun test scripts/benchmark.test.ts
