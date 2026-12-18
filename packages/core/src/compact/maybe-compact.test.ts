@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { maybeCompact, type LoopState } from '../loop/phases'
+import { assembleRequest, streamModel, maybeCompact, type LoopState } from '../loop/phases'
 import { createMemoryStore } from '../session/memory-store'
 import type {
   CompactPolicy,
@@ -158,7 +158,6 @@ async function makeState(over: {
     assistantMessage: null,
     toolResults: [],
     compactFailures: over.compactFailures ?? 0,
-    overflowCompacted: false,
     lastStopReason: null,
     fallbackUsed: false,
     outputEscalated: false,
@@ -218,6 +217,50 @@ describe('maybeCompact', () => {
     expect(events[0]).toMatchObject({ type: 'compact', generation: 1 })
     expect(state.turn.compactGeneration).toBe(1)
     expect(state.turn.messages.some((msg) => msg.id === 'u0')).toBe(false)
+  })
+
+  test('high retained usage waits for new material instead of summarizing every round', async () => {
+    const usage = { input: 26000, output: 50, cacheRead: 0, cacheWrite: 0 }
+    const state = await makeState({ messages: [
+      user('u0', 'important task', 1), asstText('a0', 'plan', 2),
+      user('u1', 'continue', 3), asstText('a1', 'working', 4, usage),
+    ] })
+    await drain(state)
+    expect(state.turn.compactGeneration).toBe(1)
+    expect((await drain(state)).events).toHaveLength(0)
+    for (let i = 0; i < 5; i++) {
+      const u = user('new-u' + i, 'continue', 5 + i * 2)
+      const a = asstText('new-a' + i, 'working', 6 + i * 2, usage)
+      await state.store.persistUser('s1', u as Extract<Message, {role: 'user'}>)
+      await state.store.persistAssistant('s1', a as Extract<Message, {role: 'assistant'}>)
+      state.turn.messages.push(u, a)
+      expect((await drain(state)).events).toHaveLength(0)
+    }
+    state.turn.messages.push(user('large', 'x'.repeat(16000), 17))
+    expect((await drain(state)).events[0]?.type).toBe('compact')
+  })
+
+  test('a proactive summary still permits one recovery on a provider overflow', async () => {
+    const state = await makeState({ messages: [
+      user('u0', 'old', 1), asstText('a0', 'old', 2),
+      user('u1', 'task', 3), asstText('a1', 'working', 4,
+        { input: 24000, output: 50, cacheRead: 0, cacheWrite: 0 }),
+    ] })
+    await drain(state)
+    expect(state.turn.compactGeneration).toBe(1)
+    let attempts = 0
+    state.provider = {
+      ...dummyProvider(),
+      async *stream() {
+        if (++attempts === 1) throw Object.assign(new Error('context length exceeded'), { status: 413 })
+        yield { type: 'text_delta', text: 'recovered' }
+      },
+    }
+    const events = []
+    for await (const event of streamModel(state, assembleRequest(state))) events.push(event.type)
+    expect(events).toEqual(['compact', 'text_delta'])
+    expect(attempts).toBe(2)
+    expect(state.turn.compactGeneration).toBe(2)
   })
 
   test('circuit-breaker skips after 3 failures', async () => {

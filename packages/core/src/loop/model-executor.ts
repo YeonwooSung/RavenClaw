@@ -220,7 +220,7 @@ export async function* streamModel(
         return { action: 'continue' }
       }
       if (isContextOverflow(error)) {
-        if (compactRetried || state.overflowCompacted) {
+        if (compactRetried) {
           recordAttempt('failed')
           return { action: 'return', end: { reason: 'context_full' } }
         }
@@ -288,7 +288,14 @@ async function* reactiveCompact(
 ): AsyncGenerator<StreamEvent, { ok: boolean; aborted: boolean }> {
   if (state.turn.abort.signal.aborted) return { ok: false, aborted: true }
   try {
-    const tail = selectProtectedTail(state.turn.messages, state.compact.protectLastMessages)
+    // A provider rejection after proactive compaction needs a smaller tail.
+    // selectProtectedTail still keeps complete tool-call/result pairs.
+    const compact = state.compactBoundaryId === undefined ? state.compact : {
+      ...state.compact,
+      protectLastMessages: Math.min(state.compact.protectLastMessages,
+        Math.max(1, Math.floor(state.turn.messages.length / 2))),
+    }
+    const tail = selectProtectedTail(state.turn.messages, compact.protectLastMessages)
     const cut = state.turn.messages.length - tail.length
     if (cut <= 0) return { ok: false, aborted: false }
     const middle = state.turn.messages.slice(0, cut)
@@ -302,7 +309,7 @@ async function* reactiveCompact(
     if (state.turn.abort.signal.aborted) return { ok: false, aborted: true }
     const result = await runAutocompact({
       messages: state.turn.messages,
-      compact: state.compact,
+      compact,
       model: state.model,
       store: state.store,
       sessionId: state.turn.sessionId,
@@ -314,7 +321,7 @@ async function* reactiveCompact(
     state.turn.messages = result.messages
     forgetReadsNotInTail(state.turn, result.messages)
     state.turn.compactGeneration = result.generation
-    state.overflowCompacted = true
+    state.compactBoundaryId = result.messages.at(-1)?.id
     yield { type: 'compact', summary, generation: result.generation }
     return { ok: true, aborted: false }
   } catch (error) {

@@ -16,7 +16,7 @@ import type {
   Turn,
 } from '../types'
 import { getLastRequestAt } from '../compact/last-request'
-import { shouldAutocompact } from '../compact/policy'
+import { compactThreshold, hardLimit, shouldAutocompact } from '../compact/policy'
 import { takeChildOutput } from '../tools/set-output'
 import { applyToolResultBudget, microcompact, runAutocompact } from '../compact/prune'
 import { compactSummary } from '../compact/summarize'
@@ -65,7 +65,7 @@ export interface LoopState extends QueryLoopOptions {
   assistantMessage: Extract<Message, { role: 'assistant' }> | null
   toolResults: Array<Extract<Message, { role: 'tool' }>>
   compactFailures: number
-  overflowCompacted: boolean
+  compactBoundaryId?: string | undefined
   lastStopReason: string | null
   fallbackUsed: boolean
   modelAttempts: number
@@ -245,16 +245,29 @@ function lastAnchoredTokens(messages: Message[]): number | undefined {
 }
 
 function compactDecision(state: LoopState): 'skip' | 'compact' | 'context_full' {
-  const anchoredTokens = lastAnchoredTokens(state.turn.messages)
+  const messages = state.turn.messages
+  const boundary = state.compactBoundaryId === undefined
+    ? -1 : messages.findIndex(msg => msg.id === state.compactBoundaryId)
+  const fresh = messages.slice(boundary + 1)
+  // Usage on the retained tail measured the request BEFORE compression.
+  const anchoredTokens = lastAnchoredTokens(fresh)
+  const estimatedTokens = estimateTokens(messages)
+  if (boundary >= 0 && state.compact.enabled) {
+    const growth = Math.max(1024, Math.floor(compactThreshold(state.model, state.compact) / 5))
+    // Fixed system/tool overhead can alone exceed the soft threshold.
+    // Wait for new material worth summarizing unless the request is near capacity.
+    if (estimatedTokens + state.model.reserveOutputTokens < hardLimit(state.model, state.compact)
+        && estimateTokens(fresh) < growth) return 'skip'
+  }
   const lastRequestAt = getLastRequestAt(state.turn.sessionId)
   const opts: Parameters<typeof shouldAutocompact>[0] = {
     enabled: state.compact.enabled,
-    estimatedTokens: estimateTokens(state.turn.messages),
+    estimatedTokens,
     model: state.model,
     compact: state.compact,
     consecutiveFailures: state.compactFailures,
   }
-  if (anchoredTokens !== undefined) opts.anchoredTokens = anchoredTokens
+  if (anchoredTokens !== undefined || boundary >= 0) opts.anchoredTokens = anchoredTokens ?? 0
   if (lastRequestAt !== undefined) opts.lastRequestAt = lastRequestAt
   return shouldAutocompact(opts)
 }
@@ -308,7 +321,7 @@ export async function* maybeCompact(
     forgetReadsNotInTail(state.turn, result.messages)
     state.turn.compactGeneration = result.generation
     state.compactFailures = 0
-    state.overflowCompacted = true
+    state.compactBoundaryId = result.messages.at(-1)?.id
     yield { type: 'compact', summary, generation: result.generation }
     return { action: 'continue' }
   } catch {
