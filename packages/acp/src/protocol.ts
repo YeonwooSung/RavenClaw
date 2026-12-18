@@ -397,6 +397,8 @@ export function isRoundEnd(value: unknown): value is RoundEnd {
     reason === 'completed' ||
     reason === 'hook_stopped' ||
     reason === 'max_rounds' ||
+    reason === 'verification_failed' ||
+    reason === 'completed_unverified' ||
     reason === 'tool_stalled' ||
     reason === 'aborted' ||
     reason === 'cancelled' ||
@@ -417,6 +419,8 @@ export function roundEndToStopReason(end: unknown): StopReason {
     case 'cancelled':
       return 'cancelled'
     case 'max_rounds':
+    case 'verification_failed':
+    case 'completed_unverified':
     case 'tool_stalled':
       return 'max_turn_requests'
     case 'context_full':

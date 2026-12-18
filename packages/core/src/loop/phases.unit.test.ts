@@ -1,3 +1,4 @@
+import { Verification } from './verification'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -194,9 +195,7 @@ function state(over: Partial<LoopState> = {}): LoopState {
     emptyNudges: 0,
     thinkingNudges: 0,
     stopNudges: 0,
-    verifyNudges: 0,
-    mutatedThisTurn: false,
-    sawVerifyCommand: false,
+    verification: new Verification(),
     ...over,
   }
 }

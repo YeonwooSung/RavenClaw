@@ -274,6 +274,7 @@ export async function createRavenSession(
     compact,
     model: config.profile,
     maxRounds: config.maxRounds,
+    verifyOnStop: opts.flags?.verifyOnStop ?? false,
     askUser,
     system,
     instructionFiles: config.instructionFiles,

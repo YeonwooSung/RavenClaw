@@ -205,6 +205,8 @@ export type SequencedStreamEvent = StreamEvent & { seq: number }
 
 export type RoundEnd =
   | { reason: 'completed' }
+  | { reason: 'completed_unverified' }
+  | { reason: 'verification_failed' }
   | { reason: 'hook_stopped' }
   | { reason: 'max_rounds'; round: number }
   | { reason: 'tool_stalled' }
@@ -256,6 +258,7 @@ export interface ToolHandsContext {
 
 /** Session-graph state only orchestration tools (Agent, Task*, ...) should reach for. */
 export interface ToolOrchestrationContext {
+  sharedVerification: import('./loop/verification').Verification
   tasks: import('./tasks/registry').TaskRegistry
   store: SessionStore
   session: SessionRecord
@@ -537,8 +540,10 @@ export interface SessionEngineOptions {
     holderId: string
     ttlMs?: number
   }
-  /** When true, nudge if the turn mutated files without a test/lint command. Default off. */
+  /** Require a passing foreground check after edits. CLI defaults on, core defaults off. */
   verifyOnStop?: boolean
+  /** Foreground children working in the same tree share the parent turn tracker. */
+  sharedVerification?: import('./loop/verification').Verification
   /** After a tool batch, return newly ready deferred tools (MCP). Prefix stays unchanged. */
   refreshTools?: () => Promise<Tool[] | undefined> | Tool[] | undefined
   /** After a tool batch, take at most one host-queued prompt. */
@@ -623,6 +628,8 @@ export interface QueryLoopOptions {
   modelResolver?: import('./model/resolve').ModelResolver
   jsonSchema?: unknown
   verifyOnStop?: boolean
+  /** Foreground children working in the same tree share the parent turn tracker. */
+  sharedVerification?: import('./loop/verification').Verification
   /** After a tool batch, return newly ready deferred tools (MCP). Prefix stays unchanged. */
   refreshTools?: () => Promise<Tool[] | undefined> | Tool[] | undefined
   /** Parent registrar for in-process child engines. Tree-stop calls child.abort('cancel'). */

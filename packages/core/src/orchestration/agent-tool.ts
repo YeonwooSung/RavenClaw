@@ -359,7 +359,8 @@ async function runChild(
       await opts.store.upsertSession(childSession)
     }
 
-    const oneShot = await maybeRunCommandRunner(input, definition, childTools, childTurn, ctx, opts, observe)
+    const shared = taskId === undefined && isolated.cwd === parentCwd ? ctx.sharedVerification : undefined
+    const oneShot = await maybeRunCommandRunner(input, definition, childTools, childTurn, ctx, opts, observe, shared)
     if (oneShot?.done) {
       result = oneShot.text
       status = oneShot.ok ? 'completed' : 'failed'
@@ -385,6 +386,7 @@ async function runChild(
       const system = childSystemParts(definition, opts.system)
       if (system !== undefined) engineOpts.system = system
       if (opts.hooks !== undefined) engineOpts.hooks = opts.hooks
+      if (shared) engineOpts.sharedVerification = shared
       if (ctx.fileHistory && isolated.cwd === parentCwd) {
         engineOpts.fileHistory = ctx.fileHistory
         engineOpts.fileHistoryOwnsTurn = false
@@ -797,6 +799,7 @@ async function maybeRunCommandRunner(
   ctx: ToolContext,
   opts: { store: SessionStore; hooks?: PermissionHook[] },
   observe?: (event: StreamEvent) => void,
+  shared?: ToolContext['sharedVerification'],
 ): Promise<{ done: true; text: string; ok: boolean } | { done: false; text: string } | undefined> {
   if (definition.id !== 'command-runner') return undefined
   const command = resolveCommand(input)
@@ -850,6 +853,7 @@ async function maybeRunCommandRunner(
   const formatted = formatSettledOutput(bash, output)
   const text = formatted.content
   const outcome = classifyToolOutcome('Bash', value, output, childTurn.abort.signal)
+  shared?.record('Bash', value, outcome)
   const { ok } = outcome
   observe?.({ type: 'tool_result', id: toolUseId, result: { toolUseId, ok, ...formatted } })
   try {

@@ -1,3 +1,4 @@
+import { Verification } from '../loop/verification'
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -470,10 +471,12 @@ describe('createAgentTool', () => {
     const history = createFileHistory(session.id, cwd)
     history.beginTurn()
     const turn = makeTurn(session, { cwd })
+    const sharedVerification = new Verification()
     const result = await tool.execute(
       { prompt: 'write the file' },
-      makeCtx(turn, { fileHistory: history }),
+      { ...makeCtx(turn, { fileHistory: history }), sharedVerification },
     )
+    expect(sharedVerification.reason()).toBe('completed_unverified')
     expect(result).toBe('wrote')
     expect(readFileSync(join(cwd, 'out.txt'), 'utf8')).toBe('from-child')
     expect(history.turnWriteCount()).toBe(1)

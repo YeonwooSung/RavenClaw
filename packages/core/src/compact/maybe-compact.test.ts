@@ -1,3 +1,4 @@
+import { Verification } from '../loop/verification'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -166,9 +167,7 @@ async function makeState(over: {
     emptyNudges: 0,
     thinkingNudges: 0,
     stopNudges: 0,
-    verifyNudges: 0,
-    mutatedThisTurn: false,
-    sawVerifyCommand: false,
+    verification: new Verification(),
   }
   if (over.system !== undefined) state.system = over.system
   return state

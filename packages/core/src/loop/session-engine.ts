@@ -27,6 +27,7 @@ import type { ResearchTurnEndReason } from '../research/types'
 import { queryLoop } from './query-loop'
 import { selectProtectedTail } from './repair'
 import { classifyToolOutcome } from './tool-outcome'
+import { Verification } from './verification'
 import { formatSettledOutput } from './format-output'
 import {
   ABORTED_TEXT,
@@ -172,6 +173,8 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
     return dontAsk.signal
   }
   const applyFlights = new Map<string, Promise<unknown>>()
+  // Approvals can settle before the resumed turn starts.
+  let verification = opts.sharedVerification ?? new Verification()
   const executedAsks = new Set<string>()
   const claimedAsks = new Set<string>()
   const childEngines = new Map<string, SessionEngine>()
@@ -586,6 +589,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
       const output = await tool.execute(parsed.value, ctx)
       const formatted = formatSettledOutput(tool, output)
       const result = classifyToolOutcome(row.tool, parsed.value, output, ctx.signal)
+      if (target.cwd === session.cwd) verification.record(row.tool, parsed.value, result)
       toolRow = makeToolMessage(callId, result.ok, formatted.content, formatted.persistPath)
       if (result.ok) stampReadMtime(ctx, row.tool, parsed.value, toolRow)
     } catch (error) {
@@ -1054,6 +1058,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         if (opts.fallbackModel !== undefined) loopOpts.fallbackModel = opts.fallbackModel
         if (opts.modelResolver !== undefined) loopOpts.modelResolver = opts.modelResolver
         if (opts.jsonSchema !== undefined) loopOpts.jsonSchema = opts.jsonSchema
+        loopOpts.sharedVerification = verification
         if (opts.verifyOnStop === true) loopOpts.verifyOnStop = true
         if (opts.refreshTools !== undefined) loopOpts.refreshTools = opts.refreshTools
         loopOpts.registerChildEngine = registerChildEngine
@@ -1109,7 +1114,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
           isJobSuccessReason(end.reason) &&
           (await opts.store.listPendingAsks(session.id)).length === 0
         ) {
-          if (session.jobAutoCommit === true) {
+          if (session.jobAutoCommit === true && end.reason === 'completed') {
             const result = maybeCommitJob({
               job: session.job,
               turnId: turn.id,
@@ -1191,6 +1196,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         else if (!isAbortError(error)) researchEnd = 'turn_error'
         throw error
       } finally {
+        if (!opts.sharedVerification) verification = new Verification()
         if (turn.compactGeneration > session.compactGeneration) {
           // Compaction commits before its event is yielded, even if the stream is closed there.
           session.compactGeneration = turn.compactGeneration

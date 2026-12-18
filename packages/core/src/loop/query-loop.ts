@@ -1,3 +1,4 @@
+import { Verification } from './verification'
 import type { QueryLoopOptions, RoundEnd, StreamEvent } from '../types'
 import {
   assembleRequest,
@@ -35,9 +36,7 @@ export async function* queryLoop(
     emptyNudges: 0,
     thinkingNudges: 0,
     stopNudges: 0,
-    verifyNudges: 0,
-    mutatedThisTurn: false,
-    sawVerifyCommand: false,
+    verification: opts.sharedVerification ?? new Verification(),
   }
   if (!state.turn.injectedAgentsDirs) state.turn.injectedAgentsDirs = new Set()
 

@@ -101,6 +101,11 @@ describe('createSqliteStore', () => {
     loaded.session.lastEnd = { reason: 'tool_stalled' }
     await store.upsertSession(loaded.session)
     expect((await store.loadSession('s1')).session.lastEnd).toEqual({ reason: 'tool_stalled' })
+    for (const reason of ['verification_failed', 'completed_unverified'] as const) {
+      loaded.session.lastEnd = { reason }
+      await store.upsertSession(loaded.session)
+      expect((await store.loadSession('s1')).session.lastEnd).toEqual({ reason })
+    }
     delete loaded.session.jobError
     delete loaded.session.followup
     loaded.session.lastEnd = { reason: 'completed' }

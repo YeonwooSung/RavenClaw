@@ -245,6 +245,8 @@ function lastEndFromJson(raw: string | null): RoundEnd | undefined {
       case 'aborted':
       case 'cancelled':
       case 'context_full':
+      case 'completed_unverified':
+      case 'verification_failed':
       case 'tool_stalled':
         return { reason: parsed.reason }
       case 'max_rounds':

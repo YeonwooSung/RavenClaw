@@ -2883,7 +2883,7 @@ describe('queryLoop via SessionEngine', () => {
       engineOpts({ provider, store, session, tools: [edit], verifyOnStop: true }),
     )
     const { result, events } = await collect(engine.submitMessage('edit it'))
-    expect(result).toEqual({ reason: 'completed' })
+    expect(result).toEqual({ reason: 'completed_unverified' })
     expect(provider.streamCount).toBe(4)
     expect(
       events.filter((event) => event.type === 'status' && event.message === 'verify on stop; retrying'),
@@ -2911,7 +2911,7 @@ describe('queryLoop via SessionEngine', () => {
     const session = makeSession({ id: 'sess_verify_tested' })
     await store.createSession(session)
     const edit = stubNamedTool('Edit')
-    const bash = stubNamedTool('Bash')
+    const bash = { ...stubNamedTool('Bash'), execute: async () => ({ exitCode: 0, content: 'passed' }) }
     const provider = createFakeProvider([
       toolThenStop('e1', 'Edit', { path: 'a.ts', old_string: 'a', new_string: 'b' }),
       toolThenStop('b1', 'Bash', { command: 'bun test' }),
@@ -2927,6 +2927,38 @@ describe('queryLoop via SessionEngine', () => {
       events.some((event) => event.type === 'status' && event.message === 'verify on stop; retrying'),
     ).toBe(false)
   })
+
+  for (const repair of [false, true]) {
+    test(`failed verification is visible and requires a successful rerun (repair=${repair})`, async () => {
+      const store = createMemoryStore()
+      const session = makeSession({ id: 'verify_failure' })
+      await store.createSession(session)
+      let count = 0
+      const bash = { ...stubNamedTool('Bash'), execute: async () => ({
+        exitCode: count++ === 0 ? 1 : 0, content: 'test output',
+      }) }
+      const provider = createFakeProvider([
+        toolThenStop('e1', 'Edit', { path: 'a.ts' }),
+        toolThenStop('b1', 'Bash', { command: 'bun run test' }),
+        textThenStop('done'),
+        ...(repair ? [
+          toolThenStop('e2', 'Edit', { path: 'a.ts' }),
+          toolThenStop('b2', 'Bash', { command: 'bun run test' }),
+        ] : [textThenStop('still failing')]),
+        textThenStop('final'),
+      ])
+      const engine = await createSessionEngine(engineOpts({
+        provider, store, session, tools: [stubNamedTool('Edit'), bash], verifyOnStop: true,
+      }))
+      const { result, events } = await collect(engine.submitMessage('fix'))
+      expect(result.reason).toBe(repair ? 'completed' : 'verification_failed')
+      expect(events.some(e => e.type === 'tool_result' && e.id === 'b1' && !e.result.ok)).toBe(true)
+      const saved = await store.loadSession(session.id)
+      expect(saved.messages.some(m => m.role === 'tool' && m.toolUseId === 'b1' && !m.ok)).toBe(true)
+      expect(saved.session.lastEnd).toEqual(result)
+      expect(pairingHolds(saved.messages)).toBe(true)
+    })
+  }
 
   test('exec path does not verify-nudge after an edit', async () => {
     const store = createMemoryStore()

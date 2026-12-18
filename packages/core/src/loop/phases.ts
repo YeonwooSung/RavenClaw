@@ -1,3 +1,4 @@
+import type { Verification } from './verification'
 import { classifyToolOutcome } from './tool-outcome'
 import { isTruncatedStop, snapshotFrozenNames } from './model-executor'
 export { assembleRequest, escalatedOutputTokens, streamModel } from './model-executor'
@@ -74,9 +75,7 @@ export interface LoopState extends QueryLoopOptions {
   emptyNudges: number
   thinkingNudges: number
   stopNudges: number
-  verifyNudges: number
-  mutatedThisTurn: boolean
-  sawVerifyCommand: boolean
+  verification: Verification
   lastEmptyFingerprint?: string
   stalls?: { blockedThisRound: boolean; recentRounds: boolean[]; finalRound: boolean }
   deniedBashCalls?: Set<string>
@@ -93,17 +92,9 @@ const TRUNCATION_NUDGE =
 const STRUCTURED_OUTPUT_NUDGE =
   'Call StructuredOutput now with the final object that matches the required JSON schema. Do not answer in prose.'
 
-const VERIFY_ON_STOP_NUDGE =
-  'Code changed this turn but no test or lint command ran. Run the project\'s test or lint command now, or say you are skipping verification.'
-
 const EMPTY_NUDGE_DEFAULT_CAP = 3
 const EMPTY_NUDGE_EXPENSIVE_CAP = 1
 const EMPTY_NUDGE_COST_USD = 0.25
-
-const VERIFY_COMMAND =
-  /\b(test|lint|typecheck|tsc|vitest|jest|bun test|npm test|pytest|cargo test|go test)\b/i
-
-const MUTATING_TOOLS = new Set(['Edit', 'Write', 'ApplyPatch', 'NotebookEdit'])
 
 export type PhaseResult =
   | { action: 'continue' }
@@ -523,18 +514,20 @@ export async function* normalizeResponse(
       yield { type: 'status', message: 'structured output required' }
       return { action: 'continue' }
     }
-    if (shouldVerifyOnStop(state)) {
-      state.verifyNudges += 1
-      const fail = await applyMidTurnHint(state, asst, VERIFY_ON_STOP_NUDGE)
+    const hint = state.verifyOnStop ? state.verification.nextHint() : undefined
+    if (hint) {
+      const fail = await applyMidTurnHint(state, asst, hint)
       if (fail) return { action: 'return', end: fail }
       yield { type: 'status', message: 'verify on stop; retrying' }
       return { action: 'continue' }
     }
-    const stopped = yield* runStopHook(state, asst, { reason: 'completed' })
+    const reason = state.verifyOnStop ? state.verification.reason() : 'completed'
+    if (reason !== 'completed') yield { type: 'status', message: reason }
+    const stopped = yield* runStopHook(state, asst, { reason })
     if (stopped) return stopped
     const fail = await persistAssistantOnce(state, asst)
     if (fail) return { action: 'return', end: fail }
-    return { action: 'return', end: { reason: 'completed' } }
+    return { action: 'return', end: { reason } }
   }
 
   if (state.turn.graceUsed) {
@@ -775,7 +768,7 @@ export async function persistAssistantOnce(
 async function* runStopHook(
   state: LoopState,
   asst: Extract<Message, { role: 'assistant' }>,
-  end: Extract<RoundEnd, { reason: 'completed' | 'max_rounds' | 'tool_stalled' }>,
+  end: Extract<RoundEnd, { reason: 'completed' | 'completed_unverified' | 'verification_failed' | 'max_rounds' | 'tool_stalled' }>,
 ): AsyncGenerator<StreamEvent, PhaseResult | undefined> {
   if (!state.lifecycle) return undefined
   const stop = await state.lifecycle.run('Stop', {
@@ -787,7 +780,7 @@ async function* runStopHook(
     const fail = await persistAssistantOnce(state, asst)
     if (fail) return { action: 'return', end: fail }
     if (stop.message) yield { type: 'status', message: stop.message }
-    return { action: 'return', end: { reason: 'hook_stopped' } }
+    return { action: 'return', end: end.reason === 'completed' ? { reason: 'hook_stopped' } : end }
   }
   if (stop.message && end.reason === 'completed' && state.stopNudges < 1) {
     state.stopNudges += 1
@@ -1053,6 +1046,7 @@ async function executeOneCall(
       if (executing) emit({ type: 'tool_progress', id: call.id, text })
     },
   }
+  if (callName === 'Agent') ctx.sharedVerification = state.verification
   if (state.tasks) ctx.tasks = state.tasks
   if (state.fileHistory) ctx.fileHistory = state.fileHistory
   if (state.store) ctx.store = state.store
@@ -1226,7 +1220,7 @@ async function executeOneCall(
       : await tool.execute(input, executeCtx)
     executing = false
     const resultInfo = classifyToolOutcome(callName, input, output, executeSignal)
-    if (resultInfo.ok || resultInfo.changedFiles.length) noteToolSideEffects(state, callName, input)
+    state.verification.record(callName, input, resultInfo)
     const formatted = formatSettledOutput(tool, output)
     if (resultInfo.ok && callName === 'TodoWrite') applyWrittenTodos(state, input)
     const content = ctx.externalFiles ? formatted.content : appendSubdirAgents(state, input, formatted.content, formatted.persistPath)
@@ -1271,6 +1265,9 @@ async function executeOneCall(
       abortRest: false,
     }
   } catch (error) {
+    if (executing && callName === 'Bash') {
+      state.verification.record(callName, input, { ok: false, outcome: 'execution_error', changedFiles: [] })
+    }
     executing = false
     if (error instanceof DontAskPromptDismissed && !signal.aborted) {
       return cancelPrompt(error, true)
@@ -1296,22 +1293,6 @@ async function executeOneCall(
 
 function isEmptyCompletion(state: LoopState): boolean {
   return state.pendingText.trim() === ''
-}
-
-function shouldVerifyOnStop(state: LoopState): boolean {
-  if (state.verifyOnStop !== true) return false
-  if (state.verifyNudges >= 2) return false
-  if (state.sawVerifyCommand) return false
-  if (state.mutatedThisTurn) return true
-  return (state.fileHistory?.turnWriteCount() ?? 0) > 0
-}
-
-function noteToolSideEffects(state: LoopState, name: string, input: unknown): void {
-  if (MUTATING_TOOLS.has(name)) state.mutatedThisTurn = true
-  if (name === 'Bash') {
-    const command = input && typeof input === 'object' ? (input as { command?: unknown }).command : undefined
-    if (typeof command === 'string' && VERIFY_COMMAND.test(command)) state.sawVerifyCommand = true
-  }
 }
 
 function applyWrittenTodos(state: LoopState, input: unknown): void {

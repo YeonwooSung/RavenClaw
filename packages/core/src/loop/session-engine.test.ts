@@ -2329,6 +2329,37 @@ describe('job auto-commit', () => {
 })
 
 describe('applyAskAnswer descendants', () => {
+  test('a resumed failed check is persisted and blocks a successful completion', async () => {
+    const store = createMemoryStore()
+    const session = makeSession({ id: 'resumed_check' })
+    await store.createSession(session)
+    const input = { text: 'check', command: 'bun run test' }
+    await store.persistToolCalls(session.id, {
+      id: 'a1', role: 'assistant', createdAt: 1,
+      blocks: [{ type: 'tool_use', id: 'check', name: 'Bash', input }],
+    })
+    await store.upsertPendingAsk({
+      callId: 'check', sessionId: session.id, kind: 'leftover',
+      tool: 'Bash', message: 'test?', input, createdAt: 1,
+    })
+    const bash = {
+      ...createAskEcho(), name: 'Bash',
+      parse: () => ({ ok: true as const, value: input }),
+      execute: async () => ({ exitCode: 1, content: 'failed test' }),
+    }
+    const provider = createFakeProvider([textThenStop('one'), textThenStop('two'), textThenStop('three')])
+    const engine = await createSessionEngine({
+      ...engineOpts({ provider, store, session, tools: [bash] }), verifyOnStop: true,
+    })
+    expect(await engine.applyAskAnswer('check', 'allow')).toBe('matched')
+    const loaded = await store.loadSession(session.id)
+    expect(loaded.messages.some(m => m.role === 'tool' && m.toolUseId === 'check' && !m.ok)).toBe(true)
+    const gen = engine.submitMessage('finish')
+    let step = await gen.next()
+    while (!step.done) step = await gen.next()
+    expect(step.value.reason).toBe('verification_failed')
+  })
+
   test('parent applyAskAnswer settles a grandchild leftover-ask onto the grandchild session', async () => {
     const store = createMemoryStore()
     const parent = makeSession({ id: 'sess_apply_grand_parent' })
