@@ -636,7 +636,7 @@ async function finishOpenEngine(
   if (opts.config.bare === true) engineOpts.bare = true
   if (extraDirs.length > 0) engineOpts.additionalDirectories = extraDirs
   engineOpts.sessionLock = { holderId: lockHolderId }
-  if (opts.verifyOnStop === true) engineOpts.verifyOnStop = true
+  engineOpts.verifyOnStop = opts.verifyOnStop ?? true
   if (opts.lockHolderName === 'tui' && opts.askUserHost === true) engineOpts.interactiveDontAsk = true
   if (servers.length > 0) engineOpts.onEnterDontAsk = () => {
     mcpQuestionAbort.abort()
@@ -913,7 +913,7 @@ export async function bootCli(
   if (opts.fetch !== undefined) extras.fetch = opts.fetch
   if (opts.flags.provider !== undefined) extras.preferByok = true
   if (opts.surface !== undefined) extras.surface = opts.surface
-  if (opts.flags.verifyOnStop === true) extras.verifyOnStop = true
+  extras.verifyOnStop = opts.flags.verifyOnStop ?? true
   if ((opts.surface ?? 'interactive') !== 'headless') extras.askUserHost = true
   if (lockHolderName === 'tui' && opts.surface !== 'headless') {
     extras.sessionResearch = { enabled: sessionResearchEnabled(home), path: researchDbPath() }
@@ -938,9 +938,7 @@ export async function bootCli(
   if (opts.tools !== undefined) engineOpts.tools = opts.tools
   if (opts.maxRounds !== undefined) engineOpts.maxRounds = opts.maxRounds
   if (extras.sessionResearch !== undefined) engineOpts.sessionResearch = extras.sessionResearch
-  if ((opts.surface ?? 'interactive') !== 'headless' || opts.flags.verifyOnStop === true) {
-    engineOpts.verifyOnStop = true
-  }
+  engineOpts.verifyOnStop = extras.verifyOnStop
   if ((opts.surface ?? 'interactive') !== 'headless') engineOpts.askUserHost = true
   if (wantBackgroundReview(config, opts.surface, funding)) {
     engineOpts.backgroundReview = true
@@ -1040,9 +1038,7 @@ export async function resumeRuntime(
     skipLock: true,
     ...(runtime.sessionResearch !== undefined ? { sessionResearch: runtime.sessionResearch } : {}),
     ...(runtime.configuredModel !== undefined ? { configuredModel: runtime.configuredModel } : {}),
-    ...((runtime.surface ?? 'interactive') !== 'headless' || runtime.verifyOnStop === true
-      ? { verifyOnStop: true }
-      : {}),
+    verifyOnStop: runtime.verifyOnStop ?? true,
     ...((runtime.surface ?? 'interactive') !== 'headless' || runtime.askUserHost === true
       ? { askUserHost: true }
       : {}),
@@ -1121,9 +1117,7 @@ export async function openNewSession(
     lockHolderName,
     ...(runtime.sessionResearch !== undefined ? { sessionResearch: runtime.sessionResearch } : {}),
     ...(runtime.configuredModel !== undefined ? { configuredModel: runtime.configuredModel } : {}),
-    ...((runtime.surface ?? 'interactive') !== 'headless' || runtime.verifyOnStop === true
-      ? { verifyOnStop: true }
-      : {}),
+    verifyOnStop: runtime.verifyOnStop ?? true,
     ...((runtime.surface ?? 'interactive') !== 'headless' || runtime.askUserHost === true
       ? { askUserHost: true }
       : {}),

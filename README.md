@@ -232,7 +232,8 @@ Prefix session ids are ok.
 | `--cwd <dir>` | Working directory |
 | `--effort <level>` | Thinking-effort hint in the system prompt |
 | `--bare` | Skip file hooks, lifecycle hooks, and MEMORY/USER load |
-| `--verify-on-stop` | Headless/cron opt-in: nudge if a turn edited files without a test/lint command (TUI default on) |
+| `--verify-on-stop` | Require a successful check after edits in interactive, exec and cron sessions (default) |
+| `--no-verify-on-stop` | Disable the completion check for this session or when adding a cron job |
 | `--listen host:port` | `raven serve` bind (loopback only, default `127.0.0.1:8787`) |
 
 ```bash
@@ -441,6 +442,12 @@ Non-loopback binds are rejected. Chat hosts that reuse the same loop (not `raven
 ## Loop
 
 `/loop <n> <prompt>` runs the same prompt up to 20 times. Each turn is tagged `[loop i/n]`. After a turn finishes, the next iteration starts (after any `/queue` items). `/loop` prints status. `/loop stop` cancels remaining iterations.
+
+## Verification
+
+Verification is enabled by default. After detected edits, RavenClaw asks the model to run a check against the latest changes. The existing permission rules still apply. For headless use, allow the specific project check and include Bash in the tool pool. If no check succeeds, `exec` exits nonzero with `verification_failed` or `completed_unverified` and `--json` includes the reason in the final `round_end` event. Failed cron jobs retain the reason and `cron tick` exits nonzero. With `--no-verify-on-stop`, completion can succeed without verification.
+
+The check uses command names and exit status. A successful check cannot establish full test coverage or the contents of a project script. Complex shell commands, quoted arguments, redirects and pipes can go unrecognized. Prefer a direct invocation such as `bun run test` or `python -m pytest`.
 
 ## Cron
 

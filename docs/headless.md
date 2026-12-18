@@ -56,17 +56,13 @@ Use it when you want process isolation for the Bash that a project rule already 
 
 ## Verify-on-stop (`--verify-on-stop`)
 
-TUI sessions nudge (at most twice) if a turn edited files without a test/lint command. The loop does **not** run tests itself.
+Verification is enabled by default in the CLI, including `exec` and cron. After detected changes, the loop asks the model to check the latest version up to twice. The model needs Bash access and permission for the selected command. A check must run in the foreground and exit zero. A failed check must be retried with the same command.
 
-Headless `exec` and cron fires leave this **off** by default so CI is not surprised.
+If verification is unresolved at completion, `exec` returns nonzero. Inspect `round_end.end.reason` in JSON output for `verification_failed` or `completed_unverified`. A failed cron job stores the reason in `lastError`, and a tick with any failed job returns nonzero.
 
-Opt in for a one-shot:
+To opt out when another process handles verification, use `raven exec --no-verify-on-stop "implement the fix"` or `raven cron add every 30m --no-verify-on-stop "update generated files"`. A stored job setting takes precedence over the session default.
 
-```bash
-raven exec --verify-on-stop "implement the fix"
-```
-
-A cron job may set `verifyOnStop: true` in `~/.ravenclaw/cron/jobs.json` (or pass `--verify-on-stop` on `raven cron add`). The same nudge cap applies. Default for exec/cron remains false.
+Recognition uses command names and exit codes. Prefer simple commands like `bun run test`. Complex shell expressions may be unrecognized. Shell writes are detected heuristically, so keep independent CI checks for important changes.
 
 ## Host delivery policy
 

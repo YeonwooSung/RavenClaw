@@ -35,6 +35,7 @@ import { runDurableCommand } from './durable-cmd'
 import { searchCliSessions } from './search'
 import { SMOKE_PROMPT, evaluateSmoke } from './smoke'
 import { handleCronCli, runCronTick } from './cron-cmd'
+import { verificationNotice } from './verification-notice'
 import { fireCronJob } from './cron-fire'
 import { runServe } from './serve'
 import { runSlack } from './slack'
@@ -179,7 +180,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   if (parsed.cmd === 'cron') {
     const verb = (parsed.prompt ?? 'list').trim().split(/\s+/)[0]?.toLowerCase()
     if (verb !== 'tick' && verb !== 'watch') {
-      const result = handleCronCli(parsed.prompt, process.cwd())
+      const result = handleCronCli(parsed.prompt, process.cwd(), undefined, parsed.flags.verifyOnStop)
       process.stdout.write(result.text + (result.text.endsWith('\n') ? '' : '\n'))
       return result.code
     }
@@ -342,10 +343,16 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         lockHolder: 'cron',
       })
       const tickOnce = async () => {
+        let code = 0
         const text = await runCronTick({
+          onError(job) {
+            code = 1
+            process.stderr.write(`cron ${job.id} ${verificationNotice(job.lastError) ?? 'failed'}\n`)
+          },
           run: (job) => fireCronJob(runtime, job),
         })
         process.stdout.write(text + (text.endsWith('\n') ? '' : '\n'))
+        return code
       }
       const verb = (parsed.prompt ?? '').trim().split(/\s+/)[0]?.toLowerCase()
       if (verb === 'watch') {
@@ -354,8 +361,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
           await new Promise((resolve) => setTimeout(resolve, 15_000))
         }
       }
-      await tickOnce()
-      return 0
+      return await tickOnce()
     } catch (error) {
       process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
       return 1
@@ -376,6 +382,8 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         }
         if (parsed.json) execOpts.json = true
         const result = await runExec(execOpts)
+        const notice = verificationNotice(result.end.reason)
+        if (notice && !parsed.json) process.stderr.write(notice + '\n')
         if (!parsed.json && runtime.engine.session.funding === 'chatgpt_plan' && result.end.reason === 'model_error') {
           const { error } = result.end
           process.stderr.write(`${error instanceof Error ? error.message : 'ChatGPT plan request failed.'}\n`)

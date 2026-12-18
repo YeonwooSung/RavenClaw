@@ -14,17 +14,19 @@ export function handleCronCli(
   arg: string | undefined,
   cwd: string,
   home?: string,
+  verifyOnStop?: boolean,
 ): { text: string; code: number } {
   const verb = (arg ?? 'list').trim().split(/\s+/)[0]?.toLowerCase()
   // -1: main should boot a provider and run tick/watch
   if (verb === 'tick' || verb === 'watch') return { text: '', code: -1 }
-  return applyCronMutate(arg, cwd, home)
+  return applyCronMutate(arg, cwd, home, verifyOnStop)
 }
 
 export function applyCronMutate(
   arg: string | undefined,
   cwd: string,
   home?: string,
+  verifyOnStop?: boolean,
 ): { text: string; code: number } {
   const parsed = parseCronSlashArg(arg ?? 'list')
   const store = createJsonCronStore(home !== undefined ? { home } : undefined)
@@ -60,7 +62,8 @@ export function applyCronMutate(
     if (extras.timeoutMs !== undefined) job.timeoutMs = extras.timeoutMs
     if (extras.skipMemory === true) job.skipMemory = true
     if (extras.preScript !== undefined) job.preScript = extras.preScript
-    if (extras.verifyOnStop === true) job.verifyOnStop = true
+    const verification = verifyOnStop ?? extras.verifyOnStop
+    if (verification !== undefined) job.verifyOnStop = verification
     store.upsert(job)
     return { text: formatCronLine(job), code: 0 }
   }
@@ -82,6 +85,7 @@ export async function runCronTick(opts: {
   cwd?: string
   home?: string
   now?: number
+  onError?: (job: CronJob) => void
   run: (job: CronJob) => Promise<{ ok: boolean; sessionId?: string; error?: string }>
 }): Promise<string> {
   const store = createJsonCronStore(opts.home !== undefined ? { home: opts.home } : undefined)
@@ -90,6 +94,9 @@ export async function runCronTick(opts: {
     run: opts.run,
     ...(opts.now !== undefined ? { now: opts.now } : {}),
   })
+  for (const row of fired) {
+    if (row.status === 'error') opts.onError?.(row.job)
+  }
   if (fired.length === 0) return 'no due cron jobs'
   return fired.map((row) => formatCronLine(row.job)).join('\n')
 }
@@ -113,8 +120,8 @@ export function parseCronAddExtras(raw: string): CronAddExtras | { error: string
       extras.skipMemory = true
       continue
     }
-    if (tok === '--verify-on-stop') {
-      extras.verifyOnStop = true
+    if (tok === '--verify-on-stop' || tok === '--no-verify-on-stop') {
+      extras.verifyOnStop = tok === '--verify-on-stop'
       continue
     }
     if (tok === '--timeout-ms' || tok.startsWith('--timeout-ms=')) {

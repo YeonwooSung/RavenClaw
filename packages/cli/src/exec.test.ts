@@ -808,3 +808,34 @@ describe('openEngine', () => {
     expect(block).not.toMatch(/backend\?: TerminalBackend/)
   })
 })
+
+describe('CLI verification defaults', () => {
+  for (const enabled of [true, false]) {
+    test(enabled ? 'headless edits need a check by default' : 'explicit opt-out permits unchecked edits', async () => {
+      const cwd = mkdtempSync(join(tmpdir(), 'raven-verify-'))
+      tempDirs.push(cwd)
+      const done: ProviderChunk[] = [{ type: 'text_delta', text: 'done' }, { type: 'stop', reason: 'end' }]
+      const provider = createFakeProvider([
+        [
+          { type: 'tool_call', id: 'write', name: 'Write', input: { path: 'note.txt', content: 'test' } },
+          { type: 'stop', reason: 'tool_use' },
+        ],
+        done, done, done,
+      ])
+      const { engine } = await openEngine({
+        provider,
+        store: createMemoryStore(),
+        config: { ...testResolvedConfig(), permissionMode: 'dontAsk', home: cwd },
+        cwd,
+        tools: [writeTool],
+        async askUser() { return 'deny' },
+        ...(enabled ? {} : { verifyOnStop: false }),
+      })
+      let output = ''
+      const result = await runExec({ engine, prompt: 'write a note', json: true, write: chunk => { output += chunk } })
+      expect(readFileSync(join(cwd, 'note.txt'), 'utf8')).toBe('test')
+      expect(result.end.reason).toBe(enabled ? 'completed_unverified' : 'completed')
+      expect(JSON.parse(output.trim().split('\n').at(-1)!)).toEqual({ type: 'round_end', end: result.end })
+    })
+  }
+})

@@ -25,8 +25,7 @@ export function cronFireSessionRuntime(runtime: CliRuntimeBase, job: CronJob): C
     config,
     cwd: job.cwd,
   }
-  if (job.verifyOnStop === true) next.verifyOnStop = true
-  else delete next.verifyOnStop
+  next.verifyOnStop = job.verifyOnStop ?? runtime.verifyOnStop ?? true
   delete next.askUserHost
   return next
 }

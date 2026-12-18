@@ -144,6 +144,11 @@ describe('parseArgv', () => {
     })
   })
 
+  test('explicit verification opt-out is preserved for exec and cron', () => {
+    expect(parseArgv(['exec', '--no-verify-on-stop', 'edit']).flags.verifyOnStop).toBe(false)
+    expect(parseArgv(['cron', 'add', '--no-verify-on-stop', 'every', '1h', 'edit']).flags.verifyOnStop).toBe(false)
+  })
+
   test('default exec does not set verifyOnStop', () => {
     expect(parseArgv(['exec', 'hello']).flags.verifyOnStop).toBeUndefined()
     expect(parseArgv(['exec', 'hello']).flags).toEqual({ dontAsk: true })

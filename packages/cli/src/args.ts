@@ -103,8 +103,8 @@ export function parseArgv(argv: string[]): ParsedArgv {
       flags.bare = true
       continue
     }
-    if (arg === '--verify-on-stop') {
-      flags.verifyOnStop = true
+    if (arg === '--verify-on-stop' || arg === '--no-verify-on-stop') {
+      flags.verifyOnStop = arg === '--verify-on-stop'
       continue
     }
 

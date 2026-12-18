@@ -24,6 +24,7 @@ import {
 } from '@ravenclaw/core'
 import { formatBranchList } from './branch-cmd'
 import { handleSlashCommand } from './commands'
+import { verificationNotice } from './verification-notice'
 import { fireCronJob } from './cron-fire'
 import { formatSkillPruneResult } from './skills-list'
 import { resumeRuntime, type CliRuntime } from './engine'
@@ -306,7 +307,7 @@ export async function runOpenTuiApp(
         })
         if (fired.length > 0) {
           const last = fired[fired.length - 1]
-          if (last) write(`cron ${last.job.id} ${last.status}\n`)
+          if (last) write(`cron ${last.job.id} ${verificationNotice(last.job.lastError) ?? last.status}\n`)
         }
       } catch {
         // ticker must not take down the live session

@@ -140,3 +140,21 @@ describe('runCronTick', () => {
     expect(none).toBe('no due cron jobs')
   })
 })
+
+test('cron add persists opt-out and tick reports failed verification', async () => {
+  const home = tempHome()
+  handleCronCli('add every 30m ping', '/proj', home, false)
+  const store = createJsonCronStore({ home })
+  const job = store.list()[0]!
+  expect(job.verifyOnStop).toBe(false)
+  store.upsert({ ...job, nextFireAt: 1 })
+  const failures: string[] = []
+  await runCronTick({
+    home,
+    now: 10,
+    run: async () => ({ ok: false, error: 'verification_failed' }),
+    onError: row => failures.push(row.lastError ?? ''),
+  })
+  expect(failures).toEqual(['verification_failed'])
+  expect(store.get(job.id)?.lastError).toBe('verification_failed')
+})

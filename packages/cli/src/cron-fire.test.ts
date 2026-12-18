@@ -129,7 +129,8 @@ describe('cronFireSessionRuntime', () => {
 
     const plain = cronFireSessionRuntime(runtime, job())
     expect(plain.config.bare).toBeUndefined()
-    expect(plain.verifyOnStop).toBeUndefined()
+    expect(plain.verifyOnStop).toBe(true)
+    expect(cronFireSessionRuntime(runtime, { ...job(), verifyOnStop: false }).verifyOnStop).toBe(false)
   })
 
   test('parent askUserHost does not leak into the fire session', () => {
@@ -291,7 +292,7 @@ describe('fireCronJob', () => {
     expect(result).toEqual({ ok: true, sessionId: 'sess_old' })
     expect(prompt).toBe('do work')
     expect(opened?.config.bare).toBeUndefined()
-    expect(opened?.verifyOnStop).toBeUndefined()
+    expect(opened?.verifyOnStop).toBe(true)
     expect(opened?.config.permissionMode).toBe('dontAsk')
   })
 

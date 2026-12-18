@@ -36,6 +36,7 @@ import { handleSlashCommand } from './commands'
 import { collectUserImages, readClipboardImage } from './image-paste'
 import { Composer } from './composer'
 import { formatCostNotice } from './cost-format'
+import { verificationNotice } from './verification-notice'
 import { fireCronJob } from './cron-fire'
 import { createLiveEventBatch } from './live-event-batch'
 import {
@@ -473,7 +474,11 @@ export function App(props: AppProps) {
         while (true) {
           const next = await gen.next()
           if (next.done) {
-            if (ownsView()) liveEvents.flush()
+            if (ownsView()) {
+              liveEvents.flush()
+              const message = verificationNotice(next.value.reason)
+              if (message) commitRows((prev) => [...prev, { kind: 'error', message }])
+            }
             advanceLoop = shouldAdvanceLoop(next.value.reason)
             if (
               typeof engine.getFollowup === 'function' &&
@@ -887,7 +892,7 @@ export function App(props: AppProps) {
           })
           if (!cancelled && fired.length > 0) {
             const last = fired[fired.length - 1]
-            if (last) setNotice(`cron ${last.job.id} ${last.status}`)
+            if (last) setNotice(`cron ${last.job.id} ${verificationNotice(last.job.lastError) ?? last.status}`)
           }
         } catch {
           // ticker must not take down the live session

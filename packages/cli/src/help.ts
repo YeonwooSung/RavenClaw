@@ -86,7 +86,8 @@ Options:
   --cwd <dir>            working directory
   --effort <level>       thinking effort hint
   --bare                 skip extra hooks/memory discovery
-  --verify-on-stop       headless/cron opt-in; TUI already default on
+  --verify-on-stop       require a successful check after changes (default)
+  --no-verify-on-stop    skip the completion check for this session or cron job
   -h, --help
   -V, --version
 
