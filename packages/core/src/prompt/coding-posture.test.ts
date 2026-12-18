@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { loadCodingPosture } from './coding-posture'
+import { isVerificationCommand, loadCodingPosture } from './coding-posture'
 
 const tempDirs: string[] = []
 
@@ -34,7 +34,7 @@ describe('loadCodingPosture', () => {
     writeFileSync(join(dir, 'bun.lock'), '')
     writeScripts(dir, { test: 'echo test', lint: 'echo lint', build: 'echo build' })
     expect(loadCodingPosture(dir)).toBe(
-      ['package manager: bun', 'verify: bun test', 'verify: bun run lint'].join('\n'),
+      ['package manager: bun', 'verify: bun run test', 'verify: bun run lint'].join('\n'),
     )
   })
 
@@ -43,7 +43,7 @@ describe('loadCodingPosture', () => {
     writeFileSync(join(dir, 'bun.lockb'), '')
     writeScripts(dir, { test: 'echo test' })
     expect(loadCodingPosture(dir)).toContain('package manager: bun')
-    expect(loadCodingPosture(dir)).toContain('verify: bun test')
+    expect(loadCodingPosture(dir)).toContain('verify: bun run test')
   })
 
   test('pnpm, yarn, and npm lockfiles select the first matching manager', () => {
@@ -86,14 +86,14 @@ describe('loadCodingPosture', () => {
     expect(loadCodingPosture(go)).toBe(['package manager: go', 'verify: go test ./...'].join('\n'))
   })
 
-  test('pyproject.toml and requirements.txt detect python without a verify command', () => {
+  test('pyproject.toml and requirements.txt suggest the Python test runner', () => {
     const py = tempDir()
     writeFileSync(join(py, 'pyproject.toml'), '[project]\nname = "x"\n')
-    expect(loadCodingPosture(py)).toBe('package manager: python')
+    expect(loadCodingPosture(py)).toBe('package manager: python\nverify: python -m pytest')
 
     const req = tempDir()
     writeFileSync(join(req, 'requirements.txt'), 'pytest\n')
-    expect(loadCodingPosture(req)).toBe('package manager: python')
+    expect(loadCodingPosture(req)).toBe('package manager: python\nverify: python -m pytest')
   })
 
   test('includes exact verify scripts plus test:* and lint:*, caps at 8', () => {
@@ -112,23 +112,26 @@ describe('loadCodingPosture', () => {
       'test:unit': 'x',
       'lint:fix': 'x',
       'test:e2e': 'x',
+      'test:xyz': 'x',
+      'test:zzz': 'x',
+      'test:untrusted;echo': 'x',
     })
     const lines = loadCodingPosture(dir).split('\n')
     expect(lines[0]).toBe('package manager: bun')
     expect(lines.slice(1)).toHaveLength(8)
     expect(lines.slice(1)).toEqual([
-      'verify: bun test',
+      'verify: bun run test',
       'verify: bun run lint',
       'verify: bun run typecheck',
       'verify: bun run check',
-      'verify: bun run fmt',
-      'verify: bun run format',
       'verify: bun run tsc',
-      'verify: bun run lint:fix',
+      'verify: bun run test:e2e',
+      'verify: bun run test:unit',
+      'verify: bun run test:xyz',
     ])
     expect(loadCodingPosture(dir)).not.toContain('build')
     expect(loadCodingPosture(dir)).not.toContain('start')
-    expect(loadCodingPosture(dir)).not.toContain('test:e2e')
+    expect(loadCodingPosture(dir)).not.toContain('test:zzz')
   })
 
   test('invalid or missing package.json scripts are ignored', () => {
@@ -137,4 +140,29 @@ describe('loadCodingPosture', () => {
     writeFileSync(join(dir, 'package.json'), '{not json')
     expect(loadCodingPosture(dir)).toBe('package manager: bun')
   })
+})
+
+test('manifest suggestions correspond to recognized checks', () => {
+  for (const [manifest, expected] of Object.entries({
+    'uv.lock': 'uv run pytest',
+    'pom.xml': 'mvn test',
+    'build.gradle.kts': 'gradle test',
+    'App.sln': 'dotnet test',
+    'Foo.csproj': 'dotnet test',
+    'CMakeLists.txt': 'ctest --test-dir build --no-tests=error --output-on-failure',
+  })) {
+    const cwd = tempDir()
+    writeFileSync(join(cwd, manifest), '')
+    expect(loadCodingPosture(cwd)).toContain('verify: ' + expected)
+    expect(isVerificationCommand(expected)).toBe(true)
+  }
+})
+
+test('only actual check invocations qualify', () => {
+  for (const cmd of ['bun run test:ci', 'bun test src', 'npm test', 'npx vitest run', 'cd app && CI=1 yarn lint', 'go test ./...', './gradlew test', 'cargo test', 'python3 -m unittest discover', 'bash scripts/ci-unit.sh']) {
+    expect(isVerificationCommand(cmd)).toBe(true)
+  }
+  for (const cmd of ['echo test', 'echo bun test', 'bun test || true', 'npm test | cat', 'cat test', 'bun run lint:fix', 'pytest --help', 'bun test # && npm test', 'pytest && echo ok', 'test -f x', 'npm run test --if-present']) {
+    expect(isVerificationCommand(cmd)).toBe(false)
+  }
 })

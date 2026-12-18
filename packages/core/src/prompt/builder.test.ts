@@ -334,7 +334,7 @@ describe('buildSystemParts', () => {
     const context = parts[1]?.text ?? ''
     expect(context).toContain('Coding posture:')
     expect(context).toContain('package manager: bun')
-    expect(context).toContain('verify: bun test')
+    expect(context).toContain('verify: bun run test')
     expect(context).toContain('verify: bun run lint')
     expect(context.indexOf('Git snapshot:')).toBeLessThan(context.indexOf('Coding posture:'))
     expect(parts[0]?.text).not.toContain('Coding posture:')
