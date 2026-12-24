@@ -31,8 +31,9 @@ export function shQuote(value: string): string {
 
 export interface FileFilter {
   glob: string
-  /** Valid both as a JavaScript RegExp and as an awk ERE, tested against a root-relative path. */
+  /** JavaScript and awk (ERE) forms of the same test on a root-relative path. */
   regex: string
+  ere: string
   negated: boolean
   matches(relPath: string): boolean
 }
@@ -40,64 +41,196 @@ export interface FileFilter {
 /**
  * Grep's `glob` filter with ripgrep's meaning: a pattern without `/` matches a file name at any
  * depth, one with `/` is relative to the search root, and a leading `!` excludes.
- * Throws on a pattern that cannot be compiled.
+ * Throws on a pattern that ripgrep rejects.
  */
 export function compileFileFilter(glob: string): FileFilter {
-  const negated = glob.startsWith('!')
-  let pattern = negated ? glob.slice(1) : glob
+  // A gitignore comment: ripgrep then filters nothing.
+  if (glob.startsWith('#')) {
+    return { glob, regex: '', ere: '.*', negated: false, matches: () => true }
+  }
+  let pattern = glob.endsWith('\\ ') ? glob : glob.trimEnd()
+  const negated = pattern.startsWith('!')
+  if (negated) pattern = pattern.slice(1)
+  const rooted = pattern.startsWith('/')
+  if (rooted) pattern = pattern.slice(1)
   const dirOnly = pattern.endsWith('/')
-  if (dirOnly) pattern = pattern.slice(0, -1)
-  const anchored = pattern.includes('/')
-  if (pattern.startsWith('/')) pattern = pattern.slice(1)
+  // `name\/` is the same directory pattern, not a dangling escape.
+  if (dirOnly) pattern = pattern.slice(0, pattern.endsWith('\\/') ? -2 : -1)
+  if (!rooted && !pattern.includes('/') && pattern !== '**') pattern = `**/${pattern}`
+  const tokens = parseGlob(pattern)
   // An excluded name also excludes everything below a directory of that name.
   const end = dirOnly ? (negated ? '/' : '/$') : negated ? '(/|$)' : '$'
-  const regex = `${anchored ? '^' : '(^|/)'}${globBody(pattern)}${end}`
+  const render = (flavor: RegexFlavor) =>
+    tokens.length === 1 && tokens[0]?.kind === 'prefix'
+      ? `^.*${end}`
+      : `^${renderTokens(tokens, flavor)}${end}`
+  const regex = render('js')
   const compiled = new RegExp(regex)
-  return { glob, regex, negated, matches: (relPath) => compiled.test(relPath) !== negated }
+  return {
+    glob,
+    regex,
+    ere: render('ere'),
+    negated,
+    matches: (relPath) => compiled.test(relPath) !== negated,
+  }
 }
 
-function globBody(pattern: string): string {
-  const literal = (ch: string) => ('.^$()|{+*?[\\'.includes(ch) ? `\\${ch}` : ch)
-  let out = ''
-  let braces = 0
+type RegexFlavor = 'js' | 'ere'
+
+type GlobToken =
+  | { kind: 'literal'; char: string }
+  | { kind: 'any' | 'star' | 'prefix' | 'suffix' | 'middle' | 'empty' }
+  | { kind: 'class'; negated: boolean; ranges: Array<[string, string]> }
+  | { kind: 'alternates'; branches: GlobToken[][] }
+
+/** Follows the parser of ripgrep's globset crate, including how it reads `**` next to braces. */
+function parseGlob(pattern: string): GlobToken[] {
+  const top: GlobToken[] = []
+  let branches: GlobToken[][] | undefined
+  let current = top
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern.charAt(i)
-    if (ch === '\\' && i + 1 < pattern.length) {
-      out += literal(pattern.charAt(++i))
-    } else if (ch === '*') {
-      const starts = i === 0 || pattern[i - 1] === '/'
-      let stars = 1
-      while (pattern[i + 1] === '*') {
-        i++
-        stars++
-      }
-      if (stars > 1 && starts && pattern[i + 1] === '/') {
-        out += '(.*/)?'
-        i++
-      } else if (stars > 1 && starts && i + 1 === pattern.length) {
-        out += '.*'
-      } else {
-        out += '[^/]*'
-      }
+    if (ch === '\\') {
+      if (i + 1 >= pattern.length) throw new Error('dangling \\')
+      current.push({ kind: 'literal', char: pattern.charAt(++i) })
     } else if (ch === '?') {
-      out += '[^/]'
-    } else if (ch === '[' && pattern.indexOf(']', i + 2) > 0) {
-      const close = pattern.indexOf(']', i + 2)
-      out += `[${pattern.slice(i + 1, close).replace(/^!/, '^')}]`
-      i = close
-    } else if (ch === '{' && pattern.indexOf('}', i) > 0) {
-      braces++
-      out += '('
-    } else if (ch === '}' && braces > 0) {
-      braces--
-      out += ')'
-    } else if (ch === ',' && braces > 0) {
-      out += '|'
+      current.push({ kind: 'any' })
+    } else if (ch === '[') {
+      i = parseClass(pattern, i, current)
+    } else if (ch === '{') {
+      if (branches !== undefined) throw new Error('nested alternate groups')
+      current = []
+      branches = [current]
+    } else if (ch === '}') {
+      if (branches === undefined) {
+        current.push({ kind: 'empty' })
+        continue
+      }
+      top.push({ kind: 'alternates', branches })
+      branches = undefined
+      current = top
+    } else if (ch === ',' && branches !== undefined) {
+      current = []
+      branches.push(current)
+    } else if (ch !== '*') {
+      current.push({ kind: 'literal', char: ch })
+    } else if (pattern[i + 1] !== '*') {
+      current.push({ kind: 'star' })
     } else {
-      out += literal(ch)
+      const prev = pattern[i - 1]
+      const next = pattern[i + 2]
+      const inBrace = branches !== undefined
+      const stars = () => current.push({ kind: 'star' }, { kind: 'star' })
+      i++
+      if (current.length === 0) {
+        if (next === undefined || next === '/') {
+          current.push({ kind: 'prefix' })
+          if (next === '/') i++
+        } else {
+          stars()
+        }
+        continue
+      }
+      const starts = prev === '/' || (inBrace && (prev === ',' || prev === '{'))
+      const ends = next === undefined || (inBrace && (next === ',' || next === '}'))
+      if (!starts || !(ends || next === '/')) {
+        stars()
+        continue
+      }
+      if (next === '/') i++
+      // The token before `**` (normally the `/`) becomes part of the recursive match.
+      const before = current.pop()?.kind
+      const kind = before === 'prefix' || before === 'suffix' ? before : ends ? 'suffix' : 'middle'
+      current.push({ kind })
     }
   }
-  return out
+  if (branches !== undefined) throw new Error('unclosed alternate group')
+  return top
+}
+
+/** `[...]` has no escapes; `]` first and `-` first or last are literal. Returns the index of `]`. */
+function parseClass(pattern: string, open: number, out: GlobToken[]): number {
+  let i = open + 1
+  const negated = pattern[i] === '!' || pattern[i] === '^'
+  if (negated) i++
+  const ranges: Array<[string, string]> = []
+  let first = true
+  let inRange = false
+  for (; i < pattern.length; i++, first = false) {
+    const ch = pattern.charAt(i)
+    if (ch === ']' && !first) {
+      if (inRange) ranges.push(['-', '-'])
+      out.push({ kind: 'class', negated, ranges })
+      return i
+    }
+    if (ch === '-' && !first && !inRange) {
+      inRange = true
+      continue
+    }
+    const last = ranges[ranges.length - 1]
+    if (inRange && last !== undefined) {
+      if (ch < last[0]) throw new Error('invalid range')
+      last[1] = ch
+    } else {
+      ranges.push([ch, ch])
+    }
+    inRange = false
+  }
+  throw new Error('unclosed character class')
+}
+
+function renderTokens(tokens: GlobToken[], flavor: RegexFlavor): string {
+  return tokens.map((token) => renderToken(token, flavor)).join('')
+}
+
+function renderToken(token: GlobToken, flavor: RegexFlavor): string {
+  switch (token.kind) {
+    case 'literal':
+      return '.^$()|{+*?[\\'.includes(token.char) ? `\\${token.char}` : token.char
+    case 'any':
+      return '[^/]'
+    case 'star':
+      return '[^/]*'
+    case 'prefix':
+      return '(.*/)?'
+    case 'suffix':
+      return '/.*'
+    case 'middle':
+      return '/(.*/)?'
+    case 'empty':
+      return ''
+    case 'class':
+      return renderClass(token.negated, token.ranges, flavor)
+    case 'alternates': {
+      const parts = token.branches
+        .map((branch) => renderTokens(branch, flavor))
+        .filter((part) => part !== '')
+      return parts.length > 0 ? `(${parts.join('|')})` : ''
+    }
+  }
+}
+
+function renderClass(
+  negated: boolean,
+  ranges: Array<[string, string]>,
+  flavor: RegexFlavor,
+): string {
+  const escape = (ch: string) =>
+    (flavor === 'js' ? '\\]-^'.includes(ch) : ch === '\\') ? `\\${ch}` : ch
+  const render = ([from, to]: [string, string]) =>
+    from === to ? escape(from) : `${escape(from)}-${escape(to)}`
+  let body = ranges
+  if (flavor === 'ere') {
+    // ERE takes these literally only by position: `]` first, `^` not first, `-` last, and
+    // `[` not before `:`, `.` or `=`.
+    const order: Record<string, number> = { ']': 0, '[': 2, '^': 3, '-': 4 }
+    const rank = ([from, to]: [string, string]) => (from === to ? (order[from] ?? 1) : 1)
+    body = [...ranges].sort((a, b) => rank(a) - rank(b))
+    const only = body.map(([from, to]) => (from === to ? from : '')).join('')
+    if (!negated && /^\^+$/.test(only)) return '\\^'
+    if (!negated && body[0]?.[0] === '^') body.reverse()
+  }
+  return `[${negated ? '^' : ''}${body.map(render).join('')}]`
 }
 
 export function buildSandboxSearchScript(opts: SandboxSearchOpts): string {
@@ -132,7 +265,7 @@ exit 0
   const keep =
     filter === undefined
       ? ''
-      : ` | RC_ROOT=${root} RC_RE=${shQuote(filter.regex)} RC_NEG=${filter.negated ? 1 : 0} awk 'BEGIN { re = ENVIRON["RC_RE"]; skip = length(ENVIRON["RC_ROOT"]) + 2; negated = (ENVIRON["RC_NEG"] == "1") } { if ((substr($0, skip) ~ re) != negated) print }'`
+      : ` | RC_ROOT=${root} RC_RE=${shQuote(filter.ere)} RC_NEG=${filter.negated ? 1 : 0} awk 'BEGIN { re = ENVIRON["RC_RE"]; skip = length(ENVIRON["RC_ROOT"]) + 2; negated = (ENVIRON["RC_NEG"] == "1") } { if ((substr($0, skip) ~ re) != negated) print }'`
   // rg matches globs against its working directory, so it runs inside the search root.
   return `cd ${cwd} || exit 1
 if command -v rg >/dev/null 2>&1; then

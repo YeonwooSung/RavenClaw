@@ -458,6 +458,18 @@ const FILTER_CASES: Array<[string, string[]]> = [
   ['/top.[jt]s', ['top.js', 'top.ts']],
   ['!*.ts', ['src/deep/b.tsx', 'top.js']],
   ['!src', ['top.js', 'top.ts']],
+  ['{src/**,test/**}', ['src/a.test.ts', 'src/a.ts', 'src/deep/b.tsx']],
+  ['{**/*.ts,**/*.tsx}', ['other/src/c.ts', 'src/a.test.ts', 'src/a.ts', 'src/deep/b.tsx', 'top.ts']],
+  ['src/{**/*.ts,*.md}', ['src/a.test.ts', 'src/a.ts']],
+  ['src/{deep/**,a.ts}', ['src/a.ts', 'src/deep/b.tsx']],
+  ['{other/**/c.ts,top.js}', ['other/src/c.ts', 'top.js']],
+  ['**', FILTER_TREE.toSorted()],
+  // ripgrep drops a stray "}" and empty alternatives, and has no escapes inside a class.
+  ['top}.ts', ['top.ts']],
+  ['top{,x}.ts', []],
+  ['top.[!j]s', ['top.ts']],
+  ['top[].]ts', ['top.ts']],
+  ['top[[:.]ts', ['top.ts']],
 ]
 
 const hitFiles = (out: string) =>
@@ -482,6 +494,22 @@ describe.each([
     expect(hitFiles(out)).toEqual(expected)
   })
 
+  test.each([
+    '{src/{deep/**,a.ts},top.*}',
+    '{a,{b,c}}.ts',
+    '{a',
+    '[a',
+    '[z-a]',
+    'a\\',
+  ])('%s is an invalid glob', async (glob) => {
+    const tool = makeTool()
+    const root = tempDir()
+    put(root, 'top.ts', 'TOKEN\n')
+    expect(await tool.execute({ pattern: 'TOKEN', glob }, makeCtx(root))).toBe(
+      `Grep failed: invalid glob: ${glob}`,
+    )
+  })
+
   test('is relative to the search path, and applies to a single file', async () => {
     const tool = makeTool()
     const root = tempDir()
@@ -490,7 +518,9 @@ describe.each([
     expect(hitFiles(sub)).toEqual(['src/deep/b.tsx'])
     const one = { pattern: 'TOKEN', path: 'src/a.ts' }
     expect(await tool.execute({ ...one, glob: '*.ts' }, makeCtx(root))).toBe('src/a.ts:1:TOKEN')
-    expect(await tool.execute({ ...one, glob: '*.js' }, makeCtx(root))).toBe('No matches.')
+    expect(await tool.execute({ ...one, glob: '*.js' }, makeCtx(root))).toBe(
+      'No matches: the glob "*.js" excludes src/a.ts, so it was not searched.',
+    )
   })
 
   test('filters before the output limit', async () => {

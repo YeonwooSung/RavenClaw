@@ -114,7 +114,9 @@ export function createGrepTool(
       }
       // A named file is checked here: rg does not apply globs to files given to it.
       if (fileFilter !== undefined && statSync(searchRoot).isFile()) {
-        if (!fileFilter.matches(basename(searchRoot))) return NO_MATCHES
+        if (!fileFilter.matches(basename(searchRoot))) {
+          return `No matches: the glob "${glob}" excludes ${posixRel(cwd, searchRoot)}, so it was not searched.`
+        }
         fileFilter = undefined
       }
       if (backend?.kind === 'docker') {
