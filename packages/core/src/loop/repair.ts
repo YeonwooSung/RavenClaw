@@ -1,4 +1,4 @@
-import type { ContentBlock, Message, MidTurnKind } from '../types'
+import type { ContentBlock, Message, MidTurnKind, UserOrToolBlock } from '../types'
 import { INCOMPLETE_TEXT, isIncompleteResult, makeToolMessage } from './pairing'
 
 export const ASSISTANT_STUB_TEXT = '(continuing from the summary above)'
@@ -32,6 +32,12 @@ function hasToolUse(msg: Message): boolean {
   return msg.role === 'assistant' && msg.blocks.some((block) => block.type === 'tool_use')
 }
 
+/** Adds the blocks of a second user message. The first ones stay as they are, since they may have been sent already. */
+export function joinUserBlocks<T extends UserOrToolBlock>(a: T[], b: T[]): T[] {
+  const [first, ...rest] = b
+  return [...a, ...(first?.type === 'text' ? [{ ...first, text: `\n\n${first.text}` }, ...rest] : b)]
+}
+
 function joinUsers(
   a: Extract<Message, { role: 'user' }>,
   b: Extract<Message, { role: 'user' }>,
@@ -39,7 +45,7 @@ function joinUsers(
   return {
     id: a.id,
     role: 'user',
-    blocks: [{ type: 'text', text: `${textOf(a)}\n\n${textOf(b)}` }],
+    blocks: joinUserBlocks(a.blocks, b.blocks),
     createdAt: a.createdAt,
   }
 }

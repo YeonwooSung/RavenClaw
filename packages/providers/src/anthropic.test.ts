@@ -54,6 +54,7 @@ function sseResponse(body: string, status = 200): Response {
   })
 }
 
+/** Leaves out the cache breakpoints on messages, which have tests of their own. */
 async function lastPayload(calls: Array<{ url: string; init: RequestInit | undefined }>): Promise<{
   url: string
   headers: Record<string, string>
@@ -69,10 +70,12 @@ async function lastPayload(calls: Array<{ url: string; init: RequestInit | undef
   const call = calls[0]
   if (!call) throw new Error('fetch was not called')
   const headers = call.init?.headers as Record<string, string>
+  const body = JSON.parse(String(call.init?.body))
+  for (const msg of body.messages) for (const block of msg.content) delete block.cache_control
   return {
     url: call.url,
     headers,
-    body: JSON.parse(String(call.init?.body)) as {
+    body: body as {
       model: string
       stream: boolean
       max_tokens: number
@@ -107,6 +110,59 @@ describe('AnthropicMessagesProvider', () => {
     ])
     const volatile = (req.body.system as Array<Record<string, unknown>>)[2]
     expect(volatile).not.toHaveProperty('cache_control')
+  })
+
+  describe('cache breakpoints on the conversation', () => {
+    const mark = { cache_control: { type: 'ephemeral' } }
+    const use = (id: string): Message => ({
+      id: `a-${id}`, role: 'assistant', blocks: [{ type: 'thinking', text: 'plan' }, { type: 'tool_use', id, name: 'Bash', input: {} }], createdAt: 2,
+    })
+    const result = (id: string, blocks: Extract<Message, { role: 'tool' }>['blocks']): Message => ({
+      id: `t-${id}`, role: 'tool', toolUseId: id, ok: true, blocks, createdAt: 3,
+    })
+    const out = { type: 'text' as const, text: 'out' }
+    const image = { type: 'image' as const, mediaType: 'image/png', data: 'aWNvbg==' }
+
+    async function send(over: Partial<ProviderRequest>) {
+      const sse = await fixture('anthropic-text-only.sse')
+      const { calls } = mockFetch(() => sseResponse(sse))
+      await collect(new AnthropicMessagesProvider({ apiKey: 'k' }).stream(baseReq(over), new AbortController().signal))
+      return JSON.parse(String(calls[0]?.init?.body)) as { system?: unknown; messages: Array<{ role: string; content: unknown }> }
+    }
+    /** `message.block` of each marked block. */
+    const marked = (body: { messages: Array<{ content: unknown }> }): string[] =>
+      body.messages.flatMap((msg, m) => (msg.content as object[]).flatMap((block, b) => ('cache_control' in block ? [`${m}.${b}`] : [])))
+
+    test('one message has one', async () => {
+      const body = await send({ messages: [userMsg('go', 'u1')] })
+      expect(body.messages).toEqual([{ role: 'user', content: [{ type: 'text', text: 'go', ...mark }] }])
+    })
+
+    test('the last blocks of the last message and of the user message before it', async () => {
+      const messages = [
+        userMsg('go', 'u1'), use('b1'), result('b1', [out]), use('b2'), use('b3'),
+        result('b2', [out]), result('b3', [out, image]),
+      ]
+      const body = await send({ messages: messages.filter((msg) => msg.id !== 'a-b3') })
+      expect(marked(body)).toEqual(['2.0', '4.1'])
+      expect((body.messages[4]?.content as object[])[1]).toMatchObject({ type: 'tool_result', tool_use_id: 'b3', ...mark })
+    })
+
+    test('an image, an empty result and two user messages in a row', async () => {
+      const photo: Message = { id: 'u1', role: 'user', blocks: [{ type: 'text', text: 'look' }, image, { type: 'text', text: ' ' }], createdAt: 1 }
+      expect(marked(await send({ messages: [photo] }))).toEqual(['0.1'])
+      const body = await send({ messages: [photo, use('b1'), result('b1', []), userMsg('and?', 'u2')] })
+      expect(marked(body)).toEqual(['2.0', '3.0'])
+    })
+
+    test('at most 4 together with the system parts, of which the last ones stay', async () => {
+      const system: SystemPart[] = ['A', 'B', 'C', 'D'].map((text) => ({ tier: 'stable', text, cacheBreakpoint: true }))
+      const body = await send({ system, messages: [userMsg('go', 'u1'), use('b1'), result('b1', [out])] })
+      expect(marked(body)).toEqual(['0.0', '2.0'])
+      expect(body.system).toEqual([
+        { type: 'text', text: 'A' }, { type: 'text', text: 'B' }, { type: 'text', text: 'C', ...mark }, { type: 'text', text: 'D', ...mark },
+      ])
+    })
   })
 
   test('skips empty assistant rows instead of emitting empty content', async () => {

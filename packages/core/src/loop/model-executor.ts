@@ -10,7 +10,7 @@ import { forgetReadsNotInTail } from '../tools/read-files'
 import { filterToolsForTurn } from '../tools/skill'
 import { isAbortError, nextOrAbort } from './abort'
 import { suffixGraceNotice } from './budget'
-import { isRestoredNotes, startsUserTurn } from './repair'
+import { isRestoredNotes, joinUserBlocks, startsUserTurn } from './repair'
 
 function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
   return {
@@ -100,9 +100,7 @@ function joinUserRuns(messages: Message[]): Message[] {
       out.push(msg)
       continue
     }
-    const [first, ...rest] = msg.blocks
-    const joined = first?.type === 'text' ? [{ ...first, text: `\n\n${first.text}` }, ...rest] : msg.blocks
-    out[out.length - 1] = { ...last, blocks: [...last.blocks, ...joined] }
+    out[out.length - 1] = { ...last, blocks: joinUserBlocks(last.blocks, msg.blocks) }
   }
   return out
 }
@@ -119,12 +117,6 @@ export function assembleRequest(state: LoopState): ProviderRequest {
       const hint = hints.get(msg.id)
       return hint === undefined ? [msg] : [msg, midTurnRow(hint, 'hint')]
     })
-  }
-  const stalls = state.stalls
-  if (!state.turn.graceUsed && stalls?.blockedThisRound === false &&
-      stalls.recentRounds.at(-1) && stalls.recentRounds.filter(Boolean).length === 2) {
-    messages = suffixGraceNotice(messages,
-      'Several tool attempts were blocked. Stop repeating probes. Use available tools and evidence to produce the requested deliverable now if possible. Report any remaining limitation.')
   }
   if (!state.model.supportsThinking) {
     messages = messages.map((msg) => {

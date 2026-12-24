@@ -51,13 +51,14 @@ export class AnthropicMessagesProvider implements Provider {
     const model = req.model || this.defaultModel || req.model
     const messages = buildAnthropicMessages(req.messages)
     assertUserEnds(messages)
+    const marked = markConversation(messages)
     const payload: Record<string, unknown> = {
       model,
       max_tokens: req.maxTokens,
       stream: true,
       messages,
     }
-    const system = mapAnthropicSystem(req.system)
+    const system = mapAnthropicSystem(req.system, MAX_CACHE_BREAKPOINTS - marked)
     if (system.length > 0) payload.system = system
     if (req.tools.length > 0) payload.tools = req.tools.map(toAnthropicTool)
 
@@ -210,12 +211,34 @@ function abortLike(): DOMException {
   return new DOMException('The operation was aborted.', 'AbortError')
 }
 
-function mapAnthropicSystem(parts: SystemPart[]): unknown[] {
-  return parts.filter((part) => !isBlank(part.text)).map((part) => {
-    const block: Record<string, unknown> = { type: 'text', text: part.text }
-    if (part.cacheBreakpoint === true) block.cache_control = { type: 'ephemeral' }
-    return block
-  })
+/** The most the API accepts in one request. */
+const MAX_CACHE_BREAKPOINTS = 4
+const CACHE_CONTROL = { type: 'ephemeral' }
+
+/** With more than `limit` breakpoints the last ones stay, since each covers all the text before it. */
+function mapAnthropicSystem(parts: SystemPart[], limit: number): unknown[] {
+  const used = parts.filter((part) => !isBlank(part.text))
+  const marked = new Set(used.filter((part) => part.cacheBreakpoint === true).slice(-limit))
+  return used.map((part) => ({
+    type: 'text',
+    text: part.text,
+    ...(marked.has(part) ? { cache_control: CACHE_CONTROL } : {}),
+  }))
+}
+
+/**
+ * Marks the end of the conversation, where this request writes the cache, and the user message before it, where the
+ * last request wrote it. A user message has no thinking or blank text. Returns the number of marks.
+ */
+function markConversation(messages: WireMessage[]): number {
+  let marked = 0
+  for (const msg of messages.filter((entry) => entry.role === 'user').slice(-2)) {
+    const last = msg.content.at(-1)
+    if (!last) continue
+    last.cache_control = CACHE_CONTROL
+    marked += 1
+  }
+  return marked
 }
 
 /** The API refuses a text block that is only whitespace. */
@@ -237,7 +260,7 @@ function isImageBlock(block: {
   )
 }
 
-function anthropicImagePart(block: { mediaType: string; data: string }): unknown {
+function anthropicImagePart(block: { mediaType: string; data: string }): Record<string, unknown> {
   return {
     type: 'image',
     source: { type: 'base64', media_type: block.mediaType, data: block.data },
@@ -246,8 +269,8 @@ function anthropicImagePart(block: { mediaType: string; data: string }): unknown
 
 function mapAnthropicUserContent(
   blocks: Array<{ type: string; text?: string; mediaType?: string; data?: string }>,
-): unknown[] {
-  const content: unknown[] = []
+): Array<Record<string, unknown>> {
+  const content: Array<Record<string, unknown>> = []
   for (const block of blocks) {
     if (block.type === 'text' && typeof block.text === 'string' && !isBlank(block.text)) {
       content.push({ type: 'text', text: block.text })
@@ -288,7 +311,7 @@ function joinText(blocks: Array<{ type: string; text?: string }>): string {
 
 interface WireMessage {
   role: 'user' | 'assistant'
-  content: unknown
+  content: Array<Record<string, unknown>>
 }
 
 /** Current models answer either case with a 400. Fail before the call, and say why. */
@@ -313,7 +336,7 @@ function buildAnthropicMessages(messages: Message[]): WireMessage[] {
     const msg = messages[i]
     if (!msg) break
     if (msg.role === 'tool') {
-      const results: unknown[] = []
+      const results: WireMessage['content'] = []
       while (i < messages.length) {
         const tool = messages[i]
         if (!tool || tool.role !== 'tool') break
@@ -340,7 +363,7 @@ function buildAnthropicMessages(messages: Message[]): WireMessage[] {
       i += 1
       continue
     }
-    const content: unknown[] = []
+    const content: WireMessage['content'] = []
     for (const block of msg.blocks) {
       if (block.type === 'text' && !isBlank(block.text)) content.push({ type: 'text', text: block.text })
       else if (block.type === 'tool_use') {

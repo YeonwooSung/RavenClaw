@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { PrefixCheck } from './wire-contract-prefix.ts'
 import {
   checkAnthropicRequest,
   checkChatRequest,
@@ -197,5 +198,37 @@ describe('mock vendors', () => {
     const mock = new MockVendors(reply)
     await expect(mock.fetch('https://example.com/v1/messages')).rejects.toThrow('does not know')
     expect(() => mock.assertClean()).toThrow('https://example.com/v1/messages')
+  })
+})
+
+describe('the prefix of a conversation', () => {
+  const user = (...texts: string[]) => ({ role: 'user', content: texts.map((text) => ({ type: 'text', text })) })
+  const send = (check: PrefixCheck, index: number, messages: unknown[], over: Record<string, unknown> = {}) =>
+    check.check({ vendor: 'anthropic', body: { model: 'm', system: 'rules', tools: [{ name: 'Read' }], messages, ...over } }, index)
+
+  test('may only grow, whatever the breakpoints are', () => {
+    const check = new PrefixCheck(false)
+    expect(send(check, 0, [{ role: 'user', content: [{ type: 'text', text: 'go', ...cached }] }])).toEqual([])
+    expect(send(check, 1, [user('go'), user('on')])).toEqual([])
+    expect(send(check, 2, [user('go!'), user('on')])[0]).toStartWith('request 2 changes block 0 of request 1')
+    expect(send(check, 3, [user('go!')])[0]).toStartWith('request 3 changes block 1 of request 2')
+  })
+
+  test('starts again after an allowed event or with other tools, but not with another system prompt', () => {
+    const check = new PrefixCheck(false)
+    expect(send(check, 0, [user('a')])).toEqual([])
+    check.allow('compaction')
+    expect(send(check, 1, [user('b')])).toEqual([])
+    expect(send(check, 2, [user('c')], { tools: [{ name: 'Grep' }] })).toEqual([])
+    expect(send(check, 3, [user('b')], { system: 'other' })).toEqual(['request 3: the system prompt changed'])
+  })
+
+  test('cleared results are allowed only where a compaction can be due', () => {
+    const result = (content: string) => ({ role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content }] })
+    for (const mayClear of [true, false]) {
+      const check = new PrefixCheck(mayClear)
+      send(check, 0, [result('text')])
+      expect(send(check, 1, [result('[cleared Read output]')])).toHaveLength(mayClear ? 0 : 1)
+    }
   })
 })

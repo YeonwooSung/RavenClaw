@@ -320,7 +320,7 @@ Default `maxRounds` is 80 (`defaultConfig`). Child agents run for `min(childMaxR
 
 ### `maybeCompact`
 
-Policy in `packages/core/src/compact/policy.ts`. Cheap first: `applyToolResultBudget` (Bash results over 100k chars become a preview) then `microcompact` (clears old Read/Grep/Glob/Bash/Agent results outside the protected tail). If still over threshold and LLM summarize is on, `compactSummary` + `runAutocompact`. At the hard limit the turn ends with `context_full` when compaction is off, or when it cannot shrink the transcript and the provider reports no usage. Reactive compact also runs from `streamModel` on 413 / "prompt too long".
+Policy in `packages/core/src/compact/policy.ts`. With compaction on, `applyToolResultBudget` runs every round: a result over 100k chars becomes a preview before it is first sent, except a Read, which has its own cap, and a result saved to disk. Nothing else changes while the context is under the threshold, so that sent messages stay the same and the provider's prompt cache stays valid. Over it, `microcompact` first clears old Read/Grep/Glob/Bash/Agent results outside the protected tail. If still over threshold and LLM summarize is on, `compactSummary` + `runAutocompact`. At the hard limit the turn ends with `context_full` when compaction is off, or when it cannot shrink the transcript and the provider reports no usage. Reactive compact also runs from `streamModel` on 413 / "prompt too long".
 
 ### `assembleRequest`
 
@@ -362,7 +362,7 @@ Builds the assistant message from pending text / thinking / tool_calls.
 
 Identical-fingerprint empty replies do not burn another nudge. Empty assistant rows with no persistable content are dropped (`persistAssistantOnce`).
 
-`injectMidTurnHint` (`packages/core/src/prompt/cache.ts`) is the **only** mid-turn writer, and it only touches the end of the conversation. If the last row is a tool result it suffixes that text; otherwise it appends a user row, so the request ends with the user role. The reply is persisted first, then the hint. The appended row is saved with `midTurn: 'hint'` on its text block (`'steer'` for `/steer` text). Marked rows do not start a turn: `/rewind` and `/retry` drop them with the prompt before them, role repair never joins them to a prompt, and `/branch` labels them `hint` or `steer`.
+`injectMidTurnHint` (`packages/core/src/prompt/cache.ts`) only touches the end of the conversation. If the last row is a tool result it suffixes that text; otherwise it appends a user row, so the request ends with the user role. It is for text added before the next request (steering, queued prompts, the blocked-calls notice, the last-round notice). The nudges in the table above go through `applyMidTurnHint`, which always appends a row, because the last tool result may have been sent already. The reply is persisted first, then the hint. The appended row is saved with `midTurn: 'hint'` on its text block (`'steer'` for `/steer` text). Marked rows do not start a turn: `/rewind` and `/retry` drop them with the prompt before them, role repair never joins them to a prompt, and `/branch` labels them `hint` or `steer`.
 
 ### `runToolRound` — persist-before-execute
 
@@ -399,7 +399,7 @@ sequenceDiagram
 6. After all batches: `refreshTools()` may append newly ready MCP tools (`appendDeferredMcpTools`) — they stay off the frozen prefix.
 7. If abort: persist results, return `aborted`.
 
-**Stall detection:** same `name + stableJson(input) + resultText` three times → next identical call returns `stall: same tool+args+result repeated 3 times; change approach.` without executing. A round also counts when a tool is unavailable or the entire batch fails permission or parsing checks. Two blocked rounds in ten trigger a change-of-approach hint. Five trigger one final response without tools.
+**Stall detection:** same `name + stableJson(input) + resultText` three times → next identical call returns `stall: same tool+args+result repeated 3 times; change approach.` without executing. A round also counts when a tool is unavailable or the entire batch fails permission or parsing checks. Two blocked rounds in ten add a change-of-approach hint to the last result, which is saved with it. Five trigger one final response without tools.
 
 **ToolCall bridge:** `ToolCall` is on the frozen prefix. Its target must *not* be on the prefix (`toolCallTargetText`). That is how deferred MCP / network tools run without growing the default schema.
 
@@ -629,7 +629,9 @@ Disabled list: `$RAVENCLAW_HOME/skills-disabled.json` (`packages/core/src/skills
 | `context` | yes | Project files, file tree, MEMORY/USER snapshot, git branch/HEAD/dirty, coding posture |
 | `volatile` | no | `cwd`, current mode, optional locale/effort, skill index |
 
-`hashSystemParts` (`packages/core/src/prompt/cache.ts`) is sha256 of `tier\0text\0{1|0}` records. Providers that support prompt cache use the breakpoints.
+`hashSystemParts` (`packages/core/src/prompt/cache.ts`) is sha256 of `tier\0text\0{1|0}` records. The Anthropic adapter turns the breakpoints into `cache_control`, and also marks the last block of the last message and of the user message before it. With more than 4 in total, the first system ones are left out.
+
+A cached prompt is a prefix, so a request has to repeat what the one before it sent. Only compaction (with cleared results), overflow recovery, `/rewind`, `/clear`, `/branch`, and a change of model, tools or system prompt may break that. `/mode` changes the `volatile` part. A resumed session can also differ: it builds the system prompt again and loads original results, without the unsaved reminders or the text of an interrupted reply. The wire contract tests (`packages/sdk/src/wire-contract-prefix.ts`) check the rule.
 
 **MEMORY.md / USER.md** (`packages/core/src/prompt/memory.ts`): 8_000 chars/file, 16_000 total. Load order: `~/.ravenclaw/USER.md`, `~/.ravenclaw/MEMORY.md`, `<cwd>/USER.md`, `<cwd>/MEMORY.md`, `<cwd>/.ravenclaw/USER.md`, `<cwd>/.ravenclaw/MEMORY.md`. `--bare` skips this.
 

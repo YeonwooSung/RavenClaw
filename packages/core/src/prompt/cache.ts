@@ -19,8 +19,8 @@ export function hashSystemParts(parts: SystemPart[]): string {
 }
 
 /**
- * Only writer of mid-turn hints. Touches nothing but the end of the list: suffixes a
- * final tool result, else appends a marked user row, so a request ends with the user role.
+ * Adds text to messages that were not sent yet. Touches nothing but the end of the list: suffixes
+ * a final tool result, else appends a marked user row, so a request ends with the user role.
  */
 export function injectMidTurnHint(
   messages: Message[],

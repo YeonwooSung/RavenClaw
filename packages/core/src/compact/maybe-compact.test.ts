@@ -713,6 +713,36 @@ describe('maybeCompact', () => {
     expect(state.turn.readFileMtimes?.has('/tmp/a.ts')).toBe(false)
   })
 
+  for (const [when, size, failures] of [['the context is mostly free', 1_000, 0], ['compaction stopped after failures', 50_000, 3]] as const) {
+    test(`old results keep their text while ${when}`, async () => {
+      const read = (id: string, at: number): Message[] => [
+        { id: `a-${id}`, role: 'assistant', blocks: [{ type: 'tool_use', id, name: 'Read', input: { path: 'a.ts' } }], createdAt: at },
+        { id: `t-${id}`, role: 'tool', toolUseId: id, ok: true, blocks: [{ type: 'text', text: 'x'.repeat(size) }], createdAt: at + 1 },
+      ]
+      const messages = [user('u0', 'go', 1), ...read('r1', 2), ...read('r2', 4)]
+      const state = await makeState({ messages, persist: false, compactFailures: failures })
+      state.turn.readFiles.add('/tmp/a.ts')
+      const { events, result } = await drain(state)
+      expect(result).toEqual({ action: 'continue' })
+      expect(events).toEqual([])
+      expect(state.turn.messages).toEqual(messages)
+    })
+  }
+
+  test('a result over the budget is cut before its first request, also after compaction stopped', async () => {
+    for (const compactFailures of [0, 3]) {
+      const messages: Message[] = [
+        user('u0', 'go', 1),
+        { id: 'a0', role: 'assistant', blocks: [{ type: 'tool_use', id: 'g1', name: 'Grep', input: {} }], createdAt: 2 },
+        { id: 't0', role: 'tool', toolUseId: 'g1', ok: true, blocks: [{ type: 'text', text: 'y'.repeat(100_400) }], createdAt: 3 },
+        asstText('a1', 'ok', 4),
+      ]
+      const state = await makeState({ messages, persist: false, compactFailures, model: model({ contextWindow: 200_000 }) })
+      await drain(state)
+      expect(JSON.stringify(state.turn.messages[2]?.blocks)).toContain('[truncated 100400 characters]')
+    }
+  })
+
   test('cheap-only stubbed Read then Write requires a new Read', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'ravenclaw-cheap-read-'))
     tempDirs.push(cwd)
@@ -732,7 +762,7 @@ describe('maybeCompact', () => {
         role: 'tool',
         toolUseId: 'r1',
         ok: true,
-        blocks: [{ type: 'text', text: 'export const n = 1' }],
+        blocks: [{ type: 'text', text: 'x'.repeat(100_000) }],
         createdAt: 3,
       },
       user('u1', 'recent', 4),

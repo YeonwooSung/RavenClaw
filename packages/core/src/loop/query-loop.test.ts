@@ -2784,7 +2784,7 @@ describe('queryLoop via SessionEngine', () => {
     ).toHaveLength(1)
   })
 
-  test('tools then empty completion suffixes the last tool and keeps 1:1 pairing', async () => {
+  test('tools then empty completion adds a hint row and leaves the sent tool result alone', async () => {
     const store = createMemoryStore()
     const session = makeSession({ id: 'sess_empty_after_tool' })
     await store.createSession(session)
@@ -2803,21 +2803,11 @@ describe('queryLoop via SessionEngine', () => {
     ).toHaveLength(1)
     const loaded = await store.loadSession(session.id)
     expect(pairingHolds(loaded.messages)).toBe(true)
-    expect(loaded.messages.filter((msg) => msg.role === 'user')).toHaveLength(1)
-    const toolRow = loaded.messages.find(
-      (msg): msg is Extract<Message, { role: 'tool' }> =>
-        msg.role === 'tool' && msg.toolUseId === 'call_1',
-    )
-    expect(toolRow?.blocks[0]?.text).toContain('pong')
-    expect(toolRow?.blocks[0]?.text).toContain('Your previous reply was empty')
-    expect(
-      loaded.messages.some(
-        (msg) =>
-          msg.role === 'user' &&
-          msg.blocks[0]?.type === 'text' &&
-          msg.blocks[0].text.includes('Your previous reply was empty'),
-      ),
-    ).toBe(false)
+    expect(loaded.messages.map((msg) => msg.role)).toEqual(['user', 'assistant', 'tool', 'user', 'assistant'])
+    expect(loaded.messages[2]?.blocks).toEqual(provider.requests[1]?.messages[2]?.blocks)
+    expect(loaded.messages[3]?.blocks).toMatchObject([
+      { type: 'text', text: expect.stringContaining('Your previous reply was empty'), midTurn: 'hint' },
+    ])
   })
 
   test('thinking-only is empty: two visible-text recoveries then a reply', async () => {

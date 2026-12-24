@@ -92,7 +92,7 @@ describe('createOpenTuiView', () => {
       'compact  prior turns folded',
       'permission_ask  Bash',
       'error  provider timeout',
-      'usage  10↑ 4↓',
+      'usage  10↑ 4↓ 1c',
       'round_end  completed',
     ])
   })

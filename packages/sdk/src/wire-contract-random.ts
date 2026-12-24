@@ -114,6 +114,7 @@ export async function runSeed(seed: number, seen: Seen = new Map()): Promise<voi
         }
       }
       note('conversation')
+      for (const rewrite of h.prefix.rewrites) note(`rewrite: ${rewrite}`)
       seen.set('requests', (seen.get('requests') ?? 0) + h.vendors.requests.length)
     })
   } catch (error) {

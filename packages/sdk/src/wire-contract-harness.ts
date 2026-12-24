@@ -19,6 +19,7 @@ import {
   type Tool,
 } from '@ravenclaw/core'
 import { createSessionTools } from './index.ts'
+import { PrefixCheck } from './wire-contract-prefix.ts'
 import { MockVendors, VENDORS, type Reply, type VendorName, type WireRequest } from './wire-contract-vendor.ts'
 
 export type Script = Reply[] | ((request: WireRequest, index: number) => Reply)
@@ -62,6 +63,7 @@ export function tool(name: string, execute: Tool['execute']): Tool {
 /** The real loop, store, tools and adapters. Only `fetch` is not real. */
 export class WireHarness {
   readonly vendors: MockVendors
+  readonly prefix: PrefixCheck
   readonly root = mkdtempSync(join(tmpdir(), 'raven-wire-'))
   readonly cwd = join(this.root, 'work')
   engine!: SessionEngine
@@ -70,6 +72,8 @@ export class WireHarness {
   private vendor: VendorName
   /** The text of the overflow that the script sent in this turn. */
   private overflowText: string | undefined
+  /** Whether a reply was cut off. Its text is not stored. */
+  private lostReply = false
   private readonly realFetch = globalThis.fetch
   private readonly realHome = process.env.RAVENCLAW_HOME
   private readonly realNow = Date.now
@@ -77,13 +81,14 @@ export class WireHarness {
   private constructor(private readonly options: HarnessOptions) {
     this.vendor = options.vendor
     const { replies } = options
+    this.prefix = new PrefixCheck(options.contextWindow !== undefined)
     this.vendors = new MockVendors((request, index) => {
       const reply = typeof replies === 'function' ? replies(request, index) : replies[index]
       if (reply?.overflow) this.overflowText = VENDORS[request.vendor].overflowText
       if (reply) return reply
       this.vendors.problems.push(`request ${index} was not expected`)
       return { text: 'unexpected' }
-    })
+    }, this.prefix)
   }
 
   static async open(options: HarnessOptions): Promise<WireHarness> {
@@ -121,7 +126,9 @@ export class WireHarness {
     const splice = this.store.spliceCompactPath.bind(this.store)
     this.store.spliceCompactPath = async (...args) => {
       try {
-        return await splice(...args)
+        const result = await splice(...args)
+        this.prefix.allow('compaction')
+        return result
       } catch (error) {
         if (!isBranchRefusal(String(error))) this.vendors.problems.push(`a compaction could not be stored: ${String(error)}`)
         throw error
@@ -163,6 +170,19 @@ export class WireHarness {
         ...(this.options.tools ?? []),
       ],
     })
+    const { branchAt, rewindLast, clearKeepId } = this.engine
+    this.engine.branchAt = (...args) => {
+      this.prefix.allow('branch')
+      return branchAt.apply(this.engine, args)
+    }
+    this.engine.rewindLast = (...args) => {
+      this.prefix.allow('rewind')
+      return rewindLast.apply(this.engine, args)
+    }
+    this.engine.clearKeepId = (...args) => {
+      this.prefix.allow('/clear')
+      return clearKeepId.apply(this.engine, args)
+    }
   }
 
   /**
@@ -184,6 +204,7 @@ export class WireHarness {
         continue
       }
       const end = next.value
+      if (end.reason === 'aborted' || end.reason === 'cancelled') this.lostReply = true
       if (end.reason === 'model_error') {
         const error = String(end.error)
         if (this.overflowText === undefined || !error.includes(this.overflowText)) {
@@ -199,6 +220,8 @@ export class WireHarness {
 
   /** Continues from the database alone, as a new process does. */
   async resume(): Promise<void> {
+    this.prefix.resumed(this.lostReply)
+    this.lostReply = false
     await this.engine.close()
     this.store.close()
     this.openStore()

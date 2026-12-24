@@ -87,7 +87,8 @@ describe('repairRoleAlternation', () => {
     expect(out[0]?.role).toBe('user')
     if (out[0]?.role === 'user') {
       expect(out[0].id).toBe('u1')
-      expect(out[0].blocks).toEqual([{ type: 'text', text: 'first\n\nsecond' }])
+      // The first one may have been sent already, so its block stays as it was.
+      expect(out[0].blocks).toEqual([{ type: 'text', text: 'first' }, { type: 'text', text: '\n\nsecond' }])
     }
   })
 

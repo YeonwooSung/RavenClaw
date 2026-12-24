@@ -54,7 +54,7 @@ import {
 } from './pairing'
 import { repairRoleAlternation } from './repair'
 import { loadNearestSubdirAgents } from '../prompt/subdir-agents'
-import { injectMidTurnHint } from '../prompt/cache'
+import { injectMidTurnHint, midTurnRow } from '../prompt/cache'
 import type { ResearchToolResult } from '../research/types'
 import type { PendingAsk } from '../session/pending-asks'
 
@@ -286,6 +286,8 @@ function compactDecision(state: LoopState): 'skip' | 'compact' | 'context_full' 
 export async function* maybeCompact(
   state: LoopState,
 ): AsyncGenerator<StreamEvent, PhaseResult> {
+  // Every round, so that a result is cut before it is first sent and is the same in each request.
+  if (state.compact.enabled) state.turn.messages = applyToolResultBudget(state.turn.messages)
   const decision = compactDecision(state)
   const maxFailures = state.compact.maxConsecutiveFailures
   if (!state.compact.enabled && decision === 'context_full') {
@@ -295,8 +297,9 @@ export async function* maybeCompact(
     state.compactFailures = Math.min(state.compactFailures, maxFailures)
     return { action: 'continue' }
   }
+  // Clearing results changes messages that were sent, and with them the provider's prompt cache.
+  if (decision === 'skip') return { action: 'continue' }
 
-  state.turn.messages = applyToolResultBudget(state.turn.messages)
   state.turn.messages = microcompact(state.turn.messages, state.compact.protectLastMessages)
   forgetReadsNotInTail(state.turn, state.turn.messages)
 
@@ -367,6 +370,8 @@ export async function* maybeCompact(
   }
 }
 
+const BLOCKED_NOTICE =
+  'Several tool attempts were blocked. Stop repeating probes. Use available tools and evidence to produce the requested deliverable now if possible. Report any remaining limitation.'
 const STALL_TEXT = 'stall: same tool+args+result repeated 3 times; change approach.'
 const BASH_DENIAL_HINT =
   'Use a permitted alternative or explain what approval is needed. Do not retry this command without new user direction.'
@@ -722,7 +727,21 @@ export async function* finalizeRound(
   for (const text of steered) {
     yield { type: 'status', message: `steered: ${steerPreview(text)}` }
   }
+  await addBlockedNotice(state)
   return { action: 'continue' }
+}
+
+/** Saved with the last result, since a notice in one request only would change what the next one repeats. */
+async function addBlockedNotice(state: LoopState): Promise<void> {
+  const rounds = state.stalls?.recentRounds
+  if (!rounds?.at(-1) || rounds.filter(Boolean).length !== 2 || state.turn.round >= state.turn.maxRounds) return
+  const after = injectMidTurnHint(state.turn.messages, BLOCKED_NOTICE)
+  try {
+    await persistHintRow(state, after.at(-1))
+    state.turn.messages = after
+  } catch {
+    // The turn goes on without the notice.
+  }
 }
 
 async function injectQueued(state: LoopState): Promise<string | undefined> {
@@ -845,13 +864,14 @@ async function applyMidTurnHint(
 ): Promise<RoundEnd | undefined> {
   const fail = await persistAssistantOnce(state, asst)
   if (fail) return fail
-  const after = injectMidTurnHint(state.turn.messages, hint)
+  // A row of its own, even after a tool result: without a saved reply, that result was in the last request.
+  const row = midTurnRow(hint, 'hint')
   try {
-    await persistHintRow(state, after.at(-1))
+    await persistHintRow(state, row)
   } catch (error) {
     return { reason: 'persist_failed', error }
   }
-  state.turn.messages = after
+  state.turn.messages = [...state.turn.messages, row]
   return undefined
 }
 

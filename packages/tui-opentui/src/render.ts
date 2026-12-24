@@ -86,8 +86,10 @@ function applyEvent(rows: Row[], event: StreamEvent): Row[] {
       return label(rows, `error  ${event.message}`)
     case 'compact':
       return label(rows, `compact  ${event.summary}`)
-    case 'usage':
-      return label(rows, `usage  ${event.usage.input}↑ ${event.usage.output}↓`)
+    case 'usage': {
+      const cached = event.usage.cacheRead + event.usage.cacheWrite
+      return label(rows, `usage  ${event.usage.input}↑ ${event.usage.output}↓${cached > 0 ? ` ${cached}c` : ''}`)
+    }
     case 'permission_ask':
       return label(rows, `permission_ask  ${event.tool}`)
     case 'round_start':

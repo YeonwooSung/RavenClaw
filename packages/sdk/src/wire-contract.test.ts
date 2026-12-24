@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { createStructuredOutputTool, type Provider, type StreamEvent } from '@ravenclaw/core'
+import { createStructuredOutputTool, estimateUsd, getModelProfile, type Provider, type StreamEvent } from '@ravenclaw/core'
 import { ProviderError } from '@ravenclaw/providers'
 import { tool, withHarness, type HarnessOptions, type WireHarness } from './wire-contract-harness.ts'
 import { runSeed } from './wire-contract-random.ts'
@@ -214,6 +214,49 @@ describe('loop to wire', () => {
       'user: first question', 'assistant: (continuing from the summary above)', 'user: second question', 'assistant: Done. ✓ 완료',
     ])
     await h.submit('next')
+  })
+
+  test('the conversation is a growing prefix that Anthropic can cache', async () => {
+    const big = 'line of text\n'.repeat(8_000)
+    const reads = Array.from({ length: 4 }, () => calls(['Read', { path: 'big.txt' }], ['Glob', { pattern: '*' }]))
+    const replies = [write('a.txt'), ...reads, calls(['Snap', {}], ['Read', { path: 'a.txt' }]), done, calls(['Glob', { pattern: '*' }]), done]
+    await withHarness({ vendor: 'anthropic', compact: { protectLastMessages: 2 }, replies }, async (h) => {
+      await Bun.write(`${h.cwd}/big.txt`, big)
+      await h.submit('look around')
+      await h.submit('again')
+      const bodies = h.vendors.requests.map((request) => request.body as { messages: unknown[]; system: unknown; tools: unknown })
+      expect(bodies).toHaveLength(9)
+      const plain = (value: unknown): string => JSON.stringify(value).replaceAll(',"cache_control":{"type":"ephemeral"}', '')
+      bodies.slice(1).forEach((body, i) => {
+        const before = bodies[i]?.messages ?? []
+        expect(plain(body.messages.slice(0, before.length))).toBe(plain(before))
+        expect(plain([body.system, body.tools])).toBe(plain([bodies[i]?.system, bodies[i]?.tools]))
+        // The entry that the request before this one wrote can be read at the first of the two marks.
+        const marks = body.messages.flatMap((msg, at) => (JSON.stringify(msg).includes('cache_control') ? [at] : []))
+        expect(marks).toEqual([before.length - 1, body.messages.length - 1])
+      })
+      expect(h.sent(-1)).not.toContain('[cleared')
+      expect(h.sent(-1)).toContain('[truncated: output exceeds 100000 characters]')
+      expect(h.prefix.rewrites).toEqual([])
+    })
+  })
+
+  test('cached tokens count for the size of the context, and cost their own price', async () => {
+    const replies: Reply[] = [
+      done, done, { ...write('a.txt'), promptTokens: 28_000, cache: { read: 27_000, write: 900 } },
+      { ...done, promptTokens: 5_000, cache: { read: 0, write: 4_900 } },
+    ]
+    const options: HarnessOptions = { vendor: 'anthropic', contextWindow: 32_000, compact: { protectLastMessages: 2 }, replies }
+    await withHarness(options, async (h) => {
+      await h.submit('first question')
+      await h.submit('second question')
+      const { events } = await h.submit('write a file')
+      expect(types(events)).toContain('compact')
+      const { usage } = h.engine.session
+      expect(usage).toEqual({ input: 400, output: 80, cacheRead: 27_000, cacheWrite: 5_800 })
+      // Dollars per million tokens: 2 for input, 10 for output, 0.2 for a cache read and 2.5 for a cache write.
+      expect(estimateUsd(usage, getModelProfile('claude-sonnet-5'))).toBeCloseTo(0.0008 + 0.0008 + 0.0054 + 0.0145, 6)
+    })
   })
 
   // The notes row is the first that a tail of this many rows would keep. It may not be the boundary.

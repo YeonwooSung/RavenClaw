@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { buildPostCompactMessages, isRestoredNotes, selectProtectedTail } from '../loop/repair'
+import { resolveToolAlias } from '../loop/pairing'
 import { loadPermissionRules, ruleMatches } from '../permissions/rules'
 import { planFilePath } from '../tools/plan-file'
 import { discoverSkills } from '../tools/skill'
@@ -65,6 +66,12 @@ export function applyRestoreCaps(
   return out
 }
 
+function isReadResult(messages: Message[], toolUseId: string): boolean {
+  const name = toolNameOf(messages, toolUseId)
+  return name !== undefined && (resolveToolAlias(name, ['Read']) ?? name) === 'Read'
+}
+
+/** Cuts long results. Read has a cap of its own, and its note about that makes a full result longer than `cap`. */
 export function applyToolResultBudget(
   messages: Message[],
   cap = DEFAULT_TOOL_RESULT_CAP,
@@ -72,7 +79,7 @@ export function applyToolResultBudget(
   return messages.map((msg) => {
     if (msg.role !== 'tool' || msg.persistPath) return msg
     const text = textOf(msg)
-    if (text.length <= cap) return msg
+    if (text.length <= cap || isReadResult(messages, msg.toolUseId)) return msg
     return { ...msg, blocks: [{ type: 'text', text: headTailPreview(text) }] }
   })
 }

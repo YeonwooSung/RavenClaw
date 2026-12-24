@@ -235,6 +235,16 @@ const nudges: Array<{
     added: ['assistant: prose', `user: ${SCHEMA}`, 'assistant: more prose', `user: ${SCHEMA}`],
   },
   {
+    name: 'empty reply after a tool result',
+    scripts: [call('e1'), empty, say('done')],
+    added: ['assistant: [e1]', 'tool: edited', `user: ${EMPTY}`],
+  },
+  {
+    name: 'truncated reply without text after a tool result',
+    scripts: [call('e1'), [{ type: 'stop', reason: 'max_tokens' }], say('done')],
+    added: ['assistant: [e1]', 'tool: edited', `user: ${TRUNCATED}`],
+  },
+  {
     name: 'verify on stop',
     scripts: [call('e1'), say('done'), say('skipped'), say('end')],
     over: { verifyOnStop: true },
@@ -328,6 +338,42 @@ for (const [storeName, open] of stores) {
       expect(wire(t.requests.at(-1)?.messages).at(-1)).toBe('user: turn 10|\n\nconsider Memory')
       expect(JSON.stringify(await t.store.loadMessages?.(t.session.id))).not.toContain('consider')
       expect(await t.engine.rewindLast()).toMatchObject({ droppedText: 'turn 10', notice: 'dropped 2 messages' })
+    })
+
+    test('a prompt after a turn without a reply is added to it and changes nothing that was sent', async () => {
+      const png = { type: 'image' as const, mediaType: 'image/png', data: 'iVBORw0KGgo=' }
+      const requests: ProviderRequest[] = []
+      const provider: Provider = {
+        id: 'fake',
+        apiMode: 'openai_compat',
+        profile: () => model,
+        async *stream(req) {
+          requests.push(structuredClone(req))
+          if (requests.length === 1) throw new Error('bad request')
+          yield* say('ok')
+        },
+      }
+      const { engine } = await setup(open, [], { provider })
+      const first = engine.submitMessage({ text: 'look', images: [{ mediaType: png.mediaType, data: png.data }] })
+      while (!(await first.next()).done);
+      await run(engine, 'again')
+      expect(requests[0]?.messages.map((msg) => msg.blocks)).toEqual([[{ type: 'text', text: 'look' }, png]])
+      expect(requests[1]?.messages.map((msg) => msg.blocks)).toEqual([
+        [{ type: 'text', text: 'look' }, png, { type: 'text', text: '\n\nagain' }],
+      ])
+    })
+
+    test('the notice about blocked calls is saved and stays in later requests', async () => {
+      const unknown = (id: string) => call(id, 'NoSuchTool')
+      const t = await setup(open, [unknown('n1'), unknown('n2'), call('e1'), call('e2'), say('done')])
+      await run(t.engine, 'go')
+      await run(t.engine, 'next')
+      const sent = t.requests.map((req) => wire(req.messages))
+      expect(sent[1]?.at(-1)).not.toContain('Several tool attempts were blocked')
+      expect(sent[2]?.at(-1)).toContain('\nSeveral tool attempts were blocked')
+      for (let i = 1; i < sent.length; i++) expect(sent[i]?.slice(0, sent[i - 1]?.length)).toEqual(sent[i - 1])
+      const stored = wire(await t.store.loadMessages?.(t.session.id))
+      expect(stored.filter((row) => row.includes('Several tool attempts were blocked'))).toEqual([sent[2]?.at(-1)])
     })
 
     test('a history that begins with a reply is sent after a user message', async () => {

@@ -7,6 +7,7 @@ import {
   describeViolation,
   type Violation,
 } from './wire-contract-rules.ts'
+import type { PrefixCheck } from './wire-contract-prefix.ts'
 
 export type VendorName = 'anthropic' | 'chat' | 'responses'
 
@@ -19,6 +20,8 @@ export interface Reply {
   stop?: 'length'
   /** Prompt tokens to report. */
   promptTokens?: number
+  /** How many of them came from the cache and went into it. Anthropic only. */
+  cache?: { read: number; write: number }
   /** Sends all of the above without an end, calls this once it is read, and waits for the client to abort. */
   hang?: () => void
   /** Refuses the request because the prompt is too long. */
@@ -58,7 +61,13 @@ function anthropicStream(reply: Reply, id: (prefix: string) => string): { events
       type: 'message_start',
       message: {
         id: id('msg'), type: 'message', role: 'assistant', content: [], stop_reason: null,
-        usage: { input_tokens: reply.promptTokens ?? 100, output_tokens: 1 },
+        usage: {
+          input_tokens: (reply.promptTokens ?? 100) - (reply.cache ? reply.cache.read + reply.cache.write : 0),
+          output_tokens: 1,
+          ...(reply.cache
+            ? { cache_read_input_tokens: reply.cache.read, cache_creation_input_tokens: reply.cache.write }
+            : {}),
+        },
       },
     }),
     event({ type: 'ping' }),
@@ -237,7 +246,10 @@ export class MockVendors {
   readonly problems: string[] = []
   private ids = 0
 
-  constructor(private readonly reply: (request: WireRequest, index: number) => Reply) {}
+  constructor(
+    private readonly reply: (request: WireRequest, index: number) => Reply,
+    private readonly prefix?: PrefixCheck,
+  ) {}
 
   readonly fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = input instanceof Request ? input.url : String(input)
@@ -257,6 +269,7 @@ export class MockVendors {
     this.requests.push({ vendor: known, body })
     const violations = vendor.check(body)
     if (violations.length > 0) return this.refuse(known, index, violations)
+    this.problems.push(...(this.prefix?.check({ vendor: known, body }, index) ?? []))
 
     const reply = this.reply({ vendor: known, body }, index)
     if (reply.overflow) return Response.json(vendor.error(vendor.overflowText, true), { status: 400 })

@@ -1,3 +1,4 @@
+import { READ_CHAR_CAP, capReadText } from '../tools/read-lines'
 import { describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -169,6 +170,30 @@ describe('applyToolResultBudget', () => {
       tool('t1', 'b1', huge, 3, { persistPath: '/tmp/out.txt' }),
     ]
     expect(textOf(applyToolResultBudget(messages).find((m) => m.id === 't1')!)).toBe(huge)
+  })
+
+  test.each(['Read', 'read_file'])('leaves a %s result at its own cap alone, also with instructions added', (name) => {
+    const atCap = capReadText('z'.repeat(READ_CHAR_CAP + 1))
+    expect(atCap.length).toBeGreaterThan(100_000)
+    for (const text of [atCap, `${atCap}\n\n[AGENTS.md: src]\n${'a'.repeat(32_000)}`]) {
+      const messages = [
+        user('u1', 'read', 1),
+        asstTools('a1', [{ id: 'r1', name, input: { path: 'big.txt' } }], 2),
+        tool('t1', 'r1', text, 3),
+      ]
+      expect(applyToolResultBudget(messages)).toEqual(messages)
+    }
+  })
+
+  test('gives the same bytes again, from the full text and from the cut one', () => {
+    const messages = [
+      user('u1', 'run', 1),
+      asstTools('a1', [{ id: 'b1', name: 'Bash', input: { command: 'ls' } }], 2),
+      tool('t1', 'b1', 'ab'.repeat(60_000), 3),
+    ]
+    const once = applyToolResultBudget(messages)
+    expect(applyToolResultBudget(messages)).toEqual(once)
+    expect(applyToolResultBudget(once)).toEqual(once)
   })
 })
 
