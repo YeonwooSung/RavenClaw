@@ -36,6 +36,8 @@ raven exec --dont-ask --tools-preset ci --trust-project "run bun test"
 
 `--trust-project` trusts the project of the working directory for this run and stores nothing. It covers child agents. It does not cover cron jobs, resumed sessions or ACP sessions in other projects; run `raven trust` there.
 
+Without the flag, read-only git commands can also need approval in a GitHub Actions checkout, which `--dont-ask` denies. `actions/checkout` v6 and newer keep the token in a separate file and add an `includeIf` entry for it to the repository's git configuration, and RavenClaw does not follow such an entry in a project that is not trusted. `persist-credentials: false` avoids the entry.
+
 **Do not use `--trust-project` on pull requests from forks.** The author of the pull request writes the hooks and allow rules that then run in your job, with its secrets and token. This matters most for `pull_request_target` and `workflow_run`, which have secrets even for forks. For those, leave the flag out and put the rules you need in `$RAVENCLAW_HOME/permissions.json` outside the checkout. Even then, an allowed command such as `bun test` runs the pull request's code.
 
 `--tools-preset` is `read` | `write` | `ci` and fills `--allowed-tools` only when that flag is unset.

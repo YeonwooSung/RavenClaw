@@ -186,7 +186,8 @@ Related CLI: `raven resume [id]`, `raven sessions`, `raven show <id>`.
 
 - While `liveTurn !== null`, **queues** a one-slot flag and does not splice the live transcript
 - Runs after `liveTurn` is null (source = persisted / engine buffer messages). If it fails then, a warning `compaction failed: …` is shown and the finished turn is not affected
-- Protects the last `compact.protectLastMessages` rows, or about a third of the rows if that would keep all of them
+- Protects the last `compact.protectLastMessages` rows, or about a third of the rows (fewer if they are still too large) if that would keep all of them or too much
+- Refuses while the messages to keep also belong to another branch (`/branch`). The notice says why: send more messages in this branch and try again, or start over with `/new`
 - If only prompts and summaries are before that tail, or nothing, it returns without writing
 - Otherwise runs autocompact (LLM summarize when `compact.llmSummarize` is on; else a mechanical summary)
 - Increments `session.compactGeneration`, `upsertSession`

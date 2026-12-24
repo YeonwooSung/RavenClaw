@@ -222,6 +222,7 @@ Prefix session ids are ok.
 | `--model <id>` | Official API model id (see [Models](#models)) |
 | `--tui ink\|opentui` | TUI host (default Ink) |
 | `--dont-ask` | Leftover asks become denials (except in-tree Edit/Write/ApplyPatch and read-only tools; Fetch and AskUser stay denied) |
+| `--trust-project` | Trust the project of the working directory for this run ([Project trust](#project-trust)) |
 | `--json` | `exec` only: StreamEvents as JSONL |
 | `--fallback-model <id>` | On a retryable stream failure, switch to this model |
 | `--allowed-tools a,b` | Restrict the tool pool (plan tools stay) |
@@ -466,7 +467,7 @@ The Ink/OpenTUI ticker also fires due jobs every 15s. Claim-before-execute; over
 
 ## Project trust
 
-`.ravenclaw/hooks.json`, `lsp.json`, `plugins/` and the `allow` rules of `permissions.json` can run code or skip a question, so RavenClaw ignores them in a project you have not trusted and says so when the session starts. `deny` rules, `AGENTS.md`, skills and agents always load. If the repository has unusual git settings, RavenClaw also leaves its git state and worktrees alone until you trust it.
+`.ravenclaw/hooks.json`, `lsp.json`, `plugins/` and the `allow` rules of `permissions.json` can run code or skip a question, so RavenClaw ignores them in a project you have not trusted and says so when the session starts. `deny` rules, `AGENTS.md`, skills and agents always load. If the repository has unusual git settings, RavenClaw also leaves its git state and worktrees alone until you trust it. Sessions that are open keep their decision: restart `raven` or use `/resume <id>` after `raven trust` (`/new` is not enough), and restart `raven serve` and bots.
 
 ```bash
 raven trust            # trust the project in this directory, including later changes to these files

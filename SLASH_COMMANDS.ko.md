@@ -172,7 +172,8 @@ Ink status line은 모델·mode·usage·`shortSessionId`·funding·near-compact�
 - 분류: shared
 - `engine.compactNow()`. notice `compact requested`
 - `liveTurn !== null`이면 한 슬롯 플래그만 **queues**하고 라이브 transcript를 splice하지 않는다. `liveTurn`이 null이 된 뒤에 실행한다. 이때 실패하면 경고 `compaction failed: …`를 보여 주며, 끝난 턴에는 영향이 없다
-- protect-last 꼬리를 남기고 앞을 접는다. 그 꼬리가 모든 행이면 약 1/3만 남긴다. 앞에 프롬프트와 요약뿐이면 아무것도 쓰지 않는다. `compact.llmSummarize`가 true면 LLM 요약, 실패 시 mechanical. false면 mechanical만
+- protect-last 꼬리를 남기고 앞을 접는다. 그 꼬리가 모든 행이거나 너무 크면 약 1/3만 남기고, 그래도 크면 더 줄인다. 앞에 프롬프트와 요약뿐이면 아무것도 쓰지 않는다. `compact.llmSummarize`가 true면 LLM 요약, 실패 시 mechanical. false면 mechanical만
+- 남길 메시지가 다른 가지(`/branch`)에도 속하면 거절하고 이유를 알린다. 이 가지에서 메시지를 더 보낸 뒤 다시 하거나 `/new`로 새로 시작한다
 - 실행 후 `compactGeneration`을 올린다
 - 관련: 자동 compact(`maybeCompact`), `/context`
 

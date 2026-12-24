@@ -81,7 +81,7 @@ These lock underspecification. The implementation plan may only add detail, not 
 
 5. **Then continue as a normal submit.** After every owned unpaired row is paired or gone, fall through to today’s `UserPromptSubmit` → persist user row → `queryLoop`. The model sees the ignored tool rows **then** the new user text (dismiss-and-continue). Do **not** yield `pending permission ask` on the success path. Optional single status `ignored N pending ask(s)` is allowed; default is **quiet** (no extra status) so HTTP/TUI clients that key on `pending permission ask` do not misfire.
 
-6. **Empty / whitespace-only text.** If today’s `submitMessage` already accepts that input, dismiss-then-continue still runs (the user sent a delivery). Do not special-case empty as “dismiss only, no turn” unless current empty-text law already refuses the turn — do not change empty-text law this door.
+6. **Empty / whitespace-only text.** If today’s `submitMessage` already accepts that input, dismiss-then-continue still runs (the user sent a delivery). Do not special-case empty as “dismiss only, no turn” unless current empty-text law already refuses the turn — do not change empty-text law this door. (Later change: `submitMessage` refuses a message without text and images, before any ask is dismissed.)
 
 7. **Dismiss only when `liveTurn === null`.** If `liveTurn !== null`, keep today’s block (`pending permission ask`) and do not ignore rows. Do **not** add a steer. Do **not** call `abort('cancel')` to dismiss. Live `askUser` skip stays the `i` key / `'ignored'` answer inside `queryLoop`. Leftover-ask parks the loop, so the parked case this door cares about is idle + unpaired rows.
 
