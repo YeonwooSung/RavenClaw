@@ -15,7 +15,7 @@ export interface Reply {
   text?: string
   /** `args` is the text the model writes, which may not be JSON. */
   calls?: Array<{ name: string; args: string }>
-  /** Why the reply ends. Defaults to a normal end. */
+  /** Why the reply ends. Defaults to a normal end. With 'length' the last call may be cut off. */
   stop?: 'length'
   /** Prompt tokens to report. */
   promptTokens?: number

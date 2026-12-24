@@ -41,7 +41,12 @@ export interface TurnResult {
 
 const LOCK = 'wire-contract'
 
-function tool(name: string, execute: Tool['execute']): Tool {
+/** The store refuses such a compaction on purpose. */
+export function isBranchRefusal(message: string): boolean {
+  return message.includes('compact would move another branch')
+}
+
+export function tool(name: string, execute: Tool['execute']): Tool {
   return {
     name,
     description: name,
@@ -63,16 +68,18 @@ export class WireHarness {
   store!: SessionStore & { close(): void }
   private session!: SessionRecord
   private vendor: VendorName
-  private overflowed = false
+  /** The text of the overflow that the script sent in this turn. */
+  private overflowText: string | undefined
   private readonly realFetch = globalThis.fetch
   private readonly realHome = process.env.RAVENCLAW_HOME
+  private readonly realNow = Date.now
 
   private constructor(private readonly options: HarnessOptions) {
     this.vendor = options.vendor
     const { replies } = options
     this.vendors = new MockVendors((request, index) => {
       const reply = typeof replies === 'function' ? replies(request, index) : replies[index]
-      if (reply?.overflow) this.overflowed = true
+      if (reply?.overflow) this.overflowText = VENDORS[request.vendor].overflowText
       if (reply) return reply
       this.vendors.problems.push(`request ${index} was not expected`)
       return { text: 'unexpected' }
@@ -84,6 +91,9 @@ export class WireHarness {
     mkdirSync(join(harness.cwd, '.ravenclaw'), { recursive: true })
     process.env.RAVENCLAW_HOME = join(harness.root, 'home')
     globalThis.fetch = harness.vendors.fetch as typeof fetch
+    // Two rows never get the same time, so a seed gives the same conversation on every run.
+    let last = 0
+    Date.now = () => (last = Math.max(harness.realNow.call(Date), last + 1))
     if (options.stopHook !== undefined) {
       const hooks = { Stop: [{ command: options.stopHook }] }
       writeFileSync(join(harness.cwd, '.ravenclaw', 'hooks.json'), JSON.stringify(hooks))
@@ -107,6 +117,16 @@ export class WireHarness {
 
   private openStore(): void {
     this.store = createSqliteStore(join(this.root, 'state.db')) as SessionStore & { close(): void }
+    // After an overflow the loop reports only the overflow, so a compaction that cannot be stored shows only here.
+    const splice = this.store.spliceCompactPath.bind(this.store)
+    this.store.spliceCompactPath = async (...args) => {
+      try {
+        return await splice(...args)
+      } catch (error) {
+        if (!isBranchRefusal(String(error))) this.vendors.problems.push(`a compaction could not be stored: ${String(error)}`)
+        throw error
+      }
+    }
   }
 
   private profile(): ModelProfile {
@@ -145,19 +165,27 @@ export class WireHarness {
     })
   }
 
-  /** Runs one turn. A model error fails the test, since the adapter can refuse a request before it is sent. */
+  /**
+   * Runs one turn. A model error fails the test, since the adapter can refuse a request before it is sent, and so
+   * does a compaction that fails, since the turn goes on without it.
+   */
   async submit(text: string): Promise<TurnResult> {
-    this.overflowed = false
+    this.overflowText = undefined
     const events: StreamEvent[] = []
     const stream = this.engine.submitMessage(text)
     while (true) {
       const next = await stream.next()
       if (!next.done) {
-        events.push(next.value)
+        const event = next.value
+        events.push(event)
+        if (event.type === 'status' && event.message.startsWith('compaction failed:') && !isBranchRefusal(event.message)) {
+          this.vendors.problems.push(`the turn "${text}": ${event.message}`)
+        }
         continue
       }
       const end = next.value
-      if (end.reason === 'model_error' && !this.overflowed) {
+      const expected = this.overflowText !== undefined && String(end.error).includes(this.overflowText)
+      if (end.reason === 'model_error' && !expected) {
         this.vendors.problems.push(`the turn "${text}" ended with a model error: ${String(end.error)}`)
       }
       if (end.reason === 'persist_failed' || end.reason === 'results_persist_failed') {
@@ -189,8 +217,19 @@ export class WireHarness {
     return JSON.stringify(body?.messages ?? body?.input ?? null)
   }
 
+  /** The stored conversation, one line per row. */
+  async rows(): Promise<string[]> {
+    const { messages } = await this.store.loadSession(this.session.id)
+    return messages.map((row) => {
+      const parts = row.blocks.map((block) =>
+        block.type === 'text' ? block.text.trim().slice(0, 60) : block.type === 'tool_use' ? `<${block.name}>` : `<${block.type}>`)
+      return `${row.role}: ${parts.join(' ')}`
+    })
+  }
+
   dispose(): void {
     globalThis.fetch = this.realFetch
+    Date.now = this.realNow
     if (this.realHome === undefined) delete process.env.RAVENCLAW_HOME
     else process.env.RAVENCLAW_HOME = this.realHome
     this.store.close()

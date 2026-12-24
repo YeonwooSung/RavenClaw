@@ -1,6 +1,7 @@
 /**
- * What the vendors document about a request, for the wire contract tests. A rule is here only if the page named
- * beside it says so. The pages were read on 2026-12-24.
+ * What the vendors document about a request, for the wire contract tests. The page named beside a rule says so, except
+ * where a comment gives an API error as the source. Those texts come from error reports, not from the pages. The pages
+ * were read on 2026-12-24.
  */
 
 const CLAUDE = 'https://platform.claude.com/docs/en'
@@ -27,8 +28,12 @@ export const RULES = {
   'tool_use id has allowed characters': MESSAGES,
   'tool_use name has 1 to 200 characters': MESSAGES,
   'tool_use input is an object': MESSAGES,
-  // TextBlockParam.text has minLength 1, also in `system` and inside a tool_result.
-  'text block is not empty': MESSAGES,
+  // TextBlockParam.text has minLength 1, also in `system` and inside a tool_result. That whitespace alone is refused
+  // too is not on the page. It is the text of the API error "text content blocks must contain non-whitespace text".
+  'text block is not blank': MESSAGES,
+  // Not on the page either. The API error is "all messages must have non-empty content except for the optional final
+  // assistant message", and the rule above forbids that last one.
+  'message content is not empty': MESSAGES,
   'at most 4 cache breakpoints': `${CLAUDE}/build-with-claude/prompt-caching`,
   'no cache breakpoint on thinking': THINKING,
   'thinking has its signature': `${CLAUDE}/build-with-claude/thinking-troubleshooting#errors`,
@@ -40,6 +45,11 @@ export const RULES = {
   'include_usage is set': CHAT,
   'tool call is answered': FUNCTIONS,
   'tool message answers an earlier call': CHAT,
+  // The guide only shows this order. The API error says it: "An assistant message with 'tool_calls' must be followed
+  // by tool messages responding to each 'tool_call_id'".
+  'tool messages follow their call directly': FUNCTIONS,
+  // Deprecated for `max_completion_tokens`, and "not compatible with o-series models".
+  'max_tokens is not used': CHAT,
   'tool call id is unique': CHAT,
   'arguments are a JSON object': FUNCTIONS,
   'content or tool_calls is set': CHAT,
@@ -127,6 +137,7 @@ export function checkAnthropicRequest(body: unknown): Violation[] {
         report('role is user or assistant', at, `role is ${show(msg.role)}`)
       }
       const blocks = contentBlocks(msg.content, `${at}.content`)
+      if (blocks.length === 0) report('message content is not empty', at, show(msg))
       const turn = turns.at(-1)
       if (turn?.role === msg.role) turn?.blocks.push(...blocks)
       else turns.push({ role: msg.role, at, blocks })
@@ -138,8 +149,8 @@ export function checkAnthropicRequest(body: unknown): Violation[] {
         breakpoints += 1
         if (block.type === 'thinking') report('no cache breakpoint on thinking', at, show(block))
       }
-      if (block.type === 'text' && (typeof block.text !== 'string' || block.text === '')) {
-        report('text block is not empty', at, show(block))
+      if (block.type === 'text' && (typeof block.text !== 'string' || block.text.trim() === '')) {
+        report('text block is not blank', at, show(block))
       }
     }
     for (const placed of contentBlocks(req.system, 'system')) inspect(placed)
@@ -216,12 +227,16 @@ export function checkChatRequest(body: unknown): Violation[] {
     if (req.stream !== true || record(req.stream_options)?.include_usage !== true) {
       report('include_usage is set', 'stream_options', show(req.stream_options))
     }
+    if (req.max_tokens !== undefined) report('max_tokens is not used', 'max_tokens', show(req.max_tokens))
 
     const open = new Map<unknown, string>()
     const calls = new Set<unknown>()
     messages.forEach((msg, i) => {
       const at = `messages[${i}]`
       const toolCalls = records(msg.tool_calls)
+      if (msg.role !== 'tool' && open.size > 0) {
+        report('tool messages follow their call directly', at, `${show([...open.keys()])} not answered before it`)
+      }
       if (typeof msg.content !== 'string' && !Array.isArray(msg.content) && toolCalls.length === 0) {
         report('content or tool_calls is set', at, show(msg))
       }

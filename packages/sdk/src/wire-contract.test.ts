@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test'
-import { createStructuredOutputTool, type StreamEvent } from '@ravenclaw/core'
-import { withHarness, type HarnessOptions, type WireHarness } from './wire-contract-harness.ts'
+import { createStructuredOutputTool, type Provider, type StreamEvent } from '@ravenclaw/core'
+import { ProviderError } from '@ravenclaw/providers'
+import { tool, withHarness, type HarnessOptions, type WireHarness } from './wire-contract-harness.ts'
 import { runSeed } from './wire-contract-random.ts'
-import type { Reply, VendorName } from './wire-contract-vendor.ts'
+import { VENDORS, type Reply, type VendorName } from './wire-contract-vendor.ts'
 
 const vendors: VendorName[] = ['anthropic', 'chat', 'responses']
 
@@ -14,7 +15,14 @@ const calls = (...list: Array<[name: string, args: unknown]>): Reply => ({
 const write = (path: string): Reply => calls(['Write', { path, content: 'x "quoted" 한글\n' }])
 const statuses = (events: StreamEvent[]): string[] =>
   events.flatMap((event) => (event.type === 'status' ? [event.message] : []))
+let pings = 0
+const ping = tool('Ping', async () => {
+  pings += 1
+  return 'pong'
+})
 const types = (events: StreamEvent[]): string[] => events.map((event) => event.type)
+/** The stored order. A hint must follow the reply it answers, or the next process sends them the wrong way round. */
+const roles = async (h: WireHarness): Promise<string> => (await h.rows()).map((row) => row.split(':')[0]).join(' ')
 
 function contract(
   name: string,
@@ -48,6 +56,17 @@ describe('loop to wire', () => {
     expect(h.sent(1)).toContain('iVBORw0KGgo=')
   })
 
+  contract('blank text, before a call and as a prompt', {
+    replies: [{ ...write('a.txt'), text: '\n\n' }, { ...done, text: ' \n' }, done, done],
+  }, async (h) => {
+    await h.submit('go')
+    const sent = h.vendors.requests.length
+    expect(statuses((await h.submit(' ')).events)).toEqual(['empty prompt; nothing was sent'])
+    expect(h.vendors.requests).toHaveLength(sent)
+    await h.resume()
+    await h.submit('next')
+  })
+
   contract('verify-on-stop nudge', {
     engine: { verifyOnStop: true },
     replies: [write('a.ts'), done, done, done],
@@ -56,6 +75,8 @@ describe('loop to wire', () => {
     expect(end.reason).toBe('completed_unverified')
     expect(statuses(events).filter((text) => text === 'verify on stop; retrying')).toHaveLength(2)
     expect(h.sent(-1)).toContain('no test or lint command ran')
+    await h.resume()
+    expect(await roles(h)).toBe('user assistant tool assistant user assistant user assistant')
   })
 
   contract('truncation nudge', {
@@ -65,6 +86,8 @@ describe('loop to wire', () => {
     expect(end.reason).toBe('completed')
     expect(statuses(events)).toEqual(['output truncated; escalating', 'output truncated; continuing'])
     expect(h.sent(2)).toContain('cut off')
+    await h.resume()
+    expect(await roles(h)).toBe('user assistant user assistant')
     await h.submit('next')
   })
 
@@ -77,6 +100,8 @@ describe('loop to wire', () => {
     expect(end.reason).toBe('completed')
     expect(statuses(events)).toEqual(['structured output required'])
     expect(h.sent(1)).toContain('Call StructuredOutput now')
+    await h.resume()
+    expect(await roles(h)).toBe('user assistant user assistant tool assistant')
   })
 
   contract('Stop hook', {
@@ -86,6 +111,8 @@ describe('loop to wire', () => {
     const { events } = await h.submit('edit')
     expect(statuses(events)).toContain('stop hook; continuing')
     expect(h.sent(2)).toContain('Also update the changelog.')
+    await h.resume()
+    expect(await roles(h)).toBe('user assistant tool assistant user assistant')
     await h.submit('again')
   })
 
@@ -146,6 +173,117 @@ describe('loop to wire', () => {
   }, async (h) => {
     expect((await h.submit('go')).end.reason).toBe('completed')
     expect(h.sent(1)).toContain('The tool did not run')
+    await h.resume()
+    await h.submit('next')
+  })
+
+  contract('calls cut off by the output limit', {
+    compact: { protectLastMessages: 20 },
+    tools: [ping],
+    replies: [
+      { ...calls(['Write', '{"path": "a.txt", "content": "ha']), stop: 'length' },
+      { ...calls(['Ping', '']), stop: 'length' },
+      { ...calls(['Glob', { pattern: '*' }], ['Ping', '']), stop: 'length' },
+      calls(['Ping', '']),
+      done,
+    ],
+  }, async (h) => {
+    pings = 0
+    const { end, events } = await h.submit('go')
+    expect(end.reason).toBe('completed')
+    expect(statuses(events)).toEqual(['output truncated; escalating', 'output truncated; continuing'])
+    expect(await Bun.file(`${h.cwd}/a.txt`).exists()).toBe(false)
+    // Neither of the cut calls ran or stays in the conversation. The finished ones ran, with and without arguments.
+    expect(h.sent(2)).not.toContain('Ping')
+    expect(h.sent(2)).not.toContain('a.txt')
+    expect(h.sent(3)).toContain('Glob')
+    expect(h.sent(3)).not.toContain('Ping')
+    expect(h.sent(4)).toContain('pong')
+    expect(pings).toBe(1)
+  })
+
+  contract('a compaction between turns whose tail begins with a question', {
+    compact: { protectLastMessages: 2 },
+    replies: [done, done, done],
+  }, async (h) => {
+    await h.submit('first question')
+    await h.submit('second question')
+    await h.engine.compactNow()
+    await h.resume()
+    expect(await h.rows()).toEqual([
+      'user: first question', 'assistant: (continuing from the summary above)', 'user: second question', 'assistant: Done. ✓ 완료',
+    ])
+    await h.submit('next')
+  })
+
+  // The notes row is the first that a tail of this many rows would keep. It may not be the boundary.
+  for (const [when, protectLastMessages, replies] of [
+    ['asked for', 1, [done, done]],
+    ['in the next turn', 2, [{ overflow: true }, done, done]],
+  ] as Array<[string, number, Reply[]]>) {
+    contract(`notes of a compaction, then a second one ${when}`, {
+      compact: { protectLastMessages },
+      replies: [
+        calls(['TodoWrite', { items: [{ id: '1', text: 'check the notes', status: 'pending' }] }], ['Read', { path: 'b.txt' }]),
+        done, ...replies,
+      ],
+    }, async (h) => {
+      const notes = (rows: string[]) => rows.filter((row) => /^user: (Todos:|File b\.txt)/.test(row))
+      await Bun.write(`${h.cwd}/b.txt`, 'body of b')
+      await h.submit('first question')
+      await h.engine.compactNow()
+      const first = await h.rows()
+      expect(notes(first)).toEqual(first.slice(-1))
+      if (when === 'asked for') await h.engine.compactNow()
+      const { end, events } = await h.submit('second question')
+      expect(end.reason).toBe('completed')
+      expect(types(events).includes('compact')).toBe(when !== 'asked for')
+      await h.resume()
+      expect(notes(await h.rows())).toHaveLength(1)
+      await h.submit('next')
+      // The other tail still has the Read itself, and an old result is cleared before the second compaction.
+      if (when === 'asked for') expect(h.sent(-1)).toContain('body of b')
+      expect(h.sent(-1)).toContain('check the notes')
+    })
+  }
+
+  contract('notes after a compaction in a tool round', {
+    compact: { protectLastMessages: 2 },
+    replies: [
+      calls(['TodoWrite', { items: [{ id: '1', text: 'check the notes', status: 'pending' }] }]), done,
+      calls(['Glob', { pattern: '*' }], ['Snap', {}]), { overflow: true }, done, done,
+    ],
+  }, async (h) => {
+    await h.submit('first question')
+    await h.submit('second question')
+    expect(h.sent(4)).toContain('check the notes')
+    await h.resume()
+    const rows = await h.rows()
+    const at = rows.findIndex((row) => row.startsWith('user: Todos:'))
+    expect(rows.slice(at - 3).map((row) => row.split(' ')[0])).toEqual(['assistant:', 'tool:', 'tool:', 'user:', 'assistant:'])
+    await h.submit('next')
+  })
+
+  contract('a history that begins with a reply', { replies: [done, done] }, async (h) => {
+    await h.store.persistAssistant(h.engine.session.id, {
+      id: 'a0', role: 'assistant', blocks: [{ type: 'text', text: 'an old reply' }], createdAt: Date.now(),
+    })
+    await h.resume()
+    await h.submit('go')
+    expect(h.sent(0)).toContain('(earlier conversation omitted)')
+    expect(h.sent(0)).toContain('an old reply')
+    await h.submit('next')
+  })
+
+  contract('a branch at a reply whose calls have no results', {
+    replies: [calls(['Glob', { pattern: '*' }], ['Snap', {}]), done, done, done],
+  }, async (h) => {
+    await h.submit('go')
+    const { messages } = await h.store.loadSession(h.engine.session.id)
+    const reply = messages.find((row) => row.role === 'assistant')
+    expect((await h.engine.branchAt(reply?.id ?? '')).ok).toBe(true)
+    await h.submit('another way')
+    expect(h.sent(2)).toContain('incomplete: the process ended')
     await h.resume()
     await h.submit('next')
   })
@@ -218,6 +356,54 @@ describe('loop to wire', () => {
     }))
 })
 
+describe('the harness reports what the loop gets over', () => {
+  test('a compaction that fails', async () => {
+    const options: HarnessOptions = {
+      vendor: 'chat', contextWindow: 32_000, compact: { protectLastMessages: 1 },
+      replies: [done, { ...write('a.txt'), promptTokens: 28_000 }, done],
+    }
+    const run = withHarness(options, async (h) => {
+      await h.submit('first')
+      h.store.spliceCompactPath = async () => {
+        throw new Error('boundary message not found')
+      }
+      await h.submit('second')
+    })
+    await expect(run).rejects.toThrow('the turn "second": compaction failed: boundary message not found')
+  })
+
+  test('a compaction that the store refuses', async () => {
+    const run = withHarness({ vendor: 'chat', replies: [done] }, async (h) => {
+      await h.submit('first')
+      const path = { generation: 1, summaryText: 's', inserted: [], boundaryId: 'no such row' }
+      await h.store.spliceCompactPath(h.engine.session.id, path).catch(() => undefined)
+    })
+    await expect(run).rejects.toThrow('a compaction could not be stored')
+  })
+
+  test('another model error in the turn of a scripted overflow', async () => {
+    const real = VENDORS.chat.provider()
+    let requests = 0
+    const provider: Provider = {
+      id: real.id,
+      apiMode: real.apiMode,
+      profile: (model) => real.profile(model),
+      stream(request, signal) {
+        requests += 1
+        if (requests === 3) throw new ProviderError('the adapter refused this', { retryable: false })
+        return real.stream(request, signal)
+      },
+    }
+    const run = withHarness({
+      vendor: 'chat', compact: { protectLastMessages: 1 }, engine: { provider }, replies: [done, { overflow: true }],
+    }, async (h) => {
+      await h.submit('first')
+      await h.submit('second')
+    })
+    await expect(run).rejects.toThrow('the adapter refused this')
+  })
+})
+
 // RAVEN_WIRE_SEED and RAVEN_WIRE_CASES choose other conversations, or more of them.
 const firstSeed = Number(process.env.RAVEN_WIRE_SEED ?? 1)
 const cases = Number(process.env.RAVEN_WIRE_CASES ?? (process.env.RAVEN_WIRE_SEED === undefined ? 24 : 1))
@@ -243,9 +429,3 @@ describe('reasoning goes back with the tool results', () => {
     expect(h.sent(1)).toContain('"type":"reasoning"')
   }))
 })
-
-// The Messages API refuses an empty text block, so an empty prompt ends in a 400. Whether the engine should refuse
-// such a prompt or the hosts should is open.
-test.todo('an empty prompt', () => withHarness({ vendor: 'anthropic', replies: [done] }, async (h) => {
-  await h.submit('')
-}))

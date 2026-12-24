@@ -1,5 +1,5 @@
 import { createStructuredOutputTool } from '@ravenclaw/core'
-import { withHarness, type HarnessOptions, type WireHarness } from './wire-contract-harness.ts'
+import { isBranchRefusal, withHarness, type HarnessOptions, type WireHarness } from './wire-contract-harness.ts'
 import type { Reply, VendorName } from './wire-contract-vendor.ts'
 
 /** mulberry32: small, and the same on every platform. */
@@ -100,8 +100,7 @@ export async function runSeed(seed: number, seen: Seen = new Map()): Promise<voi
           try {
             await h.engine.compactNow()
           } catch (error) {
-            // The store refuses this on purpose. Anything else is a failure.
-            if (!String(error).includes('compact would move another branch')) throw error
+            if (!isBranchRefusal(String(error))) throw error
           }
         }
         if (chance(0.15)) {
