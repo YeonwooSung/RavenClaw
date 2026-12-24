@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
+import { join, resolve, sep } from 'node:path'
 import { ravenclawHome } from '../home'
 import type { SessionJob } from '../types'
 
@@ -17,6 +17,7 @@ export type WorktreeExitAction = 'keep' | 'remove'
 
 const GIT_TIMEOUT_MS = 30_000
 const NAMED_COMMITS = 5
+const NAMED_REFS = 5
 
 /** `git worktree add` with a HEAD reflog even when the repo turns reflogs off; cleanup needs it. */
 export const WORKTREE_ADD = ['-c', 'core.logAllRefUpdates=true', 'worktree', 'add']
@@ -104,24 +105,38 @@ export function exitSessionWorktree(
   sessionId: string,
   action: WorktreeExitAction,
   discard?: boolean,
-): { ok: boolean; cwd: string; error?: string } {
+): { ok: boolean; cwd: string; error?: string; saved?: string[] } {
   const existing = getSessionWorktree(sessionId)
   if (!existing) return { ok: false, cwd: '', error: 'no session worktree' }
 
+  let saved: string[] = []
   if (action === 'remove') {
+    const refuse = (error: string) => ({ ok: false, cwd: existing.worktreePath, error })
     const dirty = isWorktreeDirty(existing.worktreePath)
     if (dirty && discard !== true) {
-      return {
-        ok: false,
-        cwd: existing.worktreePath,
-        error: 'worktree has uncommitted changes; pass discard to remove',
+      return refuse('worktree has uncommitted changes; pass discard to remove')
+    }
+    const toplevel = gitToplevel(existing.originalCwd) ?? gitToplevel(existing.worktreePath)
+    if (toplevel) {
+      const nested = nestedWorktrees(toplevel, existing.worktreePath)
+      if (!nested) return refuse('could not list the git worktrees inside this one; use action keep')
+      const blocking = discard === true ? nested.filter((path) => nestedHasWork(path, existing)) : nested
+      if (blocking.length > 0) {
+        const what = discard === true ? 'with work of their own, which discard does not cover' : 'that would be deleted too'
+        return refuse(`worktree contains other git worktrees ${what}: ${blocking.join(', ')}. Remove those first, or use action keep`)
       }
     }
     if (discard !== true) {
-      const refusal = unmergedCommitsRefusal(existing)
-      if (refusal !== undefined) return { ok: false, cwd: existing.worktreePath, error: refusal }
+      const work = inspectWorktree(existing.worktreePath, {
+        known: existing.baseCommitSha === undefined ? [] : [existing.baseCommitSha],
+        doomedBranch: existing.shadowBranch,
+      })
+      if (!work) return refuse(UNCHECKED_COMMITS)
+      if (!work.headHeld) return refuse(unmergedCommitsRefusal(existing, work.head))
+      const refs = saveCommits(existing.worktreePath, sessionId, work.leftBehind)
+      if (!refs) return refuse('could not save commits left behind in the worktree; use action keep, or pass discard_changes to remove')
+      saved = refs
     }
-    const toplevel = gitToplevel(existing.originalCwd) ?? gitToplevel(existing.worktreePath)
     if (toplevel) {
       const args = dirty || discard === true
         ? ['worktree', 'remove', '--force', existing.worktreePath]
@@ -129,7 +144,7 @@ export function exitSessionWorktree(
       const removed = runGit(toplevel, args)
       if (!removed.ok) {
         const detail = removed.stderr.trim() || removed.stdout.trim() || 'git worktree remove failed'
-        return { ok: false, cwd: existing.worktreePath, error: detail }
+        return refuse(saved.length > 0 ? `${detail}; commits left behind are saved as ${savedRefsSummary(saved).refs.join(', ')}` : detail)
       }
       if (existing.shadowBranch) {
         runGit(toplevel, ['branch', '-D', existing.shadowBranch])
@@ -139,55 +154,54 @@ export function exitSessionWorktree(
 
   sessions.delete(sessionId)
   removeSidecar(sessionId)
-  return { ok: true, cwd: existing.originalCwd }
+  return { ok: true, cwd: existing.originalCwd, ...(saved.length > 0 ? { saved } : {}) }
 }
 
-function unmergedCommitsRefusal(row: SessionWorktree): string | undefined {
-  const failed = 'could not check the worktree for unmerged commits; use action keep, or pass discard_changes to remove'
-  const cwd = row.worktreePath
-  const found = worktreeTips(cwd, row.shadowBranch)
-  if (!found) return failed
-  const lost = unreachableTips(cwd, found.tips, row.baseCommitSha, row.shadowBranch)
-  if (!lost) return failed
-  if (lost.length === 0) return undefined
-  const range = [...lost, ...notReachable(row.baseCommitSha, row.shadowBranch)]
-  const count = runGit(cwd, ['rev-list', '--count', ...range, '--'])
-  const named = runGit(cwd, [
-    'log', '-s', '--no-show-signature', '--no-color', `--max-count=${NAMED_COMMITS}`, '--format=%h %s', ...range, '--',
+const UNCHECKED_COMMITS =
+  'could not check the worktree for unmerged commits; use action keep, or pass discard_changes to remove'
+
+function unmergedCommitsRefusal(row: SessionWorktree, head: string): string {
+  const known = row.baseCommitSha === undefined ? [] : [row.baseCommitSha]
+  const log = runGit(row.worktreePath, [
+    'log', '-s', '--no-show-signature', '--no-color', '--format=%h %s',
+    head, ...notHeld(known, row.shadowBranch), '--',
   ])
-  if (!count.ok || !named.ok) return failed
-  const total = Number(count.stdout.trim())
-  const names = named.stdout.trim().split('\n')
-  const more = total > names.length ? `; and ${total - names.length} more` : ''
+  if (!log.ok) return UNCHECKED_COMMITS
+  const names = log.stdout.trim().split('\n')
+  const more = names.length > NAMED_COMMITS ? `; and ${names.length - NAMED_COMMITS} more` : ''
   return (
-    `worktree has ${total} commit${total === 1 ? '' : 's'} on no other branch: ${names.join('; ')}${more}. ` +
-    `Merge first, save with git branch <name> ${lost.map((sha) => sha.slice(0, 12)).join(' / ')}, ` +
-    'use action keep, or pass discard_changes to remove'
+    `worktree has ${names.length} commit${names.length === 1 ? '' : 's'} on no other branch: ` +
+    `${names.slice(0, NAMED_COMMITS).join('; ')}${more}. ` +
+    `Merge first, save with git branch <name> ${head.slice(0, 12)}, use action keep, or pass discard_changes to remove`
   )
 }
 
-export interface WorktreeTips {
+export interface WorktreeWork {
+  /** The current tip: this is the work. */
   head: string
-  /** Tip of the worktree's own branch, when that branch still exists. */
-  ownTip?: string
-  /** HEAD, the own branch tip, and every commit HEAD moved away from. */
-  tips: string[]
-  /** Commits HEAD reached by committing, merging or similar, not by checkout or reset. */
-  made: Set<string>
+  /** Commits in `head` beyond the known ones. */
+  ahead: number
+  /** Whether something that survives the removal already holds `head`. */
+  headHeld: boolean
+  /** Tip of `keepBranch` when only that branch holds it and HEAD is elsewhere. */
+  keepTip?: string
+  /** Tips of all other commits HEAD once pointed at that nothing surviving holds. */
+  leftBehind: string[]
 }
 
-// These moves keep the old commit as an ancestor, or replace it on purpose (amend, rebase).
-const COMMITTING_MOVE = /^(commit|merge|cherry-pick|revert|am|pull|rebase)\b/
-
 /**
- * Everything removing the worktree could orphan. Commits left on a detached HEAD
- * live only in the HEAD reflog, which git deletes with the worktree.
+ * What removing the worktree would orphan. Commits HEAD moved away from may live
+ * only in its reflog, which git deletes with the worktree.
+ * `doomedBranch` does not count as holding anything. With `keepDoomed` the caller
+ * keeps that branch when it alone holds commits.
  * Undefined means the check failed and the worktree must be kept.
  */
-export function worktreeTips(cwd: string, ownBranch?: string): WorktreeTips | undefined {
-  const headResult = runGit(cwd, ['rev-parse', '--verify', 'HEAD^{commit}'])
-  const head = headResult.stdout.trim()
-  if (!headResult.ok || head === '') return undefined
+export function inspectWorktree(
+  cwd: string,
+  opts: { known: string[]; doomedBranch: string | undefined; keepDoomed?: boolean },
+): WorktreeWork | undefined {
+  const head = commitAt(cwd, 'HEAD')
+  if (head === undefined) return undefined
   for (const state of ['rebase-merge', 'rebase-apply']) {
     const path = runGit(cwd, ['rev-parse', '--git-path', state])
     if (!path.ok || existsSync(resolve(cwd, path.stdout.trim()))) return undefined
@@ -195,64 +209,132 @@ export function worktreeTips(cwd: string, ownBranch?: string): WorktreeTips | un
 
   // Without its own reflog, `log -g HEAD` quietly reads the branch's instead.
   if (!runGit(cwd, ['reflog', 'exists', 'HEAD']).ok) return undefined
-  const log = runGit(cwd, ['log', '-g', '-s', '--no-show-signature', '--no-color', '--format=%H%x09%gs', 'HEAD', '--'])
-  const moves = log.stdout.split('\n').filter((line) => line !== '').map((line) => {
-    const tab = line.indexOf('\t')
-    return { sha: line.slice(0, tab), committing: COMMITTING_MOVE.test(line.slice(tab + 1)) }
-  })
-  if (!log.ok || moves.length === 0) return undefined
+  const log = runGit(cwd, ['log', '-g', '-s', '--no-show-signature', '--no-color', '--format=%H', 'HEAD', '--'])
+  const visited = lines(log.stdout)
+  if (!log.ok || visited.length === 0) return undefined
 
-  const tips = new Set([head])
-  const made = new Set<string>()
-  // Newest first: the entry after a move holds the commit HEAD moved away from.
-  moves.forEach((move, i) => {
-    const previous = moves[i + 1]
-    if (move.committing) made.add(move.sha)
-    else if (previous && previous.sha !== move.sha) tips.add(previous.sha)
-  })
-
-  let ownTip: string | undefined
-  if (ownBranch !== undefined) {
-    const ref = `refs/heads/${ownBranch}`
-    const refs = runGit(cwd, ['for-each-ref', '--format=%(refname)%09%(objectname)', ref])
+  let doomedTip: string | undefined
+  if (opts.doomedBranch !== undefined) {
+    const ref = `refs/heads/${opts.doomedBranch}`
+    const refs = runGit(cwd, ['for-each-ref', '--format=%(objectname) %(refname)', ref])
     if (!refs.ok) return undefined
-    ownTip = refs.stdout.split('\n').map((line) => line.split('\t')).find((row) => row[0] === ref)?.[1]
-    if (ownTip !== undefined) tips.add(ownTip)
+    doomedTip = lines(refs.stdout).find((line) => line.endsWith(` ${ref}`))?.split(' ')[0]
   }
-  return { head, ...(ownTip !== undefined ? { ownTip } : {}), tips: [...tips], made }
+
+  const ahead = runGit(cwd, ['rev-list', '--count', head, '--not', ...opts.known, '--'])
+  if (!ahead.ok) return undefined
+  const seen = [...new Set([head, ...visited, ...(doomedTip !== undefined ? [doomedTip] : [])])]
+  const orphaned = revList(cwd, [...seen, ...notHeld(opts.known, opts.doomedBranch)])
+  if (!orphaned) return undefined
+  const others = seen.filter((sha) => orphaned.has(sha) && sha !== head)
+  const beyondHead = others.length === 0 ? new Set<string>() : revList(cwd, [...others, '--not', head])
+  if (!beyondHead) return undefined
+  const tips = independentCommits(cwd, others.filter((sha) => beyondHead.has(sha)))
+  if (!tips) return undefined
+  const keepTip = opts.keepDoomed === true && doomedTip !== undefined && beyondHead.has(doomedTip) ? doomedTip : undefined
+  return {
+    head,
+    ahead: Number(ahead.stdout.trim()),
+    headHeld: !orphaned.has(head),
+    ...(keepTip !== undefined ? { keepTip } : {}),
+    leftBehind: tips.filter((sha) => sha !== keepTip),
+  }
 }
 
-/**
- * The tips, without those another tip contains, that no branch, remote branch or
- * tag holds once `doomedBranch` is gone. Undefined means the check failed.
- */
-export function unreachableTips(
-  cwd: string,
-  tips: string[],
-  baseSha: string | undefined,
-  doomedBranch?: string,
-): string[] | undefined {
-  if (tips.length === 0) return []
-  const result = runGit(cwd, ['rev-list', ...tips, ...notReachable(baseSha, doomedBranch), '--'])
-  if (!result.ok) return undefined
-  const lost = new Set(result.stdout.split('\n'))
-  return independentCommits(cwd, tips.filter((sha) => lost.has(sha)))
+/** Saves each commit under refs/raven/saved/<session id>/<n>. Undefined when one could not be written. */
+export function saveCommits(cwd: string, sessionId: string, shas: string[]): string[] | undefined {
+  if (shas.length === 0) return []
+  const prefix = savedRefPrefix(sessionId)
+  const taken = runGit(cwd, ['for-each-ref', '--format=%(refname)', prefix])
+  if (!taken.ok) return undefined
+  let n = Math.max(0, ...lines(taken.stdout).map((ref) => Number(ref.slice(prefix.length)) || 0))
+  const refs: string[] = []
+  for (const sha of shas) {
+    n += 1
+    const ref = `${prefix}${n}`
+    // The empty old value makes git refuse to overwrite an existing ref.
+    if (!runGit(cwd, ['update-ref', ref, sha, '']).ok) return undefined
+    refs.push(ref)
+  }
+  return refs
 }
 
-export function independentCommits(cwd: string, shas: string[]): string[] | undefined {
+function savedRefPrefix(sessionId: string): string {
+  return `refs/raven/saved/${sessionId.replace(/[^A-Za-z0-9_-]/g, '_') || 'session'}/`
+}
+
+/** The refs to show and the command to look at them; a long list becomes its common prefix. */
+export function savedRefsSummary(refs: string[]): { refs: string[]; inspect: string } {
+  if (refs.length <= NAMED_REFS) return { refs, inspect: `git log ${refs.join(' ')}` }
+  const last = refs[refs.length - 1] ?? ''
+  const prefix = last.slice(0, last.lastIndexOf('/') + 1)
+  return { refs: [`${prefix}*`], inspect: `git for-each-ref ${prefix}` }
+}
+
+/** Existing worktrees registered below `path`. Undefined when git cannot list them. */
+export function nestedWorktrees(toplevel: string, path: string): string[] | undefined {
+  const list = runGit(toplevel, ['worktree', 'list', '--porcelain'])
+  if (!list.ok) return undefined
+  const outer = realPath(path)
+  if (outer === undefined) return []
+  return lines(list.stdout)
+    .filter((line) => line.startsWith('worktree '))
+    .map((line) => line.slice('worktree '.length))
+    .filter((candidate) => realPath(candidate)?.startsWith(outer + sep) === true)
+}
+
+/** Uncommitted changes, or commits neither a surviving ref nor the session itself holds. */
+function nestedHasWork(path: string, outer: SessionWorktree): boolean {
+  if (isWorktreeDirty(path)) return true
+  const own = [
+    outer.baseCommitSha,
+    commitAt(outer.worktreePath, 'HEAD'),
+    outer.shadowBranch === undefined ? undefined : commitAt(path, `refs/heads/${outer.shadowBranch}`),
+  ]
+  const work = inspectWorktree(path, {
+    known: own.filter((sha): sha is string => sha !== undefined),
+    doomedBranch: outer.shadowBranch,
+  })
+  return !work || !work.headHeld || work.leftBehind.length > 0
+}
+
+function realPath(path: string): string | undefined {
+  try {
+    return realpathSync.native(path)
+  } catch {
+    return undefined
+  }
+}
+
+export function commitAt(cwd: string, rev: string): string | undefined {
+  const result = runGit(cwd, ['rev-parse', '--verify', '--quiet', `${rev}^{commit}`])
+  const sha = result.stdout.trim()
+  return result.ok && sha !== '' ? sha : undefined
+}
+
+function lines(text: string): string[] {
+  return text.split('\n').filter((line) => line !== '')
+}
+
+function revList(cwd: string, args: string[]): Set<string> | undefined {
+  const result = runGit(cwd, ['rev-list', ...args, '--'])
+  return result.ok ? new Set(lines(result.stdout)) : undefined
+}
+
+/** Drops every commit that another one in the list contains. */
+function independentCommits(cwd: string, shas: string[]): string[] | undefined {
   if (shas.length < 2) return shas
   const result = runGit(cwd, ['merge-base', '--independent', ...shas])
   if (!result.ok) return undefined
-  const kept = new Set(result.stdout.split('\n'))
+  const kept = new Set(lines(result.stdout))
   return shas.filter((sha) => kept.has(sha))
 }
 
-function notReachable(baseSha: string | undefined, doomedBranch: string | undefined): string[] {
+function notHeld(known: string[], doomedBranch: string | undefined): string[] {
   return [
-    '--not',
-    ...(baseSha !== undefined ? [baseSha] : []),
+    '--not', ...known,
     ...(doomedBranch !== undefined ? [`--exclude=${doomedBranch}`] : []),
-    '--branches', '--remotes', '--tags',
+    '--branches', '--remotes', '--tags', '--glob=refs/raven/saved',
   ]
 }
 

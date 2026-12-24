@@ -352,6 +352,7 @@ async function runChild(
   let result = INCOMPLETE_TEXT
   let status: ChildCompletion['status'] = 'failed'
   let report: WorktreeCleanupReport | undefined
+  let persistError: PersistError | undefined
 
   try {
     await opts.store.createSession(childSession)
@@ -425,8 +426,8 @@ async function runChild(
     if (engine) syncChildFromEngine(childSession, childTurn, engine, parentCwd)
     childSession.cwd = parentCwd
     await persistChildSession(opts.store, childSession, childTurn).catch(() => undefined)
-    if (error instanceof PersistError) throw error
-    if (isAbortError(error) || ctx.signal.aborted || childAbort.signal.aborted) {
+    if (error instanceof PersistError) persistError = error
+    else if (isAbortError(error) || ctx.signal.aborted || childAbort.signal.aborted) {
       result = ABORTED_TEXT
       status = 'stopped'
     } else {
@@ -446,8 +447,24 @@ async function runChild(
     unlink()
     report = isolated.cleanup()
   }
+  if (persistError) throw isolated.created ? withKeptWork(persistError, report) : persistError
   if (isolated.created && report) result = appendWorktreeLine(result, report)
   return { result, status }
+}
+
+function withKeptWork(error: PersistError, report: WorktreeCleanupReport): PersistError {
+  const kept = [
+    ...(report.commits ?? []).map((row) =>
+      row.branch !== undefined ? `child commits kept on branch ${row.branch}` : `child commits kept at ${row.head}`),
+    ...(report.leftBehind && report.leftBehind.refs.length > 0
+      ? [`commits the child left behind saved as ${report.leftBehind.refs.join(', ')}`]
+      : []),
+    ...(!report.pruned ? [`child worktree kept at ${report.path}`] : []),
+  ]
+  if (kept.length === 0) return error
+  const described = new PersistError(error.code, `${error.message}; ${kept.join('; ')}`)
+  described.cause = error
+  return described
 }
 
 function appendWorktreeLine(body: string, report: WorktreeCleanupReport): string {

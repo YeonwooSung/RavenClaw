@@ -196,6 +196,20 @@ describe('ExitWorktree', () => {
     expect(existsSync(worktree)).toBe(false)
   }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
+  test('remove names the refs that hold commits left behind', async () => {
+    const root = fixtureRoot()
+    initWorktreeTestRepo(root)
+    const ctx = makeCtx(root)
+    await enterWorktreeTool.execute({ name: 'rewound' }, ctx)
+    const at = { cwd: ctx.turn.cwd }
+    expect(spawnSync('git', worktreeTestCommitArgs('--allow-empty', '-m', 'dropped'), at).status).toBe(0)
+    expect(spawnSync('git', ['reset', '-q', '--hard', 'HEAD~1'], at).status).toBe(0)
+    const out = await exitWorktreeTool.execute({ action: 'remove' }, ctx)
+    const ref = `refs/raven/saved/${ctx.turn.sessionId}/1`
+    expect(out).toStartWith('Left worktree (removed)')
+    expect(out).toContain(`git log ${ref}`)
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
   test('clears session.job after exit and deletes the shadow branch on remove', async () => {
     const root = fixtureRoot()
     initWorktreeTestRepo(root)

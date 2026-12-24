@@ -221,7 +221,164 @@ function branches(cwd: string): string[] {
   return git(cwd, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/raven']).split('\n').filter(Boolean)
 }
 
+function saved(cwd: string, id = 'abcdef12-3456'): string[] {
+  return git(cwd, ['for-each-ref', '--format=%(objectname)', `refs/raven/saved/${id}/`]).split('\n').filter(Boolean)
+}
+
+function identity(...args: string[]): string[] {
+  return ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args]
+}
+
+const SAVED_1 = 'refs/raven/saved/abcdef12-3456/1'
+
 describe('child worktree cleanup keeps commits', () => {
+  test('commits left before an orphan checkout are saved', () => {
+    const { cwd, handle } = detachedChild()
+    const left = commitFile(handle.cwd, 'one.txt')
+    expect(gitStatus(handle.cwd, ['checkout', '-q', '--orphan', 'pages'])).toBe(0)
+    expect(gitStatus(handle.cwd, worktreeTestCommitArgs('-m', 'pages'))).toBe(0)
+    const pages = git(handle.cwd, ['rev-parse', 'HEAD'])
+    const report = handle.cleanup()
+    expect(report.pruned).toBe(true)
+    expect(report.commits).toEqual([{ branch: 'pages', count: 1, head: pages, merge: 'git merge pages' }])
+    expect(report.leftBehind).toEqual({ count: 1, refs: [SAVED_1], inspect: `git log ${SAVED_1}` })
+    expect(saved(cwd)).toEqual([left])
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('commits left before rebasing another branch are saved', () => {
+    const { cwd, handle } = detachedChild()
+    const base = git(cwd, ['rev-parse', 'HEAD'])
+    expect(gitStatus(handle.cwd, ['checkout', '-q', '-b', 'feature'])).toBe(0)
+    commitFile(handle.cwd, 'feature.txt')
+    expect(gitStatus(handle.cwd, ['checkout', '-q', '--detach', base])).toBe(0)
+    const left = commitFile(handle.cwd, 'one.txt')
+    commitFile(cwd, 'main.txt')
+    expect(gitStatus(handle.cwd, identity('rebase', '-q', git(cwd, ['rev-parse', 'HEAD']), 'feature'))).toBe(0)
+    const report = handle.cleanup()
+    expect(report.pruned).toBe(true)
+    expect(report.commits?.map((row) => row.branch)).toEqual(['feature'])
+    expect(saved(cwd)).toContain(left)
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('a soft-reset squash gives one merge row and a separate left-behind entry', () => {
+    const { cwd, handle } = detachedChild()
+    const draft = commitFile(handle.cwd, 'one.txt')
+    expect(gitStatus(handle.cwd, ['reset', '-q', '--soft', 'HEAD~1'])).toBe(0)
+    expect(gitStatus(handle.cwd, worktreeTestCommitArgs('-m', 'final'))).toBe(0)
+    const head = git(handle.cwd, ['rev-parse', 'HEAD'])
+    const report = handle.cleanup()
+    expect(report.commits).toEqual([
+      { branch: 'raven/child-abcdef12', count: 1, head, merge: 'git merge raven/child-abcdef12' },
+    ])
+    expect(report.leftBehind?.refs).toEqual([SAVED_1])
+    expect(branches(cwd)).toEqual(['raven/child-abcdef12'])
+    expect(saved(cwd)).toEqual([draft])
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('commits dropped by a hard reset are saved without a merge command', () => {
+    const { cwd, handle } = detachedChild()
+    commitFile(handle.cwd, 'one.txt')
+    const top = commitFile(handle.cwd, 'two.txt')
+    expect(gitStatus(handle.cwd, ['reset', '-q', '--hard', 'HEAD~2'])).toBe(0)
+    const report = handle.cleanup()
+    expect(report.pruned).toBe(true)
+    expect(JSON.stringify(report)).not.toContain('git merge')
+    expect(report.leftBehind).toEqual({ count: 1, refs: [SAVED_1], inspect: `git log ${SAVED_1}` })
+    expect(saved(cwd)).toEqual([top])
+    expect(branches(cwd)).toEqual([])
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('many amended originals are saved but reported as a count and a prefix', () => {
+    const { cwd, handle } = detachedChild()
+    commitFile(handle.cwd, 'one.txt')
+    for (let i = 0; i < 6; i++) {
+      expect(gitStatus(handle.cwd, worktreeTestCommitArgs('--amend', '-m', `take ${i}`))).toBe(0)
+    }
+    const report = handle.cleanup()
+    expect(report.commits).toHaveLength(1)
+    expect(saved(cwd)).toHaveLength(6)
+    expect(report.leftBehind).toEqual({
+      count: 6,
+      refs: ['refs/raven/saved/abcdef12-3456/*'],
+      inspect: 'git for-each-ref refs/raven/saved/abcdef12-3456/',
+    })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('a saved ref that cannot be written keeps the worktree', () => {
+    const { cwd, handle } = detachedChild()
+    expect(gitStatus(cwd, ['update-ref', 'refs/raven/saved', 'HEAD'])).toBe(0)
+    commitFile(handle.cwd, 'one.txt')
+    expect(gitStatus(handle.cwd, ['reset', '-q', '--hard', 'HEAD~1'])).toBe(0)
+    const report = handle.cleanup()
+    expect(report.pruned).toBe(false)
+    expect(report.note).toContain('could not save')
+    expect(existsSync(handle.cwd)).toBe(true)
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('a shadow branch left with commits stays, without a merge command for it', () => {
+    const { cwd, shadow, handle } = stackedChild()
+    const onShadow = commitFile(handle.cwd, 'one.txt')
+    expect(gitStatus(handle.cwd, ['checkout', '-q', '--detach', 'HEAD~1'])).toBe(0)
+    const detached = commitFile(handle.cwd, 'two.txt')
+    const report = handle.cleanup()
+    expect(report.pruned).toBe(true)
+    expect(report.leftoverBranch).toBe(shadow)
+    expect(git(cwd, ['rev-parse', shadow])).toBe(onShadow)
+    expect(report.commits?.map((row) => [row.branch, row.head])).toEqual([['raven/child-abcdef12', detached]])
+    expect(report.leftBehind).toEqual({ count: 1, refs: [shadow], inspect: `git log ${shadow}` })
+    expect(saved(cwd)).toEqual([])
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('a shadow branch another branch contains is deleted and the other one named', () => {
+    const { cwd, handle } = stackedChild()
+    const head = commitFile(handle.cwd, 'one.txt')
+    expect(gitStatus(handle.cwd, ['branch', 'copy'])).toBe(0)
+    const report = handle.cleanup()
+    expect(report).toEqual({
+      path: handle.cwd,
+      dirty: false,
+      pruned: true,
+      commits: [{ branch: 'copy', count: 1, head, merge: 'git merge copy' }],
+    })
+    expect(branches(cwd)).toEqual(['raven/parent'])
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('a taken branch name moves on to the next suffix', () => {
+    const { cwd, handle } = detachedChild()
+    expect(gitStatus(cwd, ['branch', 'raven/child-abcdef12'])).toBe(0)
+    const head = commitFile(handle.cwd, 'one.txt')
+    const report = handle.cleanup()
+    expect(report.pruned).toBe(true)
+    expect(report.commits?.[0]?.branch).toBe('raven/child-abcdef12-2')
+    expect(git(cwd, ['rev-parse', 'raven/child-abcdef12-2'])).toBe(head)
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('a dirty, kept worktree mentions its other leftover commits', () => {
+    const { handle } = detachedChild()
+    commitFile(handle.cwd, 'one.txt')
+    expect(gitStatus(handle.cwd, ['reset', '-q', '--hard', 'HEAD~1'])).toBe(0)
+    writeFileSync(join(handle.cwd, 'scratch.txt'), 'x\n')
+    const report = handle.cleanup()
+    expect(report).toMatchObject({ dirty: true, pruned: false })
+    expect(report.leftBehind).toEqual({ count: 1, refs: [], inspect: 'git reflog, run in the kept worktree' })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('a child holding another registered worktree is kept', () => {
+    const cwd = tempDir('ravenclaw-wt-nested-')
+    initGitRepo(cwd)
+    writeFileSync(join(cwd, '.gitignore'), '.ravenclaw\n')
+    expect(gitStatus(cwd, ['add', '.gitignore'])).toBe(0)
+    expect(gitStatus(cwd, worktreeTestCommitArgs('-m', 'ignore'))).toBe(0)
+    const outer = prepareChildWorktree(cwd, 'outer000-1', 'worktree')
+    const inner = prepareChildWorktree(outer.cwd, 'inner000-1', 'worktree')
+    writeFileSync(join(inner.cwd, 'scratch.txt'), 'x\n')
+    expect(inner.cleanup().dirty).toBe(true)
+    const report = outer.cleanup()
+    expect(report).toMatchObject({ dirty: false, pruned: false })
+    expect(report.note).toContain('inner000-1')
+    expect(existsSync(join(inner.cwd, 'scratch.txt'))).toBe(true)
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
   test('a detached child gets a branch at HEAD before removal', () => {
     const { cwd, handle } = detachedChild()
     commitFile(handle.cwd, 'one.txt')
@@ -239,7 +396,7 @@ describe('child worktree cleanup keeps commits', () => {
 
   test('the worktree stays when the branch cannot be created', () => {
     const { cwd, handle } = detachedChild()
-    expect(gitStatus(cwd, ['branch', 'raven/child-abcdef12'])).toBe(0)
+    expect(gitStatus(cwd, ['branch', 'raven/child-abcdef12/blocks'])).toBe(0)
     const head = commitFile(handle.cwd, 'one.txt')
     const report = handle.cleanup()
     expect(report.pruned).toBe(false)
@@ -274,42 +431,6 @@ describe('child worktree cleanup keeps commits', () => {
     expect(shadow).not.toBe('raven/parent')
   }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
-  test('a child that left its shadow behind detached keeps both lines of work', () => {
-    const { cwd, shadow, handle } = stackedChild()
-    const onShadow = commitFile(handle.cwd, 'one.txt')
-    expect(gitStatus(handle.cwd, ['checkout', '-q', '--detach', 'HEAD~1'])).toBe(0)
-    const detached = commitFile(handle.cwd, 'two.txt')
-    const report = handle.cleanup()
-    expect(report.pruned).toBe(true)
-    expect(git(cwd, ['rev-parse', shadow])).toBe(onShadow)
-    expect(git(cwd, ['rev-parse', 'raven/child-abcdef12'])).toBe(detached)
-    expect(report.commits?.map((row) => row.head).sort()).toEqual([onShadow, detached].sort())
-  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
-
-  test('commits left on a detached HEAD before a checkout get a branch', () => {
-    const { cwd, handle } = detachedChild()
-    const first = commitFile(handle.cwd, 'one.txt')
-    expect(gitStatus(handle.cwd, ['checkout', '-q', '--detach', 'HEAD~1'])).toBe(0)
-    const second = commitFile(handle.cwd, 'two.txt')
-    expect(gitStatus(handle.cwd, ['checkout', '-q', '--detach', 'HEAD~1'])).toBe(0)
-    const report = handle.cleanup()
-    expect(report.pruned).toBe(true)
-    expect(branches(cwd)).toEqual(['raven/child-abcdef12', 'raven/child-abcdef12-2'])
-    const tips = branches(cwd).map((name) => git(cwd, ['rev-parse', name]))
-    expect(tips.sort()).toEqual([first, second].sort())
-  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
-
-  test('commits dropped by a hard reset get a branch, an amended original does not', () => {
-    const { cwd, handle } = detachedChild()
-    commitFile(handle.cwd, 'one.txt')
-    expect(gitStatus(handle.cwd, worktreeTestCommitArgs('--amend', '-m', 'amended'))).toBe(0)
-    const amended = git(handle.cwd, ['rev-parse', 'HEAD'])
-    expect(gitStatus(handle.cwd, ['reset', '-q', '--hard', 'HEAD~1'])).toBe(0)
-    expect(handle.cleanup().pruned).toBe(true)
-    expect(branches(cwd)).toEqual(['raven/child-abcdef12'])
-    expect(git(cwd, ['rev-parse', 'raven/child-abcdef12'])).toBe(amended)
-  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
-
   test('visiting an existing branch reports no commits', () => {
     const { cwd, handle } = detachedChild()
     commitFile(cwd, 'main.txt')
@@ -317,22 +438,6 @@ describe('child worktree cleanup keeps commits', () => {
     expect(gitStatus(handle.cwd, ['checkout', '-q', '--detach', main])).toBe(0)
     expect(handle.cleanup()).toEqual({ path: handle.cwd, dirty: false, pruned: true })
     expect(branches(cwd)).toEqual([])
-  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
-
-  test('the report never names the shadow branch it deletes', () => {
-    const { cwd, shadow, handle } = stackedChild()
-    expect(gitStatus(handle.cwd, ['checkout', '-q', '-b', 'zz'])).toBe(0)
-    const head = commitFile(handle.cwd, 'one.txt')
-    const later = git(handle.cwd, [
-      '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
-      'commit-tree', '-p', head, '-m', 'later', 'HEAD^{tree}',
-    ])
-    expect(gitStatus(cwd, ['branch', '-f', 'zz-later', later])).toBe(0)
-    expect(gitStatus(handle.cwd, ['checkout', '-q', '-B', shadow, 'zz-later'])).toBe(0)
-    const report = handle.cleanup()
-    expect(report.pruned).toBe(true)
-    expect(report.commits).toEqual([{ branch: 'zz', count: 1, head, merge: 'git merge zz' }])
-    expect(branches(cwd)).toEqual(['raven/parent'])
   }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('a dirty worktree with commits is kept and reports them', () => {
@@ -365,7 +470,7 @@ describe('child worktree cleanup keeps commits', () => {
     const head = commitFile(busy.cwd, 'one.txt')
     expect(gitStatus(busy.cwd, ['checkout', '-q', '--detach', 'HEAD~1'])).toBe(0)
     expect(busy.cleanup().pruned).toBe(true)
-    expect(git(cwd, ['rev-parse', 'raven/child-busy0000'])).toBe(head)
+    expect(saved(cwd, 'busy0000-1')).toEqual([head])
   }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('an unchanged child is removed after the parent amended the base commit', () => {

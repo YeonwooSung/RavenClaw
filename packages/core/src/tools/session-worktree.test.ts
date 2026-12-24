@@ -246,27 +246,6 @@ describe('session worktree map', () => {
     expect(run(cwd, 'branch', '--list', shadow)).toBe('')
   }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
-  test('remove refuses commits left behind on a detached HEAD', () => {
-    const { sessionId, worktree, shadow } = enterRepo()
-    run(worktree, 'checkout', '-q', '--detach')
-    commit(worktree, 'stray change')
-    run(worktree, 'checkout', '-q', shadow)
-    const blocked = exitSessionWorktree(sessionId, 'remove')
-    expect(blocked.ok).toBe(false)
-    expect(blocked.error).toContain('stray change')
-    expect(existsSync(worktree)).toBe(true)
-  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
-
-  test('remove refuses shadow commits after switching to another branch', () => {
-    const { cwd, sessionId, worktree, shadow } = enterRepo()
-    const head = commit(worktree, 'on shadow')
-    run(worktree, 'checkout', '-q', '-b', 'other', 'HEAD~1')
-    const blocked = exitSessionWorktree(sessionId, 'remove')
-    expect(blocked.ok).toBe(false)
-    expect(blocked.error).toContain('on shadow')
-    expect(run(cwd, 'rev-parse', shadow)).toBe(head)
-  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
-
   test('remove allows an amend or rebase whose result is merged', () => {
     const { cwd, sessionId, worktree, shadow } = enterRepo()
     commit(worktree, 'draft one')
@@ -277,7 +256,99 @@ describe('session worktree map', () => {
     run(worktree, '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
       '-c', 'commit.gpgsign=false', 'rebase', '-q', base)
     run(cwd, 'merge', '--ff-only', shadow)
-    expect(exitSessionWorktree(sessionId, 'remove')).toEqual({ ok: true, cwd })
+    const exited = exitSessionWorktree(sessionId, 'remove')
+    expect(exited).toMatchObject({ ok: true, cwd })
+    expect(exited.saved?.length).toBeGreaterThan(0)
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  // Each case leaves one commit behind, with the current tip held elsewhere.
+  const leftovers: Array<[string, (worktree: string, cwd: string, shadow: string) => void]> = [
+    ['a detached HEAD', (worktree, _cwd, shadow) => {
+      run(worktree, 'checkout', '-q', '--detach')
+      commit(worktree, 'left')
+      run(worktree, 'checkout', '-q', shadow)
+    }],
+    ['a hard reset, as /rewind does', (worktree) => {
+      commit(worktree, 'left')
+      run(worktree, 'reset', '-q', '--hard', 'HEAD~1')
+    }],
+    ['an orphan checkout', (worktree) => {
+      run(worktree, 'checkout', '-q', '--detach')
+      commit(worktree, 'left')
+      run(worktree, 'checkout', '-q', '--orphan', 'pages')
+      commit(worktree, 'pages')
+    }],
+    ['a rebase of another branch', (worktree, cwd) => {
+      run(cwd, 'branch', 'feature')
+      run(worktree, 'checkout', '-q', '--detach')
+      commit(worktree, 'left')
+      run(worktree, 'rebase', '-q', run(cwd, 'rev-parse', 'HEAD'), 'feature')
+    }],
+    ['the shadow branch', (worktree) => {
+      commit(worktree, 'left')
+      run(worktree, 'checkout', '-q', '-b', 'other', 'HEAD~1')
+    }],
+    ['a merged squash', (worktree, cwd, shadow) => {
+      commit(worktree, 'left')
+      run(worktree, 'reset', '-q', '--soft', 'HEAD~1')
+      commit(worktree, 'squashed')
+      run(cwd, 'merge', '-q', '--ff-only', shadow)
+    }],
+  ]
+  for (const [name, leave] of leftovers) {
+    test(`remove saves and names commits left by ${name}`, () => {
+      const { cwd, sessionId, worktree, shadow } = enterRepo()
+      leave(worktree, cwd, shadow)
+      const ref = `refs/raven/saved/${sessionId}/1`
+      expect(exitSessionWorktree(sessionId, 'remove')).toEqual({ ok: true, cwd, saved: [ref] })
+      expect(existsSync(worktree)).toBe(false)
+      expect(run(cwd, 'log', '-1', '--format=%s', ref)).toBe('left')
+    }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+  }
+
+  test('discard saves nothing', () => {
+    const { cwd, sessionId, worktree } = enterRepo()
+    commit(worktree, 'left')
+    run(worktree, 'reset', '-q', '--hard', 'HEAD~1')
+    expect(exitSessionWorktree(sessionId, 'remove', true)).toEqual({ ok: true, cwd })
+    expect(run(cwd, 'for-each-ref', 'refs/raven')).toBe('')
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('remove refuses while another worktree is nested inside, even with discard if that one has work', () => {
+    const cwd = tempDir('ravenclaw-swt-nested-')
+    initWorktreeTestRepo(cwd)
+    writeFileSync(join(cwd, '.gitignore'), '.ravenclaw\n')
+    run(cwd, 'add', '.gitignore')
+    commit(cwd, 'ignore')
+    const sessionId = nextSession()
+    const outer = enterSessionWorktree(sessionId, cwd, 'outer').cwd
+    commit(outer, 'session work')
+    const inner = join(outer, '.ravenclaw', 'worktrees', 'inner')
+    run(outer, 'worktree', 'add', '-q', '--detach', inner)
+    writeFileSync(join(inner, 'scratch.txt'), 'x\n')
+
+    const refuse = (discard?: boolean) => {
+      const blocked = exitSessionWorktree(sessionId, 'remove', discard)
+      expect(blocked.ok).toBe(false)
+      expect(blocked.error).toContain(join('worktrees', 'inner'))
+      expect(existsSync(inner)).toBe(true)
+    }
+    refuse()
+    refuse(true)
+    rmSync(join(inner, 'scratch.txt'))
+    refuse()
+    commit(inner, 'inner work')
+    refuse(true)
+    run(inner, 'branch', 'inner-kept')
+    expect(exitSessionWorktree(sessionId, 'remove', true)).toEqual({ ok: true, cwd })
+    expect(existsSync(outer)).toBe(false)
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('discard ignores a nested worktree that only holds the session commits', () => {
+    const { cwd, sessionId, worktree } = enterRepo()
+    commit(worktree, 'session work')
+    run(worktree, 'worktree', 'add', '-q', '--detach', join(worktree, 'inner'))
+    expect(exitSessionWorktree(sessionId, 'remove', true)).toEqual({ ok: true, cwd })
   }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('remove refuses when the commit check fails', () => {

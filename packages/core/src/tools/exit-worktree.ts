@@ -1,6 +1,6 @@
 import type { Tool, ToolContext } from '../types'
 import { parseWithSchema } from './parse'
-import { exitSessionWorktree, getSessionWorktree, type WorktreeExitAction } from './session-worktree'
+import { exitSessionWorktree, getSessionWorktree, savedRefsSummary, type WorktreeExitAction } from './session-worktree'
 
 export interface ExitWorktreeInput {
   action: WorktreeExitAction
@@ -20,7 +20,7 @@ const inputSchema = {
 export const exitWorktreeTool: Tool<ExitWorktreeInput, string> = {
   name: 'ExitWorktree',
   description:
-    'Leave the session git worktree and restore the original cwd. action keep leaves the worktree on disk; remove deletes it. remove fails unless discard_changes is true when the worktree is dirty or has commits that no other branch holds. No-op if this session is not in a worktree.',
+    'Leave the session git worktree and restore the original cwd. action keep leaves the worktree on disk; remove deletes it. remove fails unless discard_changes is true when the worktree is dirty, its current commits are on no other branch, or another worktree is inside it. No-op if this session is not in a worktree.',
   inputSchema,
   parse(input: unknown) {
     return parseWithSchema<ExitWorktreeInput>(inputSchema, input)
@@ -58,7 +58,14 @@ export const exitWorktreeTool: Tool<ExitWorktreeInput, string> = {
         // worktree is gone; next load can omit job until upsert succeeds
       }
     }
-    return input.action === 'keep' ? 'Left worktree (kept)' : 'Left worktree (removed)'
+    if (input.action === 'keep') return 'Left worktree (kept)'
+    if (!result.saved) return 'Left worktree (removed)'
+    const { refs, inspect } = savedRefsSummary(result.saved)
+    return (
+      'Left worktree (removed)\n' +
+      `Saved commits left behind by reset, amend, rebase or checkout: ${result.saved.length}, as ${refs.join(', ')}. ` +
+      `Look at them with: ${inspect}`
+    )
   },
 }
 

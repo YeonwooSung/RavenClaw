@@ -2339,6 +2339,47 @@ describe('createAgentTool', () => {
     expect(tip).toBe(head)
   }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
+  test('a PersistError from an isolated child names the branch that kept its commits', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'ravenclaw-agent-wt-persist-'))
+    tempDirs.push(cwd)
+    initWorktreeTestRepo(cwd)
+    const store = createMemoryStore()
+    const session = makeSession({ cwd })
+    await store.createSession(session)
+    let broken = false
+    const writer: Tool = {
+      ...stubTool('Write'),
+      async execute(_input, ctx) {
+        spawnSync('git', worktreeTestCommitArgs('--allow-empty', '-m', 'child work'), { cwd: ctx.turn.cwd })
+        broken = true
+        return 'committed'
+      },
+    }
+    const failing = new Proxy(store, {
+      get(target, key) {
+        const value = Reflect.get(target, key)
+        if (typeof value !== 'function') return value
+        return (...args: unknown[]) => {
+          if (broken && key === 'upsertSession') throw new PersistError('unknown', 'disk gone')
+          return value.apply(target, args)
+        }
+      },
+    })
+    const { tool } = createTestAgent({
+      store: failing,
+      provider: createFakeProvider([
+        toolThenStop('w1', 'Write', { path: 'x', content: 'x' }),
+        textThenStop('never'),
+      ]),
+      tools: parentPool().map((item) => (item.name === 'Write' ? writer : item)),
+    })
+    const failure = await tool
+      .execute({ prompt: 'commit', isolation: 'worktree' }, makeCtx(makeTurn(session, { cwd })))
+      .then((text) => new Error(`resolved: ${text}`), (error: unknown) => error as Error)
+    expect(failure).toBeInstanceOf(PersistError)
+    expect(failure.message).toMatch(/^disk gone; child commits kept on branch raven\/child-/)
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
   test('isolation none does not append a worktree line', async () => {
     const store = createMemoryStore()
     const session = makeSession()
