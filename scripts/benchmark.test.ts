@@ -1,8 +1,11 @@
-import { expect, test } from 'bun:test'
+import { expect, setDefaultTimeout, test } from 'bun:test'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { getModelProfile, type Provider } from '../packages/core/src'
 import { fixture, grade, run, tasks } from './benchmark'
+
+// Each case starts processes, which is slow while other suites run.
+setDefaultTimeout(60_000)
 
 test('100 distinct case ids, reject baseline and accept reference per group', () => {
   expect(new Set(tasks().map((t) => t.id)).size).toBe(100)
@@ -18,7 +21,7 @@ test('100 distinct case ids, reject baseline and accept reference per group', ()
       cleanup()
     }
   }
-}, 15000)
+})
 
 for (const group of ['resume', 'context', 'recovery'])
   test(group + ' drives SDK without external model', async () => {

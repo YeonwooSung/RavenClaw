@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -23,6 +23,9 @@ import {
   resumeRuntime,
 } from './engine'
 import { utcDay, type IncludedUsage } from './included-usage'
+
+const TEST_DIR = mkdtempSync(join(tmpdir(), 'raven-test-cwd-'))
+afterAll(() => rmSync(TEST_DIR, { recursive: true, force: true }))
 
 const GATEWAY = 'https://gw.example.com/v1'
 const tempDirs: string[] = []
@@ -125,7 +128,7 @@ describe('included gateway access', () => {
       const access = await resolveIncludedAccess(cfg, { probe })
       const provider = await providerFromConfig(cfg, { probe })
       const session = newSessionRecord({
-        cwd: '/tmp',
+        cwd: TEST_DIR,
         model: cfg.model,
         permissionMode: cfg.permissionMode,
         funding: access.admitted ? 'included' : 'byok',
@@ -148,7 +151,7 @@ describe('included gateway access', () => {
     expect((await resolveIncludedAccess(missing, { probe })).admitted).toBe(false)
     expect((await providerFromConfig(blank, { probe })).id).toBe('anthropic')
     expect(newSessionRecord({
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       model: blank.model,
       permissionMode: blank.permissionMode,
     }).funding).toBe('byok')
@@ -251,7 +254,7 @@ describe('included gateway access', () => {
     const access = await resolveIncludedAccess(cfg, { probe })
     const provider = await providerFromConfig(cfg, { access })
     const session = newSessionRecord({
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       model: cfg.model,
       permissionMode: cfg.permissionMode,
       funding: access.admitted ? 'included' : 'byok',
@@ -350,7 +353,7 @@ describe('included gateway access', () => {
     const access = await resolveIncludedAccess(cfg, { probe })
     const provider = await providerFromConfig(cfg, { probe })
     const session = newSessionRecord({
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       model: cfg.model,
       permissionMode: cfg.permissionMode,
       funding: access.admitted ? 'included' : 'byok',
@@ -369,7 +372,7 @@ describe('included gateway access', () => {
     expect(provider.id).toBe('included-gateway')
     expect(
       newSessionRecord({
-        cwd: '/tmp',
+        cwd: TEST_DIR,
         model: cfg.model,
         permissionMode: cfg.permissionMode,
         funding: 'included',
@@ -601,7 +604,7 @@ describe('included gateway access', () => {
     const store = createMemoryStore()
     const cfg = config({ home, included: includedOn() })
     const session = newSessionRecord({
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       model: cfg.model,
       permissionMode: cfg.permissionMode,
       funding: 'included',
@@ -611,7 +614,7 @@ describe('included gateway access', () => {
       provider: stubProvider(),
       store,
       config: cfg,
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       session,
       funding: 'included',
       async askUser() {
@@ -880,7 +883,7 @@ describe('included gateway access', () => {
       provider: stubProvider(),
       store: createMemoryStore(),
       config: config(),
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       funding: 'included',
       async askUser() {
         return 'deny'
@@ -895,7 +898,7 @@ describe('included gateway access', () => {
       provider: live,
       store: createMemoryStore(),
       config: config(),
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       funding: 'included',
       async askUser() {
         return 'deny'
@@ -911,7 +914,7 @@ describe('included gateway access', () => {
   test('openEngine releases the session lock when later setup throws', async () => {
     const store = createMemoryStore()
     const session = newSessionRecord({
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       model: 'dummy',
       permissionMode: 'default',
       funding: 'byok',
@@ -922,7 +925,7 @@ describe('included gateway access', () => {
         provider: stubProvider(),
         store,
         config: { ...config(), jsonSchema: 'not-json' },
-        cwd: '/tmp',
+        cwd: TEST_DIR,
         session,
         lockHolderId: 'holder-a',
         lockHolderName: 'exec',
@@ -948,7 +951,7 @@ describe('included gateway access', () => {
         provider,
         store: createMemoryStore(),
         config: { ...config(), jsonSchema: JSON.stringify(jsonSchema) },
-        cwd: '/tmp',
+        cwd: TEST_DIR,
         async askUser() {
           return 'deny'
         },

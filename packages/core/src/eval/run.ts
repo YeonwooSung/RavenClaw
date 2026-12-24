@@ -71,9 +71,21 @@ type EvalCase = {
   expect: EvalExpect
 }
 
+/** The project folder of the sessions whose fixture does not need one of its own. */
+let evalCwd = ''
+
 export async function runEvalDir(dir: string): Promise<void> {
   const names = listFixtureNames(dir)
   if (names.length === 0) throw new Error(`no eval fixtures in ${dir}`)
+  evalCwd = mkdtempSync(join(tmpdir(), 'raven-eval-'))
+  try {
+    await runFixtures(dir, names)
+  } finally {
+    rmSync(evalCwd, { recursive: true, force: true })
+  }
+}
+
+async function runFixtures(dir: string, names: string[]): Promise<void> {
   for (const name of names) {
     const spec = readCase(join(dir, name, 'case.json'))
     if (name === 'pending-ask-persist') {
@@ -2449,7 +2461,7 @@ function makeSession(over: Partial<SessionRecord> = {}): SessionRecord {
     id: 'sess_eval_pending_ask',
     createdAt: 1,
     updatedAt: 1,
-    cwd: '/tmp',
+    cwd: evalCwd,
     model: 'dummy',
     permissionMode: 'default',
     compactGeneration: 0,

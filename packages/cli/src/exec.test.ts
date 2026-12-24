@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -37,6 +37,9 @@ import {
 import { execExitCode, runExec } from './exec'
 import { createRootTools, createSessionTools, openEngine } from './engine'
 
+const TEST_DIR = mkdtempSync(join(tmpdir(), 'raven-test-cwd-'))
+afterAll(() => rmSync(TEST_DIR, { recursive: true, force: true }))
+
 function defaultModel(id = 'dummy'): ModelProfile {
   return {
     id,
@@ -55,7 +58,7 @@ function makeSession(over: Partial<SessionRecord> = {}): SessionRecord {
     id: 'sess_exec',
     createdAt: 1,
     updatedAt: 1,
-    cwd: '/tmp',
+    cwd: TEST_DIR,
     model: 'dummy',
     permissionMode: 'dontAsk',
     compactGeneration: 0,
@@ -281,7 +284,7 @@ describe('createRootTools', () => {
       async askUser() {
         return 'deny'
       },
-    }), makeFilterTurn('/tmp')).map((tool) => tool.name)
+    }), makeFilterTurn(TEST_DIR)).map((tool) => tool.name)
     expect(filtered).toContain('ToolSearch')
     expect(filtered).toContain('ToolCall')
     expect(filtered).toContain('Memory')
@@ -307,7 +310,7 @@ describe('createRootTools', () => {
     })
     expect(tools.map((tool) => tool.name)).not.toContain('ToolSearch')
     expect(tools.map((tool) => tool.name)).not.toContain('ToolCall')
-    const filtered = filterToolsForTurn(tools, makeFilterTurn('/tmp')).map((tool) => tool.name)
+    const filtered = filterToolsForTurn(tools, makeFilterTurn(TEST_DIR)).map((tool) => tool.name)
     expect(filtered).toContain('Fetch')
     expect(filtered).toContain('WebSearch')
     expect(filtered).not.toContain('ToolSearch')
@@ -353,7 +356,7 @@ describe('createRootTools', () => {
     expect(names.at(-1)).toBe('mcp_ping')
     expect(names.indexOf('mcp_ping')).toBeGreaterThan(names.indexOf('Agent'))
 
-    const turn = makeFilterTurn('/tmp')
+    const turn = makeFilterTurn(TEST_DIR)
     const sessionTools = createSessionTools({
       store,
       provider: createFakeProvider([]),
@@ -391,7 +394,7 @@ describe('createRootTools', () => {
     const unhostedAsk = unhosted.find((tool) => tool.name === 'AskUser')
     expect(unhostedAsk).toBeDefined()
     expect(unhostedAsk?.isEnabled?.()).toBe(false)
-    expect(filterToolsForTurn(unhosted, makeFilterTurn('/tmp')).map((tool) => tool.name)).not.toContain(
+    expect(filterToolsForTurn(unhosted, makeFilterTurn(TEST_DIR)).map((tool) => tool.name)).not.toContain(
       'AskUser',
     )
 
@@ -401,7 +404,7 @@ describe('createRootTools', () => {
     })
     const hostedAsk = hosted.find((tool) => tool.name === 'AskUser')
     expect(hostedAsk?.isEnabled?.()).toBe(true)
-    expect(filterToolsForTurn(hosted, makeFilterTurn('/tmp')).map((tool) => tool.name)).toContain(
+    expect(filterToolsForTurn(hosted, makeFilterTurn(TEST_DIR)).map((tool) => tool.name)).toContain(
       'AskUser',
     )
   })
@@ -559,7 +562,7 @@ describe('runExec', () => {
 function testResolvedConfig(): ResolvedConfig {
   return {
     ...defaultConfig(),
-    home: '/tmp',
+    home: TEST_DIR,
     env: { ANTHROPIC_API_KEY: 'sk-test' },
     profile: defaultModel('anthropic/claude-sonnet-4'),
   }
@@ -573,7 +576,7 @@ describe('openEngine', () => {
       provider: createFakeProvider([]),
       store,
       config: testResolvedConfig(),
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       async askUser() {
         return 'deny'
       },
@@ -583,7 +586,7 @@ describe('openEngine', () => {
       },
     })
     expect(spawned).toBe(0)
-    expect(engine.session.cwd).toBe('/tmp')
+    expect(engine.session.cwd).toBe(TEST_DIR)
   })
 
   test('explicit tools: [] is a text-only turn and does not spawn MCP', async () => {
@@ -602,7 +605,7 @@ describe('openEngine', () => {
         ...testResolvedConfig(),
         mcp: { servers: [{ name: 'echo', command: 'false' }] },
       },
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       tools: [],
       maxRounds: 1,
       async askUser() {
@@ -634,7 +637,7 @@ describe('openEngine', () => {
       provider,
       store,
       config: testResolvedConfig(),
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       verifyOnStop: true,
       maxRounds: 1,
       async askUser() {
@@ -663,7 +666,7 @@ describe('openEngine', () => {
       provider,
       store,
       config: testResolvedConfig(),
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       askUserHost: true,
       maxRounds: 1,
       async askUser() {

@@ -1,4 +1,7 @@
-import { describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   CostTracker,
   createMemoryStore,
@@ -14,6 +17,9 @@ import {
   type TokenUsage,
 } from '@ravenclaw/core'
 import { formatCostNotice, formatIncludedCap } from './cost-format'
+
+const TEST_DIR = mkdtempSync(join(tmpdir(), 'raven-test-cwd-'))
+afterAll(() => rmSync(TEST_DIR, { recursive: true, force: true }))
 
 function usage(over: Partial<TokenUsage> = {}): TokenUsage {
   return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, ...over }
@@ -42,7 +48,7 @@ function session(over: Partial<SessionRecord> = {}): SessionRecord {
     id: 's1',
     createdAt: 1,
     updatedAt: 1,
-    cwd: '/tmp',
+    cwd: TEST_DIR,
     model: 'test',
     permissionMode: 'default',
     compactGeneration: 0,

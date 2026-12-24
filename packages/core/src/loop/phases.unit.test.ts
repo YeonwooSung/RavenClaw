@@ -1,5 +1,5 @@
 import { Verification } from './verification'
-import { afterEach, describe, expect, spyOn, test } from 'bun:test'
+import { afterAll, afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -25,6 +25,9 @@ import {
   runToolRound,
   type LoopState,
 } from './phases'
+
+const TEST_DIR = mkdtempSync(join(tmpdir(), 'raven-test-cwd-'))
+afterAll(() => rmSync(TEST_DIR, { recursive: true, force: true }))
 
 const tempDirs: string[] = []
 
@@ -153,7 +156,7 @@ function turn(over: Partial<Turn> = {}): Turn {
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     compactGeneration: 0,
     funding: 'byok',
-    cwd: '/tmp',
+    cwd: TEST_DIR,
     model: 'dummy',
     readFiles: new Set(),
     ...over,
@@ -337,7 +340,7 @@ describe('persistAssistantOnce', () => {
       id: 's1',
       createdAt: 1,
       updatedAt: 1,
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       model: 'dummy',
       permissionMode: 'default',
       compactGeneration: 0,
@@ -366,7 +369,7 @@ describe('persistAssistantOnce', () => {
       id: 's1',
       createdAt: 1,
       updatedAt: 1,
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       model: 'dummy',
       permissionMode: 'default',
       compactGeneration: 0,
@@ -389,7 +392,7 @@ describe('persistResultsWithRetry', () => {
       id: 's1',
       createdAt: 1,
       updatedAt: 1,
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       model: 'dummy',
       permissionMode: 'default',
       compactGeneration: 0,
@@ -440,7 +443,7 @@ describe('persistResultsWithRetry', () => {
       id: 's1',
       createdAt: 1,
       updatedAt: 1,
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       model: 'dummy',
       permissionMode: 'default',
       compactGeneration: 0,
@@ -546,7 +549,7 @@ describe('runToolRound live drain', () => {
       id: 's1',
       createdAt: 1,
       updatedAt: 1,
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       model: 'dummy',
       permissionMode: 'default',
       compactGeneration: 0,

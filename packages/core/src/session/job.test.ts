@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -15,6 +15,9 @@ import {
   stampCheckpoint,
   stampTodoSnapshot,
 } from './job'
+
+const TEST_DIR = mkdtempSync(join(tmpdir(), 'raven-test-cwd-'))
+afterAll(() => rmSync(TEST_DIR, { recursive: true, force: true }))
 
 const tempDirs: string[] = []
 const sessionIds: string[] = []
@@ -84,7 +87,7 @@ function sessionRecord(over: Partial<SessionRecord> = {}): SessionRecord {
     id: 'sess_job_flag',
     createdAt: 1,
     updatedAt: 1,
-    cwd: '/tmp',
+    cwd: TEST_DIR,
     model: 'dummy',
     permissionMode: 'default',
     compactGeneration: 0,
@@ -138,7 +141,7 @@ describe('maybeCommitJob', () => {
     expect(entered.ok).toBe(true)
     const job = entered.job!
     writeFileSync(join(job.worktreePath, 'note.txt'), 'hello\n')
-    const result = maybeCommitJob({ job, turnId: 'turnpath01', cwd: '/tmp' })
+    const result = maybeCommitJob({ job, turnId: 'turnpath01', cwd: TEST_DIR })
     expect(result.committed).toBe(true)
     expect(result.sha).toBe(git(job.worktreePath, ['rev-parse', 'HEAD']))
     expect(git(job.worktreePath, ['log', '-1', '--pretty=%s'])).toBe('raven: turn turnpath')
@@ -248,7 +251,7 @@ describe('stampCheckpoint', () => {
       blocks: [{ type: 'text', text: 'ok' }],
       createdAt: 1,
     }
-    stampCheckpoint(message, job, undefined, '/tmp')
+    stampCheckpoint(message, job, undefined, TEST_DIR)
     expect(message.checkpoint?.commitSha).toBe(git(job.worktreePath, ['rev-parse', 'HEAD']))
     expect(message.checkpoint?.dirty).toBe(false)
   })
@@ -315,7 +318,7 @@ describe('openDraftPr', () => {
     const calls: string[][] = []
     const out = openDraftPr({
       job: undefined as never,
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       gh: (args) => {
         calls.push(args)
         return { ok: true, stdout: '', stderr: '' }

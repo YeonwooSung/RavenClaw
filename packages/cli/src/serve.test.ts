@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -32,6 +32,9 @@ import {
   type ServeRequestContext,
 } from './serve'
 import { decodeContinuationToken, encodeContinuationToken } from './serve-stream-protocol'
+
+const TEST_DIR = mkdtempSync(join(tmpdir(), 'raven-test-cwd-'))
+afterAll(() => rmSync(TEST_DIR, { recursive: true, force: true }))
 
 describe('parseListen', () => {
   test('defaults to loopback 8787', () => {
@@ -230,7 +233,7 @@ function snapshotSession(over: Partial<SessionRecord> = {}): SessionRecord {
     id: 's1',
     createdAt: 1,
     updatedAt: 1,
-    cwd: '/tmp',
+    cwd: TEST_DIR,
     model: 'dummy',
     permissionMode: 'default',
     compactGeneration: 0,
@@ -328,7 +331,7 @@ async function makeServeCtx(secret = ''): Promise<ServeRequestContext & {
           id: engine.session.id,
           createdAt: 1,
           updatedAt: 1,
-          cwd: '/tmp',
+          cwd: TEST_DIR,
           model: 'dummy',
           permissionMode: 'default' as const,
           compactGeneration: 0,
@@ -935,7 +938,7 @@ describe('handleServeRequest', () => {
       id: 'child_cancel',
       createdAt: 1,
       updatedAt: 1,
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       model: 'dummy',
       permissionMode: 'default',
       compactGeneration: 0,
@@ -1012,7 +1015,7 @@ describe('handleServeRequest', () => {
       id: 'child_stale',
       createdAt: 1,
       updatedAt: 1,
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       model: 'dummy',
       permissionMode: 'default',
       compactGeneration: 0,
@@ -1048,7 +1051,7 @@ describe('handleServeRequest', () => {
       id: 'child_cached',
       createdAt: 1,
       updatedAt: 1,
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       model: 'dummy',
       permissionMode: 'default',
       compactGeneration: 0,
@@ -1870,7 +1873,7 @@ describe('handleServeRequest', () => {
       id: 'child_snap',
       createdAt: 1,
       updatedAt: 1,
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       model: 'dummy',
       permissionMode: 'default',
       compactGeneration: 0,
@@ -1882,7 +1885,7 @@ describe('handleServeRequest', () => {
       id: 'grand_snap',
       createdAt: 1,
       updatedAt: 1,
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       model: 'dummy',
       permissionMode: 'default',
       compactGeneration: 0,
@@ -2068,7 +2071,7 @@ describe('handleServeRequest', () => {
       id: 'child',
       createdAt: 1,
       updatedAt: 1,
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       model: 'dummy',
       permissionMode: 'default',
       compactGeneration: 0,

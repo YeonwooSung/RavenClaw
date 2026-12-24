@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -24,6 +24,9 @@ import {
   type McpChild,
   type McpSpawnFn,
 } from './mcp'
+
+const TEST_DIR = mkdtempSync(join(tmpdir(), 'raven-test-cwd-'))
+afterAll(() => rmSync(TEST_DIR, { recursive: true, force: true }))
 
 function line(message: unknown): string {
   return `${JSON.stringify(message)}\n`
@@ -386,7 +389,7 @@ function defaultModel(id = 'dummy'): ModelProfile {
 function testResolvedConfig(): ResolvedConfig {
   return {
     ...defaultConfig(),
-    home: '/tmp',
+    home: TEST_DIR,
     env: { ANTHROPIC_API_KEY: 'sk-test' },
     profile: defaultModel('anthropic/claude-sonnet-4'),
   }
@@ -443,7 +446,7 @@ describe('openEngine MCP fail-open', () => {
           ],
         },
       },
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       async askUser(event) {
         asks.push({ tool: event.tool })
         return 'deny'
@@ -453,7 +456,7 @@ describe('openEngine MCP fail-open', () => {
         return child
       },
     })
-    expect(engine.session.cwd).toBe('/tmp')
+    expect(engine.session.cwd).toBe(TEST_DIR)
     expect(mcpErrors).toEqual([{ name: 'broken', message: 'ENOENT nope' }])
 
     const gen = engine.submitMessage('ping')

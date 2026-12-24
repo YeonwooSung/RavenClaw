@@ -1,4 +1,7 @@
-import { describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { CompactPolicy, Message, ModelProfile, Turn } from '../types'
 import {
   estimateTokens,
@@ -7,6 +10,9 @@ import {
   shouldEnterGrace,
   suffixGraceNotice,
 } from './budget'
+
+const TEST_DIR = mkdtempSync(join(tmpdir(), 'raven-test-cwd-'))
+afterAll(() => rmSync(TEST_DIR, { recursive: true, force: true }))
 
 function model(over: Partial<ModelProfile> = {}): ModelProfile {
   return {
@@ -52,7 +58,7 @@ function turn(over: Partial<Turn> = {}): Turn {
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     compactGeneration: 0,
     funding: 'byok',
-    cwd: '/tmp',
+    cwd: TEST_DIR,
     model: 'dummy',
     readFiles: new Set(),
     ...over,

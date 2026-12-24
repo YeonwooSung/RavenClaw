@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   defaultCompactPolicy,
   defaultConfig,
@@ -13,6 +16,9 @@ import {
   providerKindFromModelId,
   tryBuildAuxProvider,
 } from './aux'
+
+const TEST_DIR = mkdtempSync(join(tmpdir(), 'raven-test-cwd-'))
+afterAll(() => rmSync(TEST_DIR, { recursive: true, force: true }))
 
 const originalFetch = globalThis.fetch
 
@@ -53,7 +59,7 @@ function config(over: Partial<ResolvedConfig> = {}): ResolvedConfig {
   return {
     ...defaultConfig(),
     profile: profile(),
-    home: '/tmp',
+    home: TEST_DIR,
     env: { ANTHROPIC_API_KEY: 'sk-ant' },
     ...over,
   }

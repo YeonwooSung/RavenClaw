@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -26,6 +26,9 @@ import { applyPatchTool } from '../tools/apply-patch'
 import { editTool } from '../tools/edit'
 import { readTool } from '../tools/read'
 import { writeTool } from '../tools/write'
+
+const TEST_DIR = mkdtempSync(join(tmpdir(), 'raven-test-cwd-'))
+afterAll(() => rmSync(TEST_DIR, { recursive: true, force: true }))
 
 function defaultModel(): ModelProfile {
   return {
@@ -61,7 +64,7 @@ function makeSession(over: Partial<SessionRecord> = {}): SessionRecord {
     id: 'sess_perm',
     createdAt: 1,
     updatedAt: 1,
-    cwd: '/tmp',
+    cwd: TEST_DIR,
     model: 'dummy',
     permissionMode: 'default',
     compactGeneration: 0,

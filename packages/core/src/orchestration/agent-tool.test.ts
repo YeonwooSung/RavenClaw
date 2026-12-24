@@ -1,5 +1,5 @@
 import { Verification } from '../loop/verification'
-import { afterEach, describe, expect, spyOn, test } from 'bun:test'
+import { afterAll, afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -49,6 +49,9 @@ import {
   worktreeTestCommitArgs,
 } from '../tools/worktree.test-helper'
 
+const TEST_DIR = mkdtempSync(join(tmpdir(), 'raven-test-cwd-'))
+afterAll(() => rmSync(TEST_DIR, { recursive: true, force: true }))
+
 const RESULT_BOUND = 32_000
 const tempDirs: string[] = []
 
@@ -93,7 +96,7 @@ function makeSession(over: Partial<SessionRecord> = {}): SessionRecord {
     id: 'sess_parent',
     createdAt: 1,
     updatedAt: 1,
-    cwd: '/tmp',
+    cwd: TEST_DIR,
     model: 'dummy',
     permissionMode: 'default',
     compactGeneration: 0,

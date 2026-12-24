@@ -1,9 +1,12 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { bootCli, openNewSession, resumeRuntime, type CliRuntime } from './engine'
 import { dispatchSharedSlash, type SlashHost } from './slash/dispatch'
+
+const TEST_DIR = mkdtempSync(join(tmpdir(), 'raven-test-cwd-'))
+afterAll(() => rmSync(TEST_DIR, { recursive: true, force: true }))
 
 const tempDirs: string[] = []
 const savedHome = process.env.RAVENCLAW_HOME
@@ -83,7 +86,7 @@ async function submit(runtime: CliRuntime, text: string): Promise<void> {
 describe('cross-kind /model survives new sessions and resume', () => {
   test('/model updates runtime.provider and config.provider', async () => {
     anthropicHome()
-    let runtime = await bootCli({ flags: {}, cwd: '/tmp' })
+    let runtime = await bootCli({ flags: {}, cwd: TEST_DIR })
     try {
       expect(runtime.provider.id).toBe('anthropic')
       const h = host(() => runtime)
@@ -99,7 +102,7 @@ describe('cross-kind /model survives new sessions and resume', () => {
 
   test('/model cross-kind then /new sends the new session to the resolved-kind provider', async () => {
     anthropicHome()
-    let runtime = await bootCli({ flags: {}, cwd: '/tmp' })
+    let runtime = await bootCli({ flags: {}, cwd: TEST_DIR })
     try {
       const h = host(() => runtime)
       await dispatchSharedSlash({ type: 'command', name: 'model', arg: 'ollama/qwen' }, h)
@@ -120,7 +123,7 @@ describe('cross-kind /model survives new sessions and resume', () => {
 
   test('resume of a session whose model kind differs from config.provider uses that kind', async () => {
     anthropicHome()
-    let runtime = await bootCli({ flags: {}, cwd: '/tmp' })
+    let runtime = await bootCli({ flags: {}, cwd: TEST_DIR })
     try {
       const h = host(() => runtime)
       await dispatchSharedSlash({ type: 'command', name: 'model', arg: 'ollama/qwen' }, h)
@@ -143,7 +146,7 @@ describe('cross-kind /model survives new sessions and resume', () => {
 
   test('unprefixed /model back to the live kind restores config.provider before /new', async () => {
     makeHome('ANTHROPIC_API_KEY=sk-ant\n', ['provider: ollama', 'model: qwen3:8b'])
-    let runtime = await bootCli({ flags: {}, cwd: '/tmp' })
+    let runtime = await bootCli({ flags: {}, cwd: TEST_DIR })
     try {
       const h = host(() => runtime)
       await dispatchSharedSlash({ type: 'command', name: 'model', arg: 'claude-opus-5' }, h)
@@ -171,7 +174,7 @@ describe('cross-kind /model survives new sessions and resume', () => {
       'provider: vllm',
       'model: openai/gpt-oss-120b',
     ])
-    let runtime = await bootCli({ flags: {}, cwd: '/tmp' })
+    let runtime = await bootCli({ flags: {}, cwd: TEST_DIR })
     try {
       const live = runtime.provider
       expect(live.id).toBe('vllm')

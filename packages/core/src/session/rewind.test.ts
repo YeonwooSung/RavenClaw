@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -27,6 +27,12 @@ import {
   rewindToCheckpoint,
 } from './rewind'
 import { createSqliteStore } from './sqlite-store'
+
+// Many tests start dozens of git processes, which is slow while other suites run.
+setDefaultTimeout(60_000)
+
+const TEST_DIR = mkdtempSync(join(tmpdir(), 'raven-test-cwd-'))
+afterAll(() => rmSync(TEST_DIR, { recursive: true, force: true }))
 
 function user(id: string, text: string, createdAt: number): Message {
   return { id, role: 'user', blocks: [{ type: 'text', text }], createdAt }
@@ -235,7 +241,7 @@ describe('rewindLastTurn todo restore', () => {
       id: 'sess_todo',
       createdAt: 1,
       updatedAt: 1,
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       model: 'dummy',
       permissionMode: 'default',
       compactGeneration: 0,
@@ -583,7 +589,7 @@ describe('rewindToCheckpoint', () => {
       id: 'sess_rewind_job',
       createdAt: 1,
       updatedAt: 1,
-      cwd: '/tmp',
+      cwd: TEST_DIR,
       model: 'dummy',
       permissionMode: 'default',
       compactGeneration: 0,

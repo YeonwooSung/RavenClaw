@@ -1,0 +1,3 @@
+# Only for `bun test`. `raven` never reads a bunfig.toml.
+[test]
+preload = ["../../scripts/test-home.ts"]

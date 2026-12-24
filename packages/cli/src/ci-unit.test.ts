@@ -1,10 +1,58 @@
 import { describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const scriptPath = join(import.meta.dir, '../../..', 'scripts/ci-unit.sh')
+
+describe('test home', () => {
+  const root = join(import.meta.dir, '../../..')
+  const packages = readdirSync(join(root, 'packages')).filter((name) => existsSync(join(root, 'packages', name, 'package.json')))
+
+  test('the root and every package load the preload, and no package publishes it', () => {
+    expect(packages.length).toBeGreaterThan(5)
+    for (const dir of ['.', ...packages.map((name) => `packages/${name}`)]) {
+      const { test: options } = Bun.TOML.parse(readFileSync(join(root, dir, 'bunfig.toml'), 'utf8')) as { test: { preload: string[] } }
+      expect({ dir, preload: options.preload.map((path) => join(root, dir, path)) }).toEqual({ dir, preload: [join(root, 'scripts/test-home.ts')] })
+      const { files, private: isPrivate } = JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8')) as { files?: string[]; private?: boolean }
+      if (isPrivate !== true) expect(files?.every((name) => name === 'src' || name === 'bin')).toBe(true)
+    }
+  })
+
+  test.each(['.', 'packages/core', 'packages/cli'])('bun test in %s uses a temporary home and removes only that', (dir) => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'ravenclaw-canary-')))
+    try {
+      const home = join(base, 'real-home')
+      const tmp = join(base, 'tmp')
+      mkdirSync(home)
+      mkdirSync(tmp)
+      writeFileSync(join(tmp, 'keep'), '')
+      const probe = join(base, 'probe.test.ts')
+      writeFileSync(probe, `import { expect, test } from 'bun:test'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+test('probe', () => {
+  mkdirSync(homedir() + '/.ravenclaw')
+  writeFileSync(${JSON.stringify(join(base, 'seen'))}, JSON.stringify([homedir(), process.env.HOME, process.env.RAVENCLAW_HOME]))
+  delete process.env.HOME
+  expect(homedir()).not.toBe(${JSON.stringify(home)})
+})
+`)
+      const ran = spawnSync(process.execPath, ['test', probe], {
+        cwd: join(root, dir), encoding: 'utf8', env: { ...process.env, HOME: home, RAVENCLAW_HOME: join(home, '.ravenclaw'), TMPDIR: tmp },
+      })
+      expect(ran.stderr).toContain('1 pass')
+      const [found, homeEnv, ravenHome] = JSON.parse(readFileSync(join(base, 'seen'), 'utf8')) as string[]
+      expect(found).toStartWith(tmp)
+      expect([homeEnv, ravenHome]).toEqual([found!, join(found!, '.ravenclaw')])
+      expect(readdirSync(home)).toEqual([])
+      expect(readdirSync(tmp)).toEqual(['keep'])
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  }, 20_000)
+})
 
 describe('ci-unit.sh', () => {
   const text = readFileSync(scriptPath, 'utf8')

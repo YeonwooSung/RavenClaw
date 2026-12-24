@@ -1,5 +1,5 @@
 import { Verification } from '../loop/verification'
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -21,6 +21,9 @@ import type {
 import { writeTool } from '../tools/write'
 import { clearLastRequestAt, markLastRequestAt } from './last-request'
 import { defaultCompactPolicy } from './policy'
+
+const TEST_DIR = mkdtempSync(join(tmpdir(), 'raven-test-cwd-'))
+afterAll(() => rmSync(TEST_DIR, { recursive: true, force: true }))
 
 const tempDirs: string[] = []
 
@@ -54,7 +57,7 @@ function session(): SessionRecord {
     id: 's1',
     createdAt: 1,
     updatedAt: 1,
-    cwd: '/tmp',
+    cwd: TEST_DIR,
     model: 'test',
     permissionMode: 'default',
     compactGeneration: 0,
