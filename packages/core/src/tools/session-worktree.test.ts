@@ -284,9 +284,12 @@ describe('session worktree map', () => {
       commit(worktree, 'left')
       run(worktree, 'rebase', '-q', run(cwd, 'rev-parse', 'HEAD'), 'feature')
     }],
-    ['the shadow branch', (worktree) => {
-      commit(worktree, 'left')
-      run(worktree, 'checkout', '-q', '-b', 'other', 'HEAD~1')
+    ['a reset after the branch was moved from outside', (worktree, cwd, shadow) => {
+      const base = run(worktree, 'rev-parse', 'HEAD')
+      const moved = run(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+        'commit-tree', '-p', base, '-m', 'left', 'HEAD^{tree}')
+      run(cwd, 'update-ref', `refs/heads/${shadow}`, moved)
+      run(worktree, 'reset', '-q', '--hard', base)
     }],
     ['a merged squash', (worktree, cwd, shadow) => {
       commit(worktree, 'left')
@@ -305,6 +308,38 @@ describe('session worktree map', () => {
       expect(run(cwd, 'log', '-1', '--format=%s', ref)).toBe('left')
     }, GIT_WORKTREE_TEST_TIMEOUT_MS)
   }
+
+  const awayFromShadow: Array<[string, string[]]> = [
+    ['another branch', ['-b', 'other', 'HEAD~1']],
+    ['a detached commit', ['--detach', 'HEAD~1']],
+  ]
+  for (const [name, checkout] of awayFromShadow) {
+    test(`remove refuses commits only the shadow branch holds while on ${name}`, () => {
+      const { cwd, sessionId, worktree, shadow } = enterRepo()
+      const head = commit(worktree, 'on shadow')
+      run(worktree, 'checkout', '-q', ...checkout)
+      const blocked = exitSessionWorktree(sessionId, 'remove')
+      expect(blocked.ok).toBe(false)
+      expect(blocked.error).toContain('1 commit ')
+      expect(blocked.error).toContain('on shadow')
+      expect(blocked.error).toContain(`git branch <name> ${head.slice(0, 12)}`)
+      expect(run(cwd, 'rev-parse', shadow)).toBe(head)
+      expect(run(cwd, 'for-each-ref', 'refs/raven')).toBe('')
+      expect(exitSessionWorktree(sessionId, 'remove', true)).toEqual({ ok: true, cwd })
+      expect(run(cwd, 'branch', '--list', shadow)).toBe('')
+    }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+  }
+
+  test('remove names both the shadow commits and the detached tip', () => {
+    const { sessionId, worktree } = enterRepo()
+    commit(worktree, 'on shadow')
+    run(worktree, 'checkout', '-q', '--detach', 'HEAD~1')
+    commit(worktree, 'on detached')
+    const blocked = exitSessionWorktree(sessionId, 'remove')
+    expect(blocked.error).toContain('2 commits')
+    expect(blocked.error).toContain('on shadow')
+    expect(blocked.error).toContain('on detached')
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('discard saves nothing', () => {
     const { cwd, sessionId, worktree } = enterRepo()

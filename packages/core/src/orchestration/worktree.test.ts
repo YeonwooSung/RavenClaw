@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SessionJob } from '../types'
@@ -341,6 +341,56 @@ describe('child worktree cleanup keeps commits', () => {
       commits: [{ branch: 'copy', count: 1, head, merge: 'git merge copy' }],
     })
     expect(branches(cwd)).toEqual(['raven/parent'])
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('an unused shadow branch is deleted after an orphan checkout', () => {
+    const { cwd, shadow, handle } = stackedChild()
+    expect(gitStatus(handle.cwd, ['checkout', '-q', '--detach'])).toBe(0)
+    const left = commitFile(handle.cwd, 'one.txt')
+    expect(gitStatus(handle.cwd, ['checkout', '-q', '--orphan', 'pages'])).toBe(0)
+    expect(gitStatus(handle.cwd, worktreeTestCommitArgs('-m', 'pages'))).toBe(0)
+    const report = handle.cleanup()
+    expect(report.leftoverBranch).toBeUndefined()
+    expect(report.leftBehind?.refs).toEqual([SAVED_1])
+    expect(saved(cwd)).toEqual([left])
+    expect(branches(cwd)).not.toContain(shadow)
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('a shadow branch a copy holds is deleted after moving back to the base', () => {
+    const { cwd, shadow, handle } = stackedChild()
+    commitFile(handle.cwd, 'one.txt')
+    expect(gitStatus(handle.cwd, ['branch', 'copy'])).toBe(0)
+    expect(gitStatus(handle.cwd, ['checkout', '-q', '--detach'])).toBe(0)
+    const left = commitFile(handle.cwd, 'two.txt')
+    expect(gitStatus(handle.cwd, ['checkout', '-q', '--detach', 'HEAD~2'])).toBe(0)
+    const report = handle.cleanup()
+    expect(report.leftoverBranch).toBeUndefined()
+    expect(report.leftBehind?.refs).toEqual([SAVED_1])
+    expect(saved(cwd)).toEqual([left])
+    expect(branches(cwd)).not.toContain(shadow)
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('a reflog entry whose object is gone is ignored', () => {
+    const { handle } = detachedChild()
+    const log = git(handle.cwd, ['rev-parse', '--path-format=absolute', '--git-path', 'logs/HEAD'])
+    const head = git(handle.cwd, ['rev-parse', 'HEAD'])
+    const gone = 'deadbeef'.repeat(5)
+    appendFileSync(log, `${head} ${gone} T <t@e> 1 +0000\treset: x\n${gone} ${head} T <t@e> 2 +0000\treset: y\n`)
+    expect(handle.cleanup()).toEqual({ path: handle.cwd, dirty: false, pruned: true })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('a very long orphaned history is still checked and kept', () => {
+    const { cwd, handle } = detachedChild()
+    const stream = Array.from({ length: 30_000 }, (_, i) =>
+      `commit refs/heads/big\nmark :${i + 1}\ncommitter T <t@e> ${1_700_000_000 + i} +0000\ndata 1\nx\n`).join('')
+    const imported = spawnSync('git', ['fast-import', '--quiet'], { cwd, input: stream, env: gitSpawnEnv() })
+    expect(imported.status).toBe(0)
+    const head = git(cwd, ['rev-parse', 'big'])
+    expect(gitStatus(handle.cwd, ['checkout', '-q', '--detach', head])).toBe(0)
+    expect(gitStatus(cwd, ['branch', '-D', 'big'])).toBe(0)
+    const report = handle.cleanup()
+    expect(report.pruned).toBe(true)
+    expect(report.commits?.[0]).toMatchObject({ branch: 'raven/child-abcdef12', count: 30_000, head })
   }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
   test('a taken branch name moves on to the next suffix', () => {

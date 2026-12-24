@@ -131,7 +131,7 @@ interface ChildCleanup {
 function cleanupChildWorktree(child: ChildCleanup): WorktreeCleanupReport {
   const { toplevel, worktreePath, baseSha, shadow } = child
   const dirty = isWorktreeDirty(worktreePath)
-  const work = inspectWorktree(worktreePath, { known: [baseSha], doomedBranch: shadow, keepDoomed: true })
+  const work = inspectWorktree(worktreePath, { known: [baseSha], doomedBranch: shadow })
   const kept = (note?: string): WorktreeCleanupReport => {
     const left = work?.leftBehind.length ?? 0
     return {
@@ -163,8 +163,8 @@ function cleanupChildWorktree(child: ChildCleanup): WorktreeCleanupReport {
   const saved = saveCommits(toplevel, child.childSessionId, work.leftBehind)
   if (!saved) return kept('could not save commits the child left behind; worktree kept')
 
-  const keepShadow = onShadow || work.keepTip !== undefined
-  const refs = [...(work.keepTip !== undefined && shadow !== undefined ? [shadow] : []), ...saved]
+  const keepShadow = onShadow || work.branchTip !== undefined
+  const refs = [...(work.branchTip !== undefined && shadow !== undefined ? [shadow] : []), ...saved]
   const extras = {
     ...(shadow !== undefined && keepShadow ? { leftoverBranch: shadow } : {}),
     ...commitsField(child, work, branch),

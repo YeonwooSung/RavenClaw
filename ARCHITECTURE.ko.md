@@ -419,7 +419,7 @@ CLI `createRootTools` (`packages/cli/src/engine.ts`)가 실제로 조립하는 �
 | `SessionSearch` | FTS5 |
 | `Memory` | leftover-ask. SDK에 있다. docker(+image)이고 파일이 `turn.cwd` 안이면 WorkspaceFs exec (`stat`/`readFile`, `mkdir`, `tee`+stdin); 실패는 `Memory failed:`(호스트 `writeFileSync` 없음). `projectCwd`가 cwd 밖인 docker는 `Memory failed: outside workspace`, exec 없음. omit/local/이미지 없는 docker는 호스트 `node:fs`(`projectCwd` 사이드카 포함). 턴 abort는 `AbortError` / `ABORTED_TEXT`. FileHistory snapshot 없음 |
 | `LSP` | hover/definition/references/implementation/typeDefinition/diagnostic. `.ravenclaw/lsp.json`이 있을 때만 `isEnabled` |
-| `EnterWorktree` `ExitWorktree` | 세션 git worktree. cwd는 persist. dirty worktree는 **report-only**. `remove`는 dirty이거나, 현재 커밋이 다른 브랜치·원격 브랜치·태그에 없거나(job auto-commit 포함, 메시지에 커밋을 표시), 안에 등록된 다른 worktree가 있거나, 확인이 실패하면 `discard_changes` 없이는 실패하고, 강제 삭제하지 않는다. reset·amend·rebase·checkout으로 두고 떠난 커밋은 막지 않고 `refs/raven/saved/<세션 id>/<n>`에 저장해 결과에 표시한다. `discard_changes`는 아무것도 저장하지 않으며, 안쪽 worktree에 커밋되지 않은 변경이나 다른 곳에 없는 커밋이 있으면 여전히 거절한다 |
+| `EnterWorktree` `ExitWorktree` | 세션 git worktree. cwd는 persist. dirty worktree는 **report-only**. `remove`는 dirty이거나, 현재 커밋이나 세션 shadow 브랜치의 커밋(다른 것을 checkout한 상태 포함)이 다른 브랜치·원격 브랜치·태그에 없거나(job auto-commit 포함, 메시지에 커밋을 표시), 안에 등록된 다른 worktree가 있거나, 확인이 실패하면 `discard_changes` 없이는 실패하고, 강제 삭제하지 않는다. reset·amend·rebase·checkout으로 두고 떠난 커밋은 막지 않고 `refs/raven/saved/<세션 id>/<n>`에 저장해 결과에 표시한다. `discard_changes`는 아무것도 저장하지 않으며, 안쪽 worktree에 커밋되지 않은 변경이나 다른 곳에 없는 커밋이 있으면 여전히 거절한다 |
 | `CronCreate` `CronList` `CronDelete` `CronSetEnabled` | 루트만. 자식에게는 nesting deny |
 | `EnterPlanMode` `ExitPlanMode` | `.ravenclaw/plan.md` |
 | `Agent` | `createSessionTools`가 루트 뒤에 붙인다 |
