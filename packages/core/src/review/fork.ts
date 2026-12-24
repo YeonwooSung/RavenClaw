@@ -1,6 +1,7 @@
-import { mkdirSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { MEMORY_FILE_CHAR_CAP } from '../prompt/memory'
+import { writeProjectFile } from '../project-state'
 import type {
   CompactPolicy,
   ModelProfile,
@@ -120,7 +121,6 @@ export function applyReviewToMemory(
   const day = new Date().toISOString().slice(0, 10)
   const section = `## ${day} review\n${body}\n`
 
-  mkdirSync(join(cwd, '.ravenclaw'), { recursive: true })
   const existing = existsSync(path) ? readFileSync(path, 'utf8') : '# Memory\n'
   const prefix = existing.endsWith('\n') ? existing : `${existing}\n`
   let next = `${prefix}\n${section}`
@@ -128,6 +128,6 @@ export function applyReviewToMemory(
     next = next.slice(next.length - MEMORY_FILE_CHAR_CAP)
     if (!next.startsWith('#')) next = `# Memory\n${next}`
   }
-  writeFileSync(path, next.endsWith('\n') ? next : `${next}\n`)
+  writeProjectFile(cwd, MEMORY_REVIEW_REL, next.endsWith('\n') ? next : `${next}\n`)
   return { path, wrote: true }
 }

@@ -559,6 +559,7 @@ Enter path (`enterSessionWorktree`):
 - Persists `session.job = { baseBranch, shadowBranch, baseCommitSha, worktreePath }`, updates `session.cwd` / host cwd, upserts.
 - Notice: `job ${shadowBranch}` on success; `job failed` / enter error string on failure.
 - Does **not** start a model turn. Auto-commit stays **off** until `/job commit on` (or equivalent config).
+- In an untrusted project commits skip git hooks and the status line says so. If its git setup is not plain, the job is refused with a message that names `raven trust` ([SECURITY.md](SECURITY.md#project-trust)).
 
 Related: `/pr` (draft PR from the shadow), `/rewind` (checkpoint path once a job exists), CLI `--worktree`.
 
@@ -600,6 +601,7 @@ Related: `/job`, `docs/headless.md` serve `/pr`.
 `loadGitDiff(cwd)`:
 
 - Not a work tree: panel text `not a git repository`
+- Untrusted project whose git setup is not plain: `changes unknown: …`, naming `raven trust`
 - Clean: `no uncommitted changes` (OpenTUI `formatDiffPanel`; Ink still opens the panel)
 - Else merge `git diff` (unstaged) + `git diff --cached` (staged), no color, no ext-diff, 30 s timeout
 - Panel header `diff  N file(s)`, `>` on the selected path, label `staged` / `unstaged` / `staged+unstaged`, then the patch (default 40 hunk lines, then `… K more`)

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join, sep } from 'node:path'
-import { ravenclawHome } from '@ravenclaw/core'
+import { assertProjectPath, ravenclawHome, writeProjectFile } from '@ravenclaw/core'
 
 export function parseSkillName(raw: string): string | undefined {
   const name = raw.trim()
@@ -36,8 +36,16 @@ export function createSkill(opts: {
   const dir = join(root, name)
   const path = join(dir, 'SKILL.md')
   if (existsSync(path)) return { path, created: false }
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(path, skillStarter(name), 'utf8')
+  if (opts.project) {
+    try {
+      writeProjectFile(cwd, join('.ravenclaw', 'skills', name, 'SKILL.md'), skillStarter(name), 'create')
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) }
+    }
+  } else {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(path, skillStarter(name), 'utf8')
+  }
   return { path, created: true }
 }
 
@@ -66,6 +74,13 @@ export function deleteSkill(opts: {
   }
   if (dirReal !== rootReal && !dirReal.startsWith(rootReal + sep)) {
     return { error: 'skill path escape' }
+  }
+  if (opts.project) {
+    try {
+      assertProjectPath(cwd, join('.ravenclaw', 'skills', name))
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) }
+    }
   }
   rmSync(dirReal, { recursive: true })
   return { path: join(dir, 'SKILL.md') }

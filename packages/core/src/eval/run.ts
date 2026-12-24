@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { BUN_ISOLATION_FLAGS } from '../bun-flags'
 import { ABORTED_TEXT, IGNORED_TEXT, INCOMPLETE_TEXT, unpairedToolUseIds } from '../loop/pairing'
 import { createSessionEngine } from '../loop/session-engine'
 import { maybeRunFollowup, writeFollowup } from '../session/followup'
@@ -308,7 +309,7 @@ async function runToolResultWriterContention(spec: EvalCase): Promise<void> {
 
       // SQLite waits synchronously, so the competing writer must be able to commit in another process.
       // The path goes in the environment: Bun 1.1.29 drops arguments after an --eval script.
-      const writer = Bun.spawn([process.execPath, '--eval', `
+      const writer = Bun.spawn([process.execPath, ...BUN_ISOLATION_FLAGS, '--eval', `
         import { Database } from 'bun:sqlite'
         const db = new Database(process.env.RAVEN_EVAL_DB, { readwrite: true, create: false })
         db.exec('BEGIN IMMEDIATE')
@@ -317,7 +318,7 @@ async function runToolResultWriterContention(spec: EvalCase): Promise<void> {
         await Bun.sleep(750)
         db.exec('COMMIT')
         db.close()
-      `], { env: { ...process.env, RAVEN_EVAL_DB: path }, stdout: 'pipe', stderr: 'inherit' })
+      `], { cwd: dir, env: { ...process.env, RAVEN_EVAL_DB: path }, stdout: 'pipe', stderr: 'inherit' })
       try {
         const ready = await writer.stdout.getReader().read()
         if (ready.done) throw new Error('tool-result-writer-contention: competing writer did not start')

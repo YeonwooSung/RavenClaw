@@ -1,9 +1,9 @@
-import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { ravenclawHome } from '../home'
 import type { SessionJob } from '../types'
-import { gitOptionsFor } from '../git-guard'
+import { gitRefusal, runGit } from '../git-guard'
+import { makeProjectDir } from '../project-state'
 import type { ProjectTrust } from '../trust'
 
 export interface SessionWorktree {
@@ -17,7 +17,6 @@ export interface SessionWorktree {
 
 export type WorktreeExitAction = 'keep' | 'remove'
 
-const GIT_TIMEOUT_MS = 30_000
 /** Room for the SHA of every commit in a large history. */
 export const HISTORY_MAX_BUFFER = 256 * 1024 * 1024
 const NAMED_COMMITS = 5
@@ -76,10 +75,13 @@ export function enterSessionWorktree(
   const toplevel = gitToplevel(parentCwd)
   if (!toplevel) return { ok: false, cwd: parentCwd, error: 'not a git repository' }
 
+  const refusal = gitRefusal(toplevel, trust)
+  if (refusal !== undefined) return { ok: false, cwd: parentCwd, error: refusal }
+
   const slug = worktreeName(sessionId, name)
   const worktreePath = join(parentCwd, '.ravenclaw', 'worktrees', slug)
   try {
-    mkdirSync(join(parentCwd, '.ravenclaw', 'worktrees'), { recursive: true })
+    makeProjectDir(parentCwd, join('.ravenclaw', 'worktrees'))
   } catch (error) {
     return { ok: false, cwd: parentCwd, error: errorMessage(error) }
   }
@@ -88,7 +90,7 @@ export function enterSessionWorktree(
   const baseBranch =
     runGit(toplevel, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim() || 'HEAD'
   const shadow = shadowBranchName(sessionId, name)
-  const added = runGit(toplevel, [...gitOptionsFor(toplevel, trust), ...WORKTREE_ADD, '-b', shadow, worktreePath, baseSha])
+  const added = runGit(toplevel, [...WORKTREE_ADD, '-b', shadow, worktreePath, baseSha], { trust })
   if (!added.ok) {
     const detail = added.stderr.trim() || added.stdout.trim() || 'git worktree add failed'
     return { ok: false, cwd: parentCwd, error: detail }
@@ -112,6 +114,7 @@ export function exitSessionWorktree(
   sessionId: string,
   action: WorktreeExitAction,
   discard?: boolean,
+  trust?: ProjectTrust,
 ): { ok: boolean; cwd: string; error?: string; saved?: string[] } {
   const existing = getSessionWorktree(sessionId)
   if (!existing) return { ok: false, cwd: '', error: 'no session worktree' }
@@ -119,15 +122,17 @@ export function exitSessionWorktree(
   let saved: string[] = []
   if (action === 'remove') {
     const refuse = (error: string) => ({ ok: false, cwd: existing.worktreePath, error })
-    const dirty = isWorktreeDirty(existing.worktreePath)
+    const refusal = gitRefusal(existing.worktreePath, trust)
+    if (refusal !== undefined) return refuse(`could not check the worktree: ${refusal}, or use action keep`)
+    const dirty = isWorktreeDirty(existing.worktreePath, trust)
     if (dirty && discard !== true) {
       return refuse('worktree has uncommitted changes; pass discard to remove')
     }
     const toplevel = gitToplevel(existing.originalCwd) ?? gitToplevel(existing.worktreePath)
     if (toplevel) {
-      const nested = nestedWorktrees(toplevel, existing.worktreePath)
+      const nested = nestedWorktrees(toplevel, existing.worktreePath, trust)
       if (!nested) return refuse('could not list the git worktrees inside this one; use action keep')
-      const blocking = discard === true ? nested.filter((path) => nestedHasWork(path, existing)) : nested
+      const blocking = discard === true ? nested.filter((path) => nestedHasWork(path, existing, trust)) : nested
       if (blocking.length > 0) {
         const what = discard === true ? 'with work of their own, which discard does not cover' : 'that would be deleted too'
         return refuse(`worktree contains other git worktrees ${what}: ${blocking.join(', ')}. Remove those first, or use action keep`)
@@ -137,11 +142,11 @@ export function exitSessionWorktree(
       const work = inspectWorktree(existing.worktreePath, {
         known: existing.baseCommitSha === undefined ? [] : [existing.baseCommitSha],
         doomedBranch: existing.shadowBranch,
-      })
+      }, trust)
       if (!work) return refuse(UNCHECKED_COMMITS)
       const unmerged = [...(work.headHeld ? [] : [work.head]), ...(work.branchTip !== undefined ? [work.branchTip] : [])]
-      if (unmerged.length > 0) return refuse(unmergedCommitsRefusal(existing, unmerged))
-      const refs = saveCommits(existing.worktreePath, sessionId, work.leftBehind)
+      if (unmerged.length > 0) return refuse(unmergedCommitsRefusal(existing, unmerged, trust))
+      const refs = saveCommits(existing.worktreePath, sessionId, work.leftBehind, trust)
       if (!refs) return refuse('could not save commits left behind in the worktree; use action keep, or pass discard_changes to remove')
       saved = refs
     }
@@ -149,13 +154,13 @@ export function exitSessionWorktree(
       const args = dirty || discard === true
         ? ['worktree', 'remove', '--force', existing.worktreePath]
         : ['worktree', 'remove', existing.worktreePath]
-      const removed = runGit(toplevel, args)
+      const removed = runGit(toplevel, args, { trust })
       if (!removed.ok) {
         const detail = removed.stderr.trim() || removed.stdout.trim() || 'git worktree remove failed'
         return refuse(saved.length > 0 ? `${detail}; commits left behind are saved as ${savedRefsSummary(saved).refs.join(', ')}` : detail)
       }
       if (existing.shadowBranch) {
-        runGit(toplevel, ['branch', '-D', existing.shadowBranch])
+        runGit(toplevel, ['branch', '-D', existing.shadowBranch], { trust })
       }
     }
   }
@@ -168,12 +173,12 @@ export function exitSessionWorktree(
 const UNCHECKED_COMMITS =
   'could not check the worktree for unmerged commits; use action keep, or pass discard_changes to remove'
 
-function unmergedCommitsRefusal(row: SessionWorktree, tips: string[]): string {
+function unmergedCommitsRefusal(row: SessionWorktree, tips: string[], trust: ProjectTrust | undefined): string {
   const known = row.baseCommitSha === undefined ? [] : [row.baseCommitSha]
   const log = runGit(row.worktreePath, [
     'log', '-s', '--no-show-signature', '--no-color', '--format=%h %s',
     ...tips, ...notHeld(known, row.shadowBranch), '--',
-  ], HISTORY_MAX_BUFFER)
+  ], { trust, maxBuffer: HISTORY_MAX_BUFFER })
   if (!log.ok) return UNCHECKED_COMMITS
   const names = log.stdout.trim().split('\n')
   const more = names.length > NAMED_COMMITS ? `; and ${names.length - NAMED_COMMITS} more` : ''
@@ -206,6 +211,7 @@ export interface WorktreeWork {
 export function inspectWorktree(
   cwd: string,
   opts: { known: string[]; doomedBranch: string | undefined },
+  trust?: ProjectTrust,
 ): WorktreeWork | undefined {
   const head = commitAt(cwd, 'HEAD')
   if (head === undefined) return undefined
@@ -214,27 +220,27 @@ export function inspectWorktree(
     if (!path.ok || existsSync(resolve(cwd, path.stdout.trim()))) return undefined
   }
 
-  const visited = headReflog(cwd)
+  const visited = headReflog(cwd, trust)
   if (!visited || visited.length === 0) return undefined
 
   let doomedTip: string | undefined
   if (opts.doomedBranch !== undefined) {
     const ref = `refs/heads/${opts.doomedBranch}`
-    const refs = runGit(cwd, ['for-each-ref', '--format=%(objectname) %(refname)', ref])
+    const refs = runGit(cwd, ['for-each-ref', '--format=%(objectname) %(refname)', ref], { trust })
     if (!refs.ok) return undefined
     doomedTip = lines(refs.stdout).find((line) => line.endsWith(` ${ref}`))?.split(' ')[0]
   }
 
-  const ahead = runGit(cwd, ['rev-list', '--count', head, '--not', ...opts.known, '--'])
+  const ahead = runGit(cwd, ['rev-list', '--count', head, '--not', ...opts.known, '--'], { trust })
   if (!ahead.ok) return undefined
   const seen = [...new Set([head, ...visited, ...(doomedTip !== undefined ? [doomedTip] : [])])]
   // --ignore-missing: the reflog may name objects that no longer exist.
-  const orphaned = revList(cwd, ['--ignore-missing', ...seen, ...notHeld(opts.known, opts.doomedBranch)])
+  const orphaned = revList(cwd, ['--ignore-missing', ...seen, ...notHeld(opts.known, opts.doomedBranch)], trust)
   if (!orphaned) return undefined
   const others = seen.filter((sha) => orphaned.has(sha) && sha !== head)
-  const beyondHead = others.length === 0 ? new Set<string>() : revList(cwd, [...others, '--not', head])
+  const beyondHead = others.length === 0 ? new Set<string>() : revList(cwd, [...others, '--not', head], trust)
   if (!beyondHead) return undefined
-  const tips = independentCommits(cwd, others.filter((sha) => beyondHead.has(sha)))
+  const tips = independentCommits(cwd, others.filter((sha) => beyondHead.has(sha)), trust)
   if (!tips) return undefined
   const branchTip = doomedTip !== undefined && orphaned.has(doomedTip) && beyondHead.has(doomedTip) ? doomedTip : undefined
   return {
@@ -250,14 +256,14 @@ export function inspectWorktree(
  * Every commit the worktree's own HEAD moved to or from. The "from" side matters
  * when the checked-out branch was moved from another worktree.
  */
-function headReflog(cwd: string): string[] | undefined {
-  if (!runGit(cwd, ['reflog', 'exists', 'HEAD']).ok) return undefined
+function headReflog(cwd: string, trust: ProjectTrust | undefined): string[] | undefined {
+  if (!runGit(cwd, ['reflog', 'exists', 'HEAD'], { trust }).ok) return undefined
   const path = runGit(cwd, ['rev-parse', '--git-path', 'logs/HEAD'])
   if (!path.ok) return undefined
   const file = resolve(cwd, path.stdout.trim())
   if (!existsSync(file)) {
     // Reftable repositories have no reflog file; git prints only the "to" side.
-    const log = runGit(cwd, ['log', '-g', '-s', '--no-show-signature', '--no-color', '--format=%H', 'HEAD', '--'])
+    const log = runGit(cwd, ['log', '-g', '-s', '--no-show-signature', '--no-color', '--format=%H', 'HEAD', '--'], { trust })
     return log.ok ? lines(log.stdout) : undefined
   }
   const shas: string[] = []
@@ -274,10 +280,10 @@ function headReflog(cwd: string): string[] | undefined {
 }
 
 /** Saves each commit under refs/raven/saved/<session id>/<n>. Undefined when one could not be written. */
-export function saveCommits(cwd: string, sessionId: string, shas: string[]): string[] | undefined {
+export function saveCommits(cwd: string, sessionId: string, shas: string[], trust?: ProjectTrust): string[] | undefined {
   if (shas.length === 0) return []
   const prefix = savedRefPrefix(sessionId)
-  const taken = runGit(cwd, ['for-each-ref', '--format=%(refname)', prefix])
+  const taken = runGit(cwd, ['for-each-ref', '--format=%(refname)', prefix], { trust })
   if (!taken.ok) return undefined
   let n = Math.max(0, ...lines(taken.stdout).map((ref) => Number(ref.slice(prefix.length)) || 0))
   const refs: string[] = []
@@ -285,7 +291,7 @@ export function saveCommits(cwd: string, sessionId: string, shas: string[]): str
     n += 1
     const ref = `${prefix}${n}`
     // The empty old value makes git refuse to overwrite an existing ref.
-    if (!runGit(cwd, ['update-ref', ref, sha, '']).ok) return undefined
+    if (!runGit(cwd, ['update-ref', ref, sha, ''], { trust }).ok) return undefined
     refs.push(ref)
   }
   return refs
@@ -308,8 +314,8 @@ export function savedRefsSummary(refs: string[]): { refs: string[]; inspect: str
 }
 
 /** Existing worktrees registered below `path`. Undefined when git cannot list them. */
-export function nestedWorktrees(toplevel: string, path: string): string[] | undefined {
-  const list = runGit(toplevel, ['worktree', 'list', '--porcelain'])
+export function nestedWorktrees(toplevel: string, path: string, trust?: ProjectTrust): string[] | undefined {
+  const list = runGit(toplevel, ['worktree', 'list', '--porcelain'], { trust })
   if (!list.ok) return undefined
   const outer = realPath(path)
   if (outer === undefined) return []
@@ -320,8 +326,8 @@ export function nestedWorktrees(toplevel: string, path: string): string[] | unde
 }
 
 /** Uncommitted changes, or commits neither a surviving ref nor the session itself holds. */
-function nestedHasWork(path: string, outer: SessionWorktree): boolean {
-  if (isWorktreeDirty(path)) return true
+function nestedHasWork(path: string, outer: SessionWorktree, trust: ProjectTrust | undefined): boolean {
+  if (isWorktreeDirty(path, trust)) return true
   const own = [
     outer.baseCommitSha,
     commitAt(outer.worktreePath, 'HEAD'),
@@ -330,7 +336,7 @@ function nestedHasWork(path: string, outer: SessionWorktree): boolean {
   const work = inspectWorktree(path, {
     known: own.filter((sha): sha is string => sha !== undefined),
     doomedBranch: outer.shadowBranch,
-  })
+  }, trust)
   return !work || !work.headHeld || work.leftBehind.length > 0
 }
 
@@ -352,15 +358,15 @@ function lines(text: string): string[] {
   return text.split('\n').filter((line) => line !== '')
 }
 
-function revList(cwd: string, args: string[]): Set<string> | undefined {
-  const result = runGit(cwd, ['rev-list', ...args, '--'], HISTORY_MAX_BUFFER)
+function revList(cwd: string, args: string[], trust: ProjectTrust | undefined): Set<string> | undefined {
+  const result = runGit(cwd, ['rev-list', ...args, '--'], { trust, maxBuffer: HISTORY_MAX_BUFFER })
   return result.ok ? new Set(lines(result.stdout)) : undefined
 }
 
 /** Drops every commit that another one in the list contains. */
-function independentCommits(cwd: string, shas: string[]): string[] | undefined {
+function independentCommits(cwd: string, shas: string[], trust: ProjectTrust | undefined): string[] | undefined {
   if (shas.length < 2) return shas
-  const result = runGit(cwd, ['merge-base', '--independent', ...shas])
+  const result = runGit(cwd, ['merge-base', '--independent', ...shas], { trust })
   if (!result.ok) return undefined
   const kept = new Set(lines(result.stdout))
   return shas.filter((sha) => kept.has(sha))
@@ -419,35 +425,6 @@ function removeSidecar(sessionId: string): void {
   }
 }
 
-export function runGit(
-  cwd: string,
-  args: string[],
-  maxBuffer?: number,
-  indexFile?: string,
-  input?: string,
-): { ok: boolean; stdout: string; stderr: string } {
-  try {
-    const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' }
-    delete env.GIT_DIR
-    delete env.GIT_WORK_TREE
-    delete env.GIT_INDEX_FILE
-    if (indexFile !== undefined) env.GIT_INDEX_FILE = indexFile
-    const result = spawnSync('git', ['-c', 'core.fsmonitor=false', ...args], {
-      cwd,
-      encoding: 'utf8',
-      timeout: GIT_TIMEOUT_MS,
-      ...(maxBuffer !== undefined ? { maxBuffer } : {}),
-      ...(input !== undefined ? { input } : {}),
-      env,
-    })
-    // Without a start or a normal exit, git itself says nothing.
-    const stderr = result.stderr || result.error?.message || ''
-    return { ok: result.status === 0, stdout: result.stdout ?? '', stderr }
-  } catch (error) {
-    return { ok: false, stdout: '', stderr: error instanceof Error ? error.message : String(error) }
-  }
-}
-
 export function gitToplevel(cwd: string): string | undefined {
   const result = runGit(cwd, ['rev-parse', '--show-toplevel'])
   if (!result.ok) return undefined
@@ -455,8 +432,9 @@ export function gitToplevel(cwd: string): string | undefined {
   return line.length > 0 ? line : undefined
 }
 
-function isWorktreeDirty(cwd: string): boolean {
-  const result = runGit(cwd, ['status', '--porcelain'])
+/** Counts as dirty when git could not tell. */
+export function isWorktreeDirty(cwd: string, trust?: ProjectTrust): boolean {
+  const result = runGit(cwd, ['status', '--porcelain'], { trust })
   if (!result.ok) return true
   return result.stdout.trim().length > 0
 }

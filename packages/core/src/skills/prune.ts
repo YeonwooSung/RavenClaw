@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join, sep } from 'node:path'
+import { dirname, join, relative, sep } from 'node:path'
 import { ravenclawHome } from '../home'
+import { makeProjectDir, moveProjectPath } from '../project-state'
 import type { DiscoveredSkill } from '../tools/skill'
 import { discoverSkills } from '../tools/skill'
 import { loadSkillUsage, saveSkillUsage, type SkillUsageMap, type SkillUsageRecord } from './usage'
@@ -70,7 +71,7 @@ export function pruneSkills(opts: {
       continue
     }
     if (now - activity >= SKILL_ARCHIVE_AFTER_MS) {
-      const dest = archiveSkillDir(skill.dir, skill.name, now)
+      const dest = archiveSkillDir(skill, opts.cwd, now)
       if (dest !== undefined) {
         writeRecord(usage, skill.name, rec, 'archived')
         result.archived.push(skill.name)
@@ -153,13 +154,14 @@ function activityMs(skill: DiscoveredSkill, rec: SkillUsageRecord | undefined, n
   }
 }
 
-function archiveSkillDir(dir: string, name: string, now: number): string | undefined {
+function archiveSkillDir({ dir, name, source }: DiscoveredSkill, cwd: string, now: number): string | undefined {
   const root = dirname(dir)
   const archiveRoot = join(root, SKILL_ARCHIVE_DIR)
   const safeName = name.replace(/[/\\]/g, '_')
   if (safeName === '' || safeName === '.' || safeName === '..') return undefined
   try {
-    mkdirSync(archiveRoot, { recursive: true })
+    if (source === 'project') makeProjectDir(cwd, relative(cwd, archiveRoot))
+    else mkdirSync(archiveRoot, { recursive: true })
   } catch {
     return undefined
   }
@@ -167,7 +169,8 @@ function archiveSkillDir(dir: string, name: string, now: number): string | undef
   if (existsSync(dest)) dest = join(archiveRoot, `${safeName}-${new Date(now).toISOString().replace(/[:.]/g, '-')}`)
   if (!dest.startsWith(archiveRoot + sep) && dest !== archiveRoot) return undefined
   try {
-    renameSync(dir, dest)
+    if (source === 'project') moveProjectPath(cwd, relative(cwd, dir), relative(cwd, dest))
+    else renameSync(dir, dest)
     return dest
   } catch {
     return undefined

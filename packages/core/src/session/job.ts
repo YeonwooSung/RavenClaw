@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
-import { runGit } from '../tools/session-worktree'
+import { runGit } from '../git-guard'
+import type { ProjectTrust } from '../trust'
 import type { ContentBlock, Message, SessionJob, SessionRecord, TodoItem } from '../types'
 
 export type DraftPrSnapshot = {
@@ -23,6 +24,7 @@ export function openDraftPr(opts: {
   title?: string
   body?: string
   gh?: GhRunner
+  trust?: ProjectTrust | undefined
   message?: Extract<Message, { role: 'assistant' }>
 }): {
   ok: boolean
@@ -33,8 +35,9 @@ export function openDraftPr(opts: {
   const job = opts.job
   if (job == null) return { ok: false, notice: 'no job record' }
 
-  const cwd = opts.cwd
-  const status = runGit(cwd, ['status', '--porcelain'])
+  const { cwd, trust } = opts
+  const status = runGit(cwd, ['status', '--porcelain'], { trust })
+  if (status.refused) return { ok: false, notice: status.stderr }
   if (!status.ok || status.stdout.trim() !== '') {
     return { ok: false, notice: 'worktree is dirty' }
   }
@@ -85,7 +88,7 @@ export function openDraftPr(opts: {
   if (prNumber !== undefined) job.prNumber = prNumber
 
   const sha = runGit(cwd, ['rev-parse', 'HEAD']).stdout.trim()
-  const stat = diffStat(cwd, job.baseCommitSha)
+  const stat = diffStat(cwd, job.baseCommitSha, trust)
   const snapshot: DraftPrSnapshot = {
     title,
     body,
@@ -148,6 +151,7 @@ export async function applySessionDraftPr(opts: {
   title?: string
   body?: string
   gh?: GhRunner
+  trust?: ProjectTrust | undefined
   sessionId: string
   loadMessages?: () => Promise<Message[]>
   persistAssistant?: (
@@ -168,6 +172,7 @@ export async function applySessionDraftPr(opts: {
   const out = openDraftPr({
     job: opts.job,
     cwd: opts.cwd,
+    trust: opts.trust,
     ...(opts.title !== undefined ? { title: opts.title } : {}),
     ...(opts.body !== undefined ? { body: opts.body } : {}),
     ...(opts.gh ? { gh: opts.gh } : {}),
@@ -211,8 +216,8 @@ function parsePrRef(text: string): { url?: string; number?: number } {
   return { url: match[0].replace(/[)\].,]+$/, ''), number: Number(match[1]) }
 }
 
-function diffStat(cwd: string, fromSha: string): { files: number; plus: number; minus: number } {
-  const result = runGit(cwd, ['diff', '--numstat', fromSha, 'HEAD'])
+function diffStat(cwd: string, fromSha: string, trust: ProjectTrust | undefined): { files: number; plus: number; minus: number } {
+  const result = runGit(cwd, ['diff', '--numstat', fromSha, 'HEAD'], { trust })
   if (!result.ok) return { files: 0, plus: 0, minus: 0 }
   let files = 0
   let plus = 0
@@ -242,17 +247,18 @@ export function stampCheckpoint(
   job: SessionJob,
   todos: TodoItem[] | undefined,
   cwd?: string,
+  trust?: ProjectTrust,
 ): void {
   const gitCwd = job.worktreePath || cwd
   if (!gitCwd) return
   const head = runGit(gitCwd, ['rev-parse', 'HEAD'])
   const commitSha = head.stdout.trim()
   if (!head.ok || commitSha === '') return
-  const status = runGit(gitCwd, ['status', '--porcelain'])
+  const status = runGit(gitCwd, ['status', '--porcelain'], { trust })
   message.checkpoint = {
     commitSha,
     todoSnapshot: (todos ?? []).map((item) => ({ ...item })),
-    dirty: !status.ok || status.stdout.trim() !== '',
+    dirty: status.refused ? 'unknown' : !status.ok || status.stdout.trim() !== '',
   }
 }
 
@@ -268,27 +274,31 @@ export function clearSessionJobError(session: Pick<SessionRecord, 'jobError'>): 
   delete session.jobError
 }
 
+const HOOKS_OFF = 'job committed without git hooks, because the project is not trusted'
+
 export function maybeCommitJob(opts: {
   job: SessionJob
   turnId: string
   cwd?: string
+  trust?: ProjectTrust | undefined
 }): { committed: boolean; sha?: string; notice?: string } {
   const cwd = opts.job.worktreePath || opts.cwd
   if (!cwd) return { committed: false, notice: 'job commit failed: no worktree' }
-  const status = runGit(cwd, ['status', '--porcelain'])
+  const { trust } = opts
+  const status = runGit(cwd, ['status', '--porcelain'], { trust })
   if (!status.ok) return fail(status, 'git status failed')
   if (status.stdout.trim() === '') return { committed: false }
 
-  const add = runGit(cwd, ['add', '-A'])
+  const add = runGit(cwd, ['add', '-A'], { trust })
   if (!add.ok) return fail(add, 'git add failed')
 
-  const commit = runGit(cwd, ['commit', '-m', `raven: turn ${opts.turnId.slice(0, 8)}`])
+  const commit = runGit(cwd, ['commit', '-m', `raven: turn ${opts.turnId.slice(0, 8)}`], { trust })
   if (!commit.ok) return fail(commit, 'git commit failed')
 
   const head = runGit(cwd, ['rev-parse', 'HEAD'])
   const sha = head.stdout.trim()
   if (!head.ok || sha === '') return fail(head, 'rev-parse HEAD failed')
-  return { committed: true, sha }
+  return { committed: true, sha, ...(trust?.trusted === true ? {} : { notice: HOOKS_OFF }) }
 }
 
 function fail(

@@ -70,7 +70,9 @@ describe('ci-unit.sh', () => {
     expect(yml).toContain('test "$code" -eq 1')
   })
 
-  test('the raven-exec action trusts the project and keeps its home outside the checkout', () => {
+  test.each([
+    ['0.1.34', true], ['0.2.0', true], ['0.1.33', false], ['0.0.99', false], ['', false],
+  ])('the raven-exec action with raven "%s" checks the version, trusts the project and keeps its home outside the checkout', (version, works) => {
     const yml = readFileSync(join(import.meta.dir, '../../..', '.github/actions/raven-exec/action.yml'), 'utf8')
     expect(yml).toContain('RAVENCLAW_HOME: ${{ runner.temp }}/ravenclaw-home')
     const step = yml.slice(yml.indexOf('- name: Require permissions.json and run raven exec'))
@@ -79,7 +81,7 @@ describe('ci-unit.sh', () => {
     try {
       mkdirSync(join(root, 'work', '.ravenclaw'), { recursive: true })
       writeFileSync(join(root, 'work', '.ravenclaw', 'permissions.json'), '[]')
-      writeFileSync(join(root, 'raven'), '#!/bin/sh\necho "raven $*"\n')
+      writeFileSync(join(root, 'raven'), `#!/bin/sh\nif [ "$1" = --version ]; then echo "${version}"; else echo "raven $*"; fi\n`)
       chmodSync(join(root, 'raven'), 0o755)
       const ran = spawnSync('/bin/bash', ['-c', script], {
         encoding: 'utf8',
@@ -92,6 +94,11 @@ describe('ci-unit.sh', () => {
         },
       })
       expect(ran.stderr).toBe('')
+      if (!works) {
+        expect(ran.stdout).toBe(`::error::raven-exec needs raven 0.1.34 or later, found ${version || 'no version'}. Set the input raven-version.\n`)
+        expect(ran.status).toBe(1)
+        return
+      }
       expect(ran.stdout).toMatch(/^raven exec --json --dont-ask --tools-preset ci --trust-project --cwd \S+ go\n$/)
       expect(ran.status).toBe(0)
     } finally {

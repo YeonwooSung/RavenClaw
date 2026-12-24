@@ -251,8 +251,10 @@ export async function createRavenSession(
   })
 
   const compact = compactPolicyFromConfig(config.compact)
+  const projectTrust = { root: projectRoot(session.cwd), trusted: opts.trustProject === true }
   const system = buildSystemParts({
     cwd: session.cwd,
+    trust: projectTrust,
     permissionMode: session.permissionMode,
     instructionFiles: config.instructionFiles,
   })
@@ -285,7 +287,7 @@ export async function createRavenSession(
     askUser,
     system,
     instructionFiles: config.instructionFiles,
-    projectTrust: { root: projectRoot(session.cwd), trusted: opts.trustProject === true },
+    projectTrust,
     fileHistory: createFileHistory(session.id, home, { backend, cwd: session.cwd }),
   }
   if (opts.messages !== undefined) engineOpts.messages = opts.messages

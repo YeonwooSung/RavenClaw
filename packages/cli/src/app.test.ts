@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -58,6 +58,37 @@ describe('app module', () => {
         })
         const exited = await Promise.race([onInterrupt, Bun.sleep(1000).then(() => false)])
         expect(exited).toBe(true)
+      } finally {
+        instance.unmount()
+        await engine.close()
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  test('shows once that the project is not trusted', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'raven-ink-trust-'))
+    const cwd = join(home, 'project')
+    mkdirSync(join(cwd, '.ravenclaw'), { recursive: true })
+    writeFileSync(join(cwd, '.ravenclaw', 'permissions.json'), '[{"tool":"Bash","behavior":"allow"}]')
+    try {
+      const config = loadConfig({ home: join(home, 'config'), flags: { provider: 'ollama', bare: true } })
+      const provider = await providerFromConfig(config)
+      const ask = createAskBridge()
+      const base = { config, provider, store: createMemoryStore(), ask, cwd, lockHolderId: 'ink-trust', lockHolderName: 'tui' as const }
+      const { engine, status } = await openEngine({ ...base, askUser: ask.ask, tools: [] })
+      const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} }) as unknown as NodeJS.ReadStream
+      const stdout = Object.assign(new PassThrough(), { columns: 200, rows: 40 }) as unknown as NodeJS.WriteStream
+      let frame = ''
+      stdout.on('data', (chunk) => { frame = chunk.toString() })
+      const instance = render(createElement(App, { runtime: { ...base, engine, ...(status !== undefined ? { status } : {}) } }), {
+        stdin, stdout, debug: true, patchConsole: false,
+      })
+      try {
+        await Bun.sleep(100)
+        expect(frame.split('is not trusted')).toHaveLength(2)
+        expect(frame).toContain('permissions.json')
       } finally {
         instance.unmount()
         await engine.close()

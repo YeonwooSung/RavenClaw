@@ -179,10 +179,10 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
 
   // What an interrupted rewind did outside a call that shows its notice.
   let unseenRewindNotice: string | undefined
-  let unseenCompactNotice: string | undefined
+  let unseenNotice: string | undefined
 
   async function finishRewind(): Promise<RewindResetResult> {
-    const finished = await maybeFinishRewindReset({ session, store: opts.store, messages })
+    const finished = await maybeFinishRewindReset({ session, store: opts.store, messages, trust: projectTrust })
     if (finished.ran && (!finished.ok || finished.savedRef !== undefined)) unseenRewindNotice = finished.notice
     return finished
   }
@@ -525,15 +525,22 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
     }
 
     if (answer === 'allow_always' && !row.externalFiles) {
-      await persistAllowAlways({
-        store: opts.store,
-        sessionId: target.sessionId,
-        cwd: target.cwd,
-        trust: projectTrust,
-        scope: row.saveAs ?? 'session',
-        tool: row.tool,
-        spec: commandOrPath(row.input) ?? {},
-      })
+      const scope = row.saveAs ?? 'session'
+      try {
+        await persistAllowAlways({
+          store: opts.store,
+          sessionId: target.sessionId,
+          cwd: target.cwd,
+          trust: projectTrust,
+          scope,
+          tool: row.tool,
+          spec: commandOrPath(row.input) ?? {},
+        })
+      } catch (error) {
+        if (scope === 'session' || !(error instanceof Error)) throw error
+        // The user approved this call; only the file with the rules could not be written.
+        unseenNotice = error.message
+      }
     }
 
     const tool = opts.tools.find((item) => item.name === row.tool)
@@ -709,14 +716,14 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
     try {
       await runCompactNow()
     } catch (error) {
-      unseenCompactNotice = compactFailureNotice(error)
+      unseenNotice = compactFailureNotice(error)
     }
   }
 
-  function* compactNotice(): Generator<StreamEvent, void> {
-    if (unseenCompactNotice === undefined) return
-    const message = unseenCompactNotice
-    unseenCompactNotice = undefined
+  function* queuedNotice(): Generator<StreamEvent, void> {
+    if (unseenNotice === undefined) return
+    const message = unseenNotice
+    unseenNotice = undefined
     yield { type: 'status', message, level: 'warning' }
   }
 
@@ -810,6 +817,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
           session,
           messages,
           store: opts.store,
+          trust: projectTrust,
         })
         messages = result.messages
         return {
@@ -967,7 +975,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         yield { type: 'status', message: unseenRewindNotice, level: 'warning' }
         unseenRewindNotice = undefined
       }
-      yield* compactNotice()
+      yield* queuedNotice()
       await whenTreeStop()
       const pending = await listOwnedPendingAsks()
       const unpaired: PendingAsk[] = []
@@ -1195,6 +1203,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
               job: session.job,
               turnId: turn.id,
               cwd: session.job.worktreePath,
+              trust: projectTrust,
             })
             if (result.notice) yield { type: 'status', message: result.notice }
             if (result.notice && !result.committed) {
@@ -1209,7 +1218,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
           }
           const asst = lastAssistant(turn.messages)
           if (asst) {
-            stampCheckpoint(asst, session.job, session.todos, session.job.worktreePath)
+            stampCheckpoint(asst, session.job, session.todos, session.job.worktreePath, projectTrust)
             if (asst.checkpoint) {
               try {
                 if (asst.blocks.some((block) => block.type === 'tool_use')) {
@@ -1289,7 +1298,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         await runQueuedCompact()
       }
       // Not in the finally block: a closed stream has no reader, so the next turn shows it.
-      yield* compactNotice()
+      yield* queuedNotice()
       return finished
       } finally {
         stopLockRenew?.()

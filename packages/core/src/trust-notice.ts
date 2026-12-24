@@ -1,13 +1,14 @@
 import { join } from 'node:path'
 import { realpathSync } from 'node:fs'
-import { repositoryGitCommands } from './git-guard'
+import { unusualGitSetup } from './git-guard'
 import { hasProjectHooks } from './hooks/lifecycle'
 import { loadLspConfig } from './lsp/client'
 import { hasProjectAllowRules } from './permissions/rules'
 import { hasProjectPlugins } from './plugins/load'
+import { safeNames, safeText } from './safe-text'
 import { projectRoot, type ProjectTrust } from './trust'
 
-/** The files in `cwd` that only take effect in a trusted project. Empty when they would do nothing. */
+/** What only takes effect in a trusted project, safe to print. Empty when nothing in `cwd` would. */
 export function trustGatedFiles(cwd: string, home: string): string[] {
   const files: string[] = []
   // In the home directory `.ravenclaw` is the user's own configuration, which always applies.
@@ -17,8 +18,8 @@ export function trustGatedFiles(cwd: string, home: string): string[] {
     if (hasProjectAllowRules(cwd)) files.push('.ravenclaw/permissions.json (allow rules)')
     if (hasProjectPlugins(cwd)) files.push('.ravenclaw/plugins/')
   }
-  const commands = repositoryGitCommands(cwd)
-  if (commands.length > 0) files.push(`git configuration (${commands.join(', ')})`)
+  const unusual = unusualGitSetup(cwd)
+  if (unusual.length > 0) files.push(`git status and worktrees (git setup: ${safeNames(unusual)})`)
   return files
 }
 
@@ -27,8 +28,8 @@ export function untrustedProjectNotice(cwd: string, trust: ProjectTrust, home: s
   if (trust.trusted) return undefined
   const files = trustGatedFiles(cwd, home)
   if (files.length === 0) return undefined
-  return `${JSON.stringify(trust.root).slice(1, -1)} is not trusted, so RavenClaw ignores: ${files.join(', ')}. ` +
-    'These files can run commands or grant permissions. If you trust them, run `raven trust` in that folder and start a new session.'
+  return `${safeText(trust.root)} is not trusted, so these stay off: ${files.join(', ')}. ` +
+    'They can run commands or grant permissions. If you trust the project, run `raven trust` in that folder and start a new session.'
 }
 
 function isSameDir(a: string, b: string): boolean {

@@ -24,7 +24,7 @@ A repository can contain files that run commands on your machine or allow comman
 | `.ravenclaw/plugins/` | ignored | adds tools (they still ask) |
 | `allow` rules in `.ravenclaw/permissions.json` | ignored | apply |
 | `deny` and `ask` rules | apply | apply |
-| Commands in the repository's own git configuration (`core.fsmonitor`, filters, checkout hooks) | not run by RavenClaw's status check and new worktrees; read-only git commands ask | run as git does |
+| Git hooks, and settings of the repository's own git configuration that are not known to be harmless | RavenClaw does not read the git state (`unknown`), create or remove worktrees, commit or show `/diff`; read-only git commands ask | run as git does |
 | `AGENTS.md`, `CLAUDE.md`, rules, skills, agents, memory | load | load |
 | `.env` and `bunfig.toml` in the working directory | never read by `raven` | never read by `raven` |
 
@@ -34,14 +34,18 @@ When something was ignored, the session shows one notice that names it.
 - **Trust covers later changes.** After `git pull` or a checkout of someone else's branch, the new hooks and rules are in effect. Review changes under `.ravenclaw/` as you review code, and revoke trust when you no longer want that.
 - A project is the git repository, by real path, or the folder itself outside git. Linked worktrees belong to their main repository if that repository lists them. A repository inside a trusted folder, such as a submodule, is a project of its own. Trust belongs to the path: another repository put at the same path later is trusted too.
 - The list is `$RAVENCLAW_HOME/trusted-projects.json` (mode `0600`). If it is damaged, no project is trusted.
+- Before trust, git works as usual in a plain repository. Plain means: only settings that `git init`, `git clone` or a common host write, with harmless values, and no active file in `.git/hooks`. RavenClaw's own git calls also run without hooks, file system monitors and network access there, so automatic job commits skip your global hooks and the result says so. A clone with Git LFS is not plain, because LFS adds hooks to it. Partial clones and submodule folders are not plain either. Filters from your own `~/.gitconfig` keep working.
+- `.gitattributes` alone runs nothing: it can only name filters and drivers that a git configuration defines.
 - An "always allow" that a tool stores for the project goes to `$RAVENCLAW_HOME/project-permissions.json` while the project is not trusted. It keeps working in later sessions and does not turn on the project's own rules.
+
+RavenClaw does not write its state below `.ravenclaw/` through symbolic links that a repository brings, with or without trust: a linked file is refused, and so is a linked folder that leaves the project.
 
 What trust does not do:
 
 - The agent cannot trust a project with `raven trust` or `--trust-project` from its Bash tool, and file tools need your approval every time to write the two files above. A shell command that you approve, or that your own allow rules match, can still do anything you can, including writing those files.
 - Project instructions, skills and agents are text for the model and load without trust. An untrusted repository can still try to talk the model into something, so read what you approve.
 - MCP servers from your own `config.yaml` start in the project directory. A command such as `npx <name>` may pick up files there.
-- Commands you run yourself (`!cmd`, `raven play`, `/diff`, `git`) and commands you approve use the project's files as usual, such as `package.json` scripts or a `Makefile`.
+- Commands you run yourself (`!cmd`, `raven play`, `git`) and commands you approve use the project's files as usual, such as `package.json` scripts or a `Makefile`.
 - `bun packages/cli/src/index.ts` skips the launcher, so Bun itself reads `.env` and `bunfig.toml` of the working directory. Use `raven` or `bun run raven`.
 
 ## Report a vulnerability

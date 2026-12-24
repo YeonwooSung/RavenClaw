@@ -1,7 +1,9 @@
 import { type Stats, copyFileSync, existsSync, lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { HISTORY_MAX_BUFFER, commitAt, gitToplevel, refSafeId, runGit } from '../tools/session-worktree'
+import { gitRefusal, runGit } from '../git-guard'
+import { HISTORY_MAX_BUFFER, commitAt, gitToplevel, refSafeId } from '../tools/session-worktree'
+import type { ProjectTrust } from '../trust'
 
 // No hooks, no fsmonitor program, no refusal over line endings, no need for a configured identity.
 const QUIET = [
@@ -28,17 +30,23 @@ export function saveUncommitted(
   worktree: string,
   sessionId: string,
   target: string,
+  trust?: ProjectTrust,
 ): { ok: true; ref?: string; saved?: string } | { ok: false; error: string } {
   // A worktree that lost its .git file would otherwise make git act on the repository around it.
   const top = gitToplevel(worktree)
   if (top === undefined || !samePath(top, worktree)) return { ok: false, error: 'not a git worktree' }
+
+  const refusal = gitRefusal(worktree, trust)
+  if (refusal !== undefined) return { ok: false, error: refusal }
 
   let dir: string | undefined
   try {
     dir = mkdtempSync(join(tmpdir(), 'ravenclaw-index-'))
     const index = join(dir, 'index')
     const git: Git = (args, input) => {
-      const result = runGit(worktree, [...QUIET, ...args], HISTORY_MAX_BUFFER, index, input)
+      const result = runGit(worktree, [...QUIET, ...args], {
+        trust, maxBuffer: HISTORY_MAX_BUFFER, indexFile: index, ...(input !== undefined ? { input } : {}),
+      })
       if (!result.ok) {
         throw new Error(result.stderr.trim() || result.stdout.trim() || `git ${args[0]} failed`)
       }
@@ -49,7 +57,7 @@ export function saveUncommitted(
     const head = commitAt(worktree, 'HEAD')
     const headTree = head === undefined ? undefined : git(['rev-parse', `${head}^{tree}`]).trim()
     // Fails while a merge has conflicts; then the worktree holds the only merged content.
-    const staged = runGit(worktree, [...QUIET, 'write-tree'], undefined, index)
+    const staged = runGit(worktree, [...QUIET, 'write-tree'], { trust, indexFile: index })
     const stagedTree = staged.ok ? staged.stdout.trim() : undefined
 
     showHiddenChanges(worktree, git)
@@ -63,7 +71,7 @@ export function saveUncommitted(
       value === headTree || (headTree === undefined && value !== undefined && git(['ls-tree', value]) === '')
     const stagedOnly = stagedTree !== undefined && stagedTree !== tree && !clean(stagedTree)
     const dirty = !clean(tree) || stagedOnly
-    const dropped = head !== undefined && sha !== undefined && !contains(worktree, sha, head)
+    const dropped = head !== undefined && sha !== undefined && !contains(worktree, sha, head, trust)
     if (!dirty && !dropped) return { ok: true }
 
     const saved = [...(dirty ? ['uncommitted changes'] : []), ...(dropped ? ['commits'] : [])].join(' and ')
@@ -82,7 +90,7 @@ export function saveUncommitted(
     const stamp = new Date().toISOString().replace(/[-:.]/g, '')
     const base = `${prefix}/${stamp}`
     let ref = base
-    for (let n = 2; runGit(worktree, ['show-ref', '--verify', '--quiet', ref]).ok; n++) ref = `${base}-${n}`
+    for (let n = 2; runGit(worktree, ['show-ref', '--verify', '--quiet', ref], { trust }).ok; n++) ref = `${base}-${n}`
     // The empty old value makes git refuse to overwrite an existing ref.
     git(['update-ref', ref, commit, ''])
     return { ok: true, ref, saved }
@@ -93,8 +101,8 @@ export function saveUncommitted(
   }
 }
 
-function contains(worktree: string, commit: string, ancestor: string): boolean {
-  return runGit(worktree, ['merge-base', '--is-ancestor', ancestor, commit]).ok
+function contains(worktree: string, commit: string, ancestor: string, trust: ProjectTrust | undefined): boolean {
+  return runGit(worktree, ['merge-base', '--is-ancestor', ancestor, commit], { trust }).ok
 }
 
 /** The ref an earlier attempt left for the same content, so that retries do not pile up refs. */

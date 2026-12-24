@@ -1,6 +1,7 @@
 import { copyFileSync, cpSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { BUN_ISOLATION_FLAGS } from '../packages/core/src/bun-flags'
 
 const root = resolve(import.meta.dir, '..')
 const cli = join(root, 'packages', 'cli')
@@ -45,7 +46,7 @@ async function packCli(destination: string) {
     }
     await Bun.write(join(stage, 'src', 'durable-runtime.ts'), runtime)
 
-    const result = Bun.spawnSync([process.execPath, 'pm', 'pack', '--destination', destination], {
+    const result = Bun.spawnSync([process.execPath, ...BUN_ISOLATION_FLAGS, 'pm', 'pack', '--destination', destination], {
       cwd: stage,
       stdout: 'inherit',
       stderr: 'inherit',

@@ -1,5 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
 import { lastAssistantText } from '../agent/definition'
 import type {
   PermissionMode,
@@ -8,7 +7,8 @@ import type {
   Tool,
   ToolContext,
 } from '../types'
-import { planFilePath } from './plan-file'
+import { writeProjectFile } from '../project-state'
+import { PLAN_FILE, planFilePath } from './plan-file'
 
 const EMPTY_SCHEMA = { type: 'object', properties: {} }
 
@@ -76,8 +76,7 @@ function maybeWritePlanStub(cwd: string): void {
     if (!existsSync(cwd)) return
     const path = planFilePath(cwd)
     if (existsSync(path)) return
-    mkdirSync(dirname(path), { recursive: true })
-    writeFileSync(path, PLAN_STUB, { flag: 'wx' })
+    writeProjectFile(cwd, PLAN_FILE, PLAN_STUB, 'create')
   } catch {
     // best-effort seam; the mode switch still succeeds
   }
@@ -90,7 +89,7 @@ function maybeRefreshPlanFile(ctx: ToolContext): void {
     if (readFileSync(path, 'utf8') !== PLAN_STUB) return
     const text = lastAssistantText(ctx.turn.messages)
     if (!text) return
-    writeFileSync(path, text, 'utf8')
+    writeProjectFile(ctx.turn.cwd, PLAN_FILE, text)
   } catch {
     // best-effort seam; the mode switch still succeeds
   }

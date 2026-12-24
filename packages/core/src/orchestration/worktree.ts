@@ -1,12 +1,14 @@
-import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { SessionJob } from '../types'
-import { gitOptionsFor } from '../git-guard'
+import { gitRefusal, runGit } from '../git-guard'
+import { makeProjectDir, ProjectPathError } from '../project-state'
 import type { ProjectTrust } from '../trust'
 import {
   commitAt,
+  gitToplevel,
   inspectWorktree,
+  isWorktreeDirty,
   nestedWorktrees,
   saveCommits,
   savedRefsSummary,
@@ -14,6 +16,8 @@ import {
   WORKTREE_ADD,
   type WorktreeWork,
 } from '../tools/session-worktree'
+
+export { isWorktreeDirty }
 
 export type IsolationMode = 'none' | 'worktree'
 
@@ -38,25 +42,26 @@ export interface LeftBehindCommits {
 
 export interface WorktreeCleanupReport {
   path: string
-  dirty: boolean
+  dirty: boolean | 'unknown'
   pruned: boolean
   /** Shadow branch left behind: the worktree was kept, or only that branch holds its commits. */
   leftoverBranch?: string
   /** The child's committed work: its current tip. */
   commits?: ChildCommits[]
   leftBehind?: LeftBehindCommits
-  /** Why a clean worktree was kept. */
+  /** Why a worktree was kept that is clean or could not be checked. */
   note?: string
 }
 
 export interface ChildWorktree {
   cwd: string
   created: boolean
+  /** Why no worktree was made although git could have made one. */
+  refused?: string
   cleanup: () => WorktreeCleanupReport
   job?: SessionJob
 }
 
-const GIT_TIMEOUT_MS = 30_000
 const MAX_BRANCH_SUFFIX = 100
 
 export function prepareChildWorktree(
@@ -76,11 +81,14 @@ export function prepareChildWorktree(
   const toplevel = gitToplevel(parentCwd)
   if (!toplevel) return fallback
 
+  const refusal = gitRefusal(toplevel, trust)
+  if (refusal !== undefined) return { ...fallback, refused: refusal }
+
   const worktreePath = join(parentCwd, '.ravenclaw', 'worktrees', childSessionId)
   try {
-    mkdirSync(join(parentCwd, '.ravenclaw', 'worktrees'), { recursive: true })
-  } catch {
-    return fallback
+    makeProjectDir(parentCwd, join('.ravenclaw', 'worktrees'))
+  } catch (error) {
+    return error instanceof ProjectPathError ? { ...fallback, refused: error.message } : fallback
   }
 
   let job: SessionJob | undefined
@@ -91,7 +99,7 @@ export function prepareChildWorktree(
   if (!base.ok || baseSha === '') return fallback
   if (parentJob) {
     shadow = shadowBranchName(childSessionId)
-    added = runGit(toplevel, [...gitOptionsFor(toplevel, trust), ...WORKTREE_ADD, '-b', shadow, worktreePath, baseSha])
+    added = runGit(toplevel, [...WORKTREE_ADD, '-b', shadow, worktreePath, baseSha], { trust })
     if (added.ok) {
       job = {
         baseBranch: parentJob.shadowBranch,
@@ -103,7 +111,7 @@ export function prepareChildWorktree(
       shadow = undefined
     }
   } else {
-    added = runGit(toplevel, [...gitOptionsFor(toplevel, trust), ...WORKTREE_ADD, '--detach', worktreePath, baseSha])
+    added = runGit(toplevel, [...WORKTREE_ADD, '--detach', worktreePath, baseSha], { trust })
   }
   if (!added.ok) return fallback
 
@@ -118,6 +126,7 @@ export function prepareChildWorktree(
       childSessionId,
       baseSha,
       shadow,
+      trust,
     }),
   }
 }
@@ -129,12 +138,23 @@ interface ChildCleanup {
   childSessionId: string
   baseSha: string
   shadow: string | undefined
+  trust: ProjectTrust | undefined
 }
 
 function cleanupChildWorktree(child: ChildCleanup): WorktreeCleanupReport {
-  const { toplevel, worktreePath, baseSha, shadow } = child
-  const dirty = isWorktreeDirty(worktreePath)
-  const work = inspectWorktree(worktreePath, { known: [baseSha], doomedBranch: shadow })
+  const { toplevel, worktreePath, baseSha, shadow, trust } = child
+  const refusal = gitRefusal(worktreePath, trust)
+  if (refusal !== undefined) {
+    return {
+      path: worktreePath,
+      dirty: 'unknown',
+      pruned: false,
+      ...(shadow !== undefined ? { leftoverBranch: shadow } : {}),
+      note: `could not check the worktree: ${refusal}; worktree kept`,
+    }
+  }
+  const dirty = isWorktreeDirty(worktreePath, trust)
+  const work = inspectWorktree(worktreePath, { known: [baseSha], doomedBranch: shadow }, trust)
   const kept = (note?: string): WorktreeCleanupReport => {
     const left = work?.leftBehind.length ?? 0
     return {
@@ -142,28 +162,28 @@ function cleanupChildWorktree(child: ChildCleanup): WorktreeCleanupReport {
       dirty,
       pruned: false,
       ...(shadow !== undefined ? { leftoverBranch: shadow } : {}),
-      ...(work ? commitsField(child, work, holderOf(worktreePath, work.head)) : {}),
+      ...(work ? commitsField(child, work, holderOf(worktreePath, work.head, undefined, trust)) : {}),
       ...(left > 0 ? { leftBehind: { count: left, refs: [], inspect: 'git reflog, run in the kept worktree' } } : {}),
       ...(note !== undefined ? { note } : {}),
     }
   }
   if (dirty) return kept()
   if (!work) return kept('could not check the worktree for commits; worktree kept')
-  const nested = nestedWorktrees(toplevel, worktreePath)
+  const nested = nestedWorktrees(toplevel, worktreePath, trust)
   if (!nested) return kept('could not list the git worktrees inside this one; worktree kept')
   if (nested.length > 0) return kept(`contains other git worktrees: ${nested.join(', ')}; worktree kept`)
 
   const onShadow = !work.headHeld && shadow !== undefined && commitAt(toplevel, `refs/heads/${shadow}`) === work.head
   let branch: string | undefined
-  if (work.headHeld) branch = holderOf(worktreePath, work.head, shadow)
+  if (work.headHeld) branch = holderOf(worktreePath, work.head, shadow, trust)
   else if (onShadow) branch = shadow
   else {
-    branch = createChildBranch(toplevel, child.childSessionId, work.head)
+    branch = createChildBranch(toplevel, child.childSessionId, work.head, trust)
     if (branch === undefined) {
       return kept(`could not create branch ${childBranchName(child.childSessionId)} at ${work.head}; worktree kept`)
     }
   }
-  const saved = saveCommits(toplevel, child.childSessionId, work.leftBehind)
+  const saved = saveCommits(toplevel, child.childSessionId, work.leftBehind, trust)
   if (!saved) return kept('could not save commits the child left behind; worktree kept')
 
   const keepShadow = onShadow || work.branchTip !== undefined
@@ -175,18 +195,18 @@ function cleanupChildWorktree(child: ChildCleanup): WorktreeCleanupReport {
   }
 
   // No --force: when git refuses, something is there that it would not throw away.
-  const removed = runGit(toplevel, ['worktree', 'remove', worktreePath])
+  const removed = runGit(toplevel, ['worktree', 'remove', worktreePath], { trust })
   if (!removed.ok && existsSync(worktreePath)) {
     return {
       path: worktreePath,
-      dirty: isWorktreeDirty(worktreePath),
+      dirty: isWorktreeDirty(worktreePath, trust),
       pruned: false,
       ...extras,
       ...(shadow !== undefined ? { leftoverBranch: shadow } : {}),
       note: 'git worktree remove failed; worktree kept',
     }
   }
-  if (shadow !== undefined && !keepShadow) runGit(toplevel, ['branch', '-D', shadow])
+  if (shadow !== undefined && !keepShadow) runGit(toplevel, ['branch', '-D', shadow], { trust })
   return { path: worktreePath, dirty: false, pruned: true, ...extras }
 }
 
@@ -195,23 +215,28 @@ function childBranchName(childSessionId: string): string {
 }
 
 /** Creates the first free `raven/child-<id>`, `-2`, `-3`, … at `sha`. */
-function createChildBranch(cwd: string, childSessionId: string, sha: string): string | undefined {
+function createChildBranch(cwd: string, childSessionId: string, sha: string, trust: ProjectTrust | undefined): string | undefined {
   for (let n = 1; n <= MAX_BRANCH_SUFFIX; n++) {
     const branch = `${childBranchName(childSessionId)}${n === 1 ? '' : `-${n}`}`
-    if (runGit(cwd, ['branch', '--no-track', branch, sha]).ok) return branch
+    if (runGit(cwd, ['branch', '--no-track', branch, sha], { trust }).ok) return branch
     if (commitAt(cwd, `refs/heads/${branch}`) === undefined) return undefined
   }
   return undefined
 }
 
 /** A branch, remote branch or tag that holds `sha`, preferring the one checked out, then one exactly there. */
-function holderOf(cwd: string, sha: string, doomedBranch?: string): string | undefined {
+function holderOf(
+  cwd: string,
+  sha: string,
+  doomedBranch: string | undefined,
+  trust: ProjectTrust | undefined,
+): string | undefined {
   const current = runGit(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout.trim()
   if (current !== '' && current !== doomedBranch) return current
   const exclude = (stdout: string) => stdout.split('\n').find((name) => name !== '' && name !== doomedBranch)
   for (const match of ['--points-at', '--contains']) {
     for (const refs of ['refs/heads', 'refs/remotes', 'refs/tags']) {
-      const found = exclude(runGit(cwd, ['for-each-ref', '--count=2', `${match}=${sha}`, '--format=%(refname:short)', refs]).stdout)
+      const found = exclude(runGit(cwd, ['for-each-ref', '--count=2', `${match}=${sha}`, '--format=%(refname:short)', refs], { trust }).stdout)
       if (found !== undefined) return found
     }
   }
@@ -224,39 +249,8 @@ function commitsField(child: ChildCleanup, work: WorktreeWork, branch: string | 
   if (count === 0) return {}
   const callerHead = commitAt(child.callerCwd, 'HEAD')
   if (work.headHeld && callerHead !== undefined
-    && runGit(child.toplevel, ['merge-base', '--is-ancestor', head, callerHead]).ok) return {}
+    && runGit(child.toplevel, ['merge-base', '--is-ancestor', head, callerHead], { trust: child.trust }).ok) return {}
   // Branch names may hold shell characters; the SHA never does.
   const target = branch !== undefined && /^\w[\w./-]*$/.test(branch) ? branch : head
   return { commits: [{ ...(branch !== undefined ? { branch } : {}), count, head, merge: `git merge ${target}` }] }
-}
-
-export function isWorktreeDirty(cwd: string): boolean {
-  const result = runGit(cwd, ['status', '--porcelain'])
-  if (!result.ok) return true
-  return result.stdout.length > 0
-}
-
-function gitToplevel(cwd: string): string | undefined {
-  const result = runGit(cwd, ['rev-parse', '--show-toplevel'])
-  if (!result.ok) return undefined
-  const line = result.stdout.trim()
-  return line.length > 0 ? line : undefined
-}
-
-function runGit(cwd: string, args: string[]): { ok: boolean; stdout: string } {
-  try {
-    const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' }
-    delete env.GIT_DIR
-    delete env.GIT_WORK_TREE
-    delete env.GIT_INDEX_FILE
-    const result = spawnSync('git', ['-c', 'core.fsmonitor=false', ...args], {
-      cwd,
-      encoding: 'utf8',
-      timeout: GIT_TIMEOUT_MS,
-      env,
-    })
-    return { ok: result.status === 0, stdout: result.stdout ?? '' }
-  } catch {
-    return { ok: false, stdout: '' }
-  }
 }

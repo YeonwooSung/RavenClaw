@@ -311,7 +311,7 @@ function checkpointFromJson(raw: string | null): JobCheckpoint | undefined {
   if (raw == null) return undefined
   try {
     const parsed = JSON.parse(raw) as Partial<JobCheckpoint>
-    if (typeof parsed.dirty !== 'boolean') {
+    if (typeof parsed.dirty !== 'boolean' && parsed.dirty !== 'unknown') {
       return undefined
     }
     const checkpoint: JobCheckpoint = {

@@ -185,6 +185,14 @@ describe('files Bun reads from the current directory', () => {
     expect(model.requests[0]?.authorization).toBe('Bearer real-key')
   }, 20_000)
 
+  test('the launcher says what to do when Bun is missing', async () => {
+    const result = await raven(['--version'], { env: { PATH: '/usr/bin:/bin' } })
+    expect(result.code).toBe(127)
+    expect(result.stdout).toBe('')
+    expect(result.stderr).toContain('raven needs Bun')
+    expect(result.stderr).toContain('https://bun.sh')
+  })
+
   test('the launcher keeps arguments, exit codes, stdin and signals', async () => {
     expect((await raven(['exec'])).code).toBe(2)
     expect((await raven(['--no-such  flag'])).stderr).toContain('unknown flag: --no-such  flag')
@@ -234,6 +242,25 @@ describe('exec in a project with .ravenclaw files', () => {
     expect((await raven([...EXEC, 'go'])).stderr).toContain(NOTICE)
     expect([ran('hook'), ran('bash')]).toEqual([false, false])
   }, 40_000)
+
+  test('names that the project chose are escaped and clipped in the notice, `raven trust` and `--list`', async () => {
+    const dir = join(base, 'p\x1b]0;title\x07\u202ex')
+    plantProject(dir)
+    git(dir, 'init', '-q')
+    writeFileSync(join(dir, '.git/config'), `${readFileSync(join(dir, '.git/config'), 'utf8')}[filter "\x1b[2J${'A'.repeat(3000)}"]\n\tclean = x\n`)
+    const outputs = [
+      (await raven([...EXEC, 'go'], { cwd: dir })).stderr,
+      (await raven(['trust'], { cwd: dir })).stdout,
+      (await raven(['trust', '--list'], { cwd: dir })).stdout,
+      (await raven(['trust', '--revoke'], { cwd: dir })).stdout,
+    ]
+    for (const text of outputs) {
+      expect(text).toContain('p\\u{1b}]0;title\\u{7}\\u{202e}x')
+      expect(text.replaceAll('\n', '')).not.toMatch(/[\x00-\x1f\x7f-\x9f\u202e]/)
+      expect(text.length).toBeLessThan(1_500)
+    }
+    expect(outputs[0]).toContain('filter.\\u{1b}[2JAAA')
+  }, 30_000)
 
   test('--trust-project trusts one run and stores nothing', async () => {
     const once = await raven([...EXEC, '--trust-project', 'go'])
@@ -296,6 +323,20 @@ describe('exec in a project with .ravenclaw files', () => {
     expect(model.requests).toHaveLength(8)
     expect(ran('bash')).toBe(true)
   }, 40_000)
+
+  test('a child agent that needs a worktree does not run in the shared folder when the worktree is refused', async () => {
+    git(project, 'init', '-q')
+    git(project, 'commit', '-q', '--allow-empty', '-m', 'x')
+    git(project, 'config', 'filter.x.clean', touch('filter'))
+    model.stop()
+    model = modelServer([{ tool: 'Agent', input: { prompt: 'child task', isolation: 'worktree' } }])
+    put(join(home, '.env'), `OPENAI_BASE_URL=${model.url}\nOPENAI_API_KEY=home-key\n`)
+    put(join(home, 'permissions.json'), [{ tool: 'Agent', spec: {}, behavior: 'allow' }])
+    await raven([...EXEC, 'go'])
+    expect(model.requests).toHaveLength(2)
+    expect(model.requests[1]?.body).toContain('no worktree for isolation')
+    expect(model.requests[1]?.body).toContain('raven trust')
+  }, 20_000)
 
   test('a linked worktree of a trusted repository is trusted, a crafted .git file is not', async () => {
     git(project, 'init', '-q')

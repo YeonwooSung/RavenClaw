@@ -1,5 +1,6 @@
 import { lookup } from 'node:dns/promises'
 import type { Tool, ToolContext } from '../types'
+import { safeText } from '../safe-text'
 import { htmlToMarkdown, isHtmlPayload } from './html-to-md'
 import { parseWithSchema } from './parse'
 import { TRUNCATION_NOTE } from './read-lines'
@@ -41,7 +42,7 @@ export const fetchTool: Tool<FetchInput, string> = {
     return 'cancel'
   },
   async checkPermissions(input: FetchInput) {
-    return { behavior: 'ask', message: `Fetch ${input.url}` }
+    return { behavior: 'ask', message: `Fetch ${safeText(input.url)}` }
   },
   async execute(input: FetchInput, ctx: ToolContext) {
     if (ctx.signal.aborted) throw abortError()

@@ -1,6 +1,8 @@
 import { startsUserTurn } from '../loop/repair'
-import { getSessionWorktree, runGit } from '../tools/session-worktree'
+import { runGit, type GitResult } from '../git-guard'
+import { getSessionWorktree } from '../tools/session-worktree'
 import { projectSessionTodos } from '../tools/todo'
+import type { ProjectTrust } from '../trust'
 import type { JobCheckpoint, Message, SessionJob, SessionRecord, SessionStore } from '../types'
 import { formatUndoNotice, type FileHistory, type UndoResult } from './file-history'
 import { clearSessionJobError, setSessionJobError } from './job'
@@ -159,6 +161,7 @@ export async function rewindToCheckpoint(opts: {
   session: SessionRecord
   messages: Message[]
   store: SessionStore
+  trust?: ProjectTrust | undefined
 }): Promise<{ ok: boolean; notice: string; messages: Message[] }> {
   const job = opts.session.job
   if (!job) {
@@ -175,7 +178,7 @@ export async function rewindToCheckpoint(opts: {
   const checkpoint = lastGitCheckpoint(next)
   const sha = checkpoint?.commitSha ?? job.baseCommitSha
 
-  const saved = saveUncommitted(job.worktreePath, opts.session.id, sha)
+  const saved = saveUncommitted(job.worktreePath, opts.session.id, sha, opts.trust)
   if (!saved.ok) return { ok: false, notice: saveFailedNotice(saved.error), messages: opts.messages }
 
   // A generation names one boundary, so every rewind takes the next one.
@@ -201,7 +204,7 @@ export async function rewindToCheckpoint(opts: {
   opts.session.compactGeneration = nextSession.compactGeneration
   opts.session.updatedAt = nextSession.updatedAt
 
-  const reset = hardReset(job.worktreePath, sha)
+  const reset = hardReset(job.worktreePath, sha, opts.trust)
   if (!reset.ok) {
     const detail = reset.stderr.trim() || reset.stdout.trim() || 'git reset failed'
     const notice = `rewind reset failed: ${detail}`
@@ -241,9 +244,9 @@ export async function rewindToCheckpoint(opts: {
   return { ok: true, notice, messages: next }
 }
 
-function hardReset(worktree: string, sha: string): ReturnType<typeof runGit> {
+function hardReset(worktree: string, sha: string, trust: ProjectTrust | undefined): GitResult {
   // Recursing would wipe edits inside submodules, which cannot be saved from here.
-  return runGit(worktree, ['-c', 'submodule.recurse=false', 'reset', '--hard', sha])
+  return runGit(worktree, ['-c', 'submodule.recurse=false', 'reset', '--hard', sha], { trust })
 }
 
 function saveFailedNotice(error: string): string {
@@ -255,6 +258,7 @@ function savedNotice(save: { ref?: string; saved?: string }): string {
 }
 
 function dirtyNotice(checkpoint: JobCheckpoint | undefined): string {
+  if (checkpoint?.dirty === 'unknown') return '; whether the checkpoint had uncommitted edits is unknown, they are not part of it'
   return checkpoint?.dirty === true
     ? '; the checkpoint had uncommitted edits, which are not part of it'
     : ''
@@ -272,13 +276,14 @@ export async function maybeFinishRewindReset(opts: {
   session: SessionRecord
   store: SessionStore
   messages?: Message[]
+  trust?: ProjectTrust | undefined
 }): Promise<RewindResetResult> {
   const job = opts.session.job
   const sha = job?.pendingResetSha
   if (!job || !sha) return { ran: false, ok: true }
 
-  const saved = saveUncommitted(job.worktreePath, opts.session.id, sha)
-  const reset = saved.ok ? hardReset(job.worktreePath, sha) : undefined
+  const saved = saveUncommitted(job.worktreePath, opts.session.id, sha, opts.trust)
+  const reset = saved.ok ? hardReset(job.worktreePath, sha, opts.trust) : undefined
   if (!saved.ok || !reset?.ok) {
     const detail = reset?.stderr.trim() || reset?.stdout.trim() || 'git reset failed'
     const notice = saved.ok ? `rewind reset failed: ${detail}` : saveFailedNotice(saved.error)

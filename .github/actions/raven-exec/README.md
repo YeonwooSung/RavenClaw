@@ -22,7 +22,7 @@ if: github.event.pull_request == null || github.event.pull_request.head.repo.ful
 
 This condition does not see a `workflow_run` job that checks out a pull request by hand. Do not use the action there.
 
-The flag needs a `raven` newer than 0.1.33. Use the action and `raven-version` of the same release.
+The flag needs `raven` 0.1.34 or later, and the action stops with an error on an older one. Use the action and `raven-version` of the same release.
 
 ## Required: `.ravenclaw/permissions.json`
 
@@ -39,11 +39,11 @@ The step fails if that file is missing or empty. Do not add a `*` / empty-spec B
 ```yaml
 # .ravenclaw/permissions.json must exist in the repo (see above).
 - uses: actions/checkout@v7
-- uses: YeonwooSung/RavenClaw/.github/actions/raven-exec@v0.1.33
+- uses: YeonwooSung/RavenClaw/.github/actions/raven-exec@v0.1.34
   with:
     prompt: run bun test
     working-directory: .
-    raven-version: 0.1.33   # optional; omit if `raven` is already on PATH
+    raven-version: 0.1.34   # optional; omit if `raven` is already on PATH
   env:
     ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
     # or OPENAI_API_KEY / local OPENAI_BASE_URL

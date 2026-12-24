@@ -1155,16 +1155,22 @@ async function executeOneCall(
         if (answer === 'allow_always' && !decision.externalFiles) {
           const scope = decision.saveAs ?? 'session'
           const policyCwd = state.turn.projectCwd ?? state.turn.cwd
-          const saved = await persistAllowAlways({
-            store: state.store,
-            sessionId: state.turn.sessionId,
-            cwd: policyCwd,
-            trust: turnTrust(state.turn),
-            scope,
-            tool: callName,
-            spec: commandOrPath(input) ?? {},
-          })
-          box.rules = appendPermissionRule(box.rules, saved, scope)
+          try {
+            const saved = await persistAllowAlways({
+              store: state.store,
+              sessionId: state.turn.sessionId,
+              cwd: policyCwd,
+              trust: turnTrust(state.turn),
+              scope,
+              tool: callName,
+              spec: commandOrPath(input) ?? {},
+            })
+            box.rules = appendPermissionRule(box.rules, saved, scope)
+          } catch (error) {
+            if (scope === 'session' || !(error instanceof Error)) throw error
+            // The user approved this call; only the file with the rules could not be written.
+            events.push({ type: 'status', message: error.message, level: 'warning' })
+          }
         }
         if (decision.externalFiles) ctx.externalFiles = decision.externalFiles
         allowed = true

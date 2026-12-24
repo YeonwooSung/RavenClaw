@@ -1,6 +1,6 @@
-import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from 'node:child_process'
 import type { PermissionMode, SystemPart } from '../types'
-import { inertGitOptions } from '../git-guard'
+import { runGit } from '../git-guard'
+import type { ProjectTrust } from '../trust'
 import { discoverSkills } from '../tools/skill'
 import { loadCodingPosture } from './coding-posture'
 import { loadProjectFileTree } from './file-tree'
@@ -11,12 +11,21 @@ const PERMISSION_MODE_LINE = /^Current permission mode: \S+$/m
 
 const SKILL_DESC_MAX = 60
 
+interface GitSnapshot {
+  branch: string
+  head: string
+  /** `unknown`: the project is not trusted and git could run its commands. */
+  dirty: boolean | 'unknown'
+}
+
 export interface PromptBuildInput {
   cwd: string
   permissionMode: PermissionMode
   locale?: string
   skills?: Array<{ name: string; description: string; disabled?: boolean }>
-  git?: { branch: string; head: string; dirty: boolean } | null
+  git?: GitSnapshot | null
+  /** Decides how the git state is read. Without one the project counts as not trusted. */
+  trust?: ProjectTrust
   /** Optional preloaded project text (tests). If omitted, load from cwd walk. */
   projectFilesText?: string
   instructionFiles?: import('../config').InstructionFilesMode
@@ -73,7 +82,7 @@ export function applyPermissionMode(parts: SystemPart[], mode: PermissionMode): 
 
 function buildContextPrompt(
   projectText: string,
-  git: { branch: string; head: string; dirty: boolean } | null,
+  git: GitSnapshot | null,
   memoryText: string,
   fileTree: string,
   posture: string,
@@ -96,7 +105,7 @@ function buildContextPrompt(
     lines.push('Git snapshot:')
     lines.push(`branch: ${git.branch}`)
     lines.push(`HEAD: ${git.head}`)
-    lines.push(`dirty: ${git.dirty ? 'true' : 'false'}`)
+    lines.push(`dirty: ${git.dirty}`)
   }
   if (posture.length > 0) {
     if (lines.length > 1) lines.push('')
@@ -135,26 +144,22 @@ function clipSkillDescription(description: string): string {
 
 function resolveGit(
   input: PromptBuildInput,
-): { branch: string; head: string; dirty: boolean } | null {
+): GitSnapshot | null {
   if (input.git === null) return null
   if (input.git !== undefined) return input.git
-  return tryGitSnapshot(input.cwd)
+  return tryGitSnapshot(input.cwd, input.trust)
 }
 
-function tryGitSnapshot(cwd: string): { branch: string; head: string; dirty: boolean } | null {
-  try {
-    const opts: ExecFileSyncOptionsWithStringEncoding = {
-      cwd,
-      encoding: 'utf8',
-      timeout: 2_000,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }
-    const branch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], opts).trim()
-    const head = execFileSync('git', ['rev-parse', 'HEAD'], opts).trim()
-    // Runs before anyone trusted the project, so it must not run the repository's commands.
-    const status = execFileSync('git', [...inertGitOptions(cwd), 'status', '--porcelain', '--ignore-submodules=all'], opts)
-    return { branch, head, dirty: status.trim().length > 0 }
-  } catch {
-    return null
+function tryGitSnapshot(cwd: string, trust: ProjectTrust | undefined): GitSnapshot | null {
+  const git = (...args: string[]) => runGit(cwd, args, { trust, timeoutMs: 2_000 })
+  const branch = git('rev-parse', '--abbrev-ref', 'HEAD')
+  const head = git('rev-parse', 'HEAD')
+  if (!branch.ok || !head.ok) return null
+  const status = git('status', '--porcelain', '--ignore-submodules=all')
+  if (!status.ok && !status.refused) return null
+  return {
+    branch: branch.stdout.trim(),
+    head: head.stdout.trim(),
+    dirty: status.refused ? 'unknown' : status.stdout.trim().length > 0,
   }
 }

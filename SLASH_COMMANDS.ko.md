@@ -346,6 +346,7 @@ Esc로 취소한다. OpenTUI에서는 `/theme`가 현재 테마와 선택지를 
 - `commit on` / `commit off`: `session.jobAutoCommit` 설정 후 upsert. notice `job commit on|off`
 - 진입 성공 시 `session.job = { baseBranch, shadowBranch, baseCommitSha, worktreePath }`, cwd를 worktree로 바꾸고 upsert. notice `job ${shadowBranch}`
 - 모델 턴을 시작하지 않는다. auto-commit 기본은 off
+- 신뢰하지 않은 프로젝트에서는 git 훅 없이 커밋하고 이를 알린다. git 설정이 평범하지 않으면 `raven trust`를 안내하며 job을 거절한다 ([SECURITY.md](SECURITY.md#project-trust))
 - 관련: `/pr`, `/rewind`, CLI `--worktree`
 
 ### `/pr [title]`
@@ -364,7 +365,7 @@ Esc로 취소한다. OpenTUI에서는 `/theme`가 현재 테마와 선택지를 
 - 분류: host-only
 - 인자 없음: 토글. `close`: 닫기. 양의 정수: 1-based 파일 선택. 그 외 `usage: /diff [n|close]`
 - `git rev-parse --is-inside-work-tree`, `git diff --no-color --no-ext-diff`, `git diff --cached …`. timeout 30s, `GIT_TERMINAL_PROMPT=0`
-- 뷰: `not a git repository` / `no uncommitted changes` / 파일 목록 + 선택된 패치(기본 40줄)
+- 뷰: `not a git repository` / `no uncommitted changes` / `changes unknown: …`(신뢰하지 않은 프로젝트의 git 설정이 평범하지 않을 때) / 파일 목록 + 선택된 패치(기본 40줄)
 - 라벨 `staged` / `unstaged` / `staged+unstaged`. 패치 텍스트 cap 20_000
 - Ink: `DiffPanel`, Escape로 닫음(별도 notice 없음). OpenTUI: 닫을 때 `diff closed`
 - Ink는 턴이 끝나면 열린 패널을 다시 읽는다

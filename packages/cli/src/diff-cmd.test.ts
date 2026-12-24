@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -192,6 +192,27 @@ describe('formatJobDiffPanel', () => {
 
   test('formatJobDiffPanel surfaces jobDiff failure notice', () => {
     expect(formatJobDiffPanel({ ok: false, notice: 'git failed' })).toEqual(['git failed'])
+  })
+})
+
+describe('a repository that names commands', () => {
+  test('is not read before the project is trusted', () => {
+    const cwd = tempCwd('ravenclaw-diff-guard-')
+    initGitRepo(cwd)
+    writeFileSync(join(cwd, 'a.txt'), 'one\n')
+    runGit(cwd, ['add', '.'])
+    runGit(cwd, ['commit', '-m', 'x'])
+    writeFileSync(join(cwd, 'a.txt'), 'two\n')
+    writeFileSync(join(cwd, '.gitattributes'), '*.txt filter=e diff=e\n')
+    runGit(cwd, ['config', 'filter.e.clean', `touch '${join(cwd, 'ran')}'; cat`])
+    runGit(cwd, ['config', 'diff.e.textconv', `touch '${join(cwd, 'ran')}'; cat`])
+    for (const text of [formatGitDiff(cwd), formatDiffPanel(loadGitDiff(cwd)).join('\n')]) {
+      expect(text).toStartWith('changes unknown: ')
+      expect(text).toContain('raven trust')
+    }
+    expect(existsSync(join(cwd, 'ran'))).toBe(false)
+    expect(formatGitDiff(cwd, { root: cwd, trusted: true })).toContain('+two')
+    expect(existsSync(join(cwd, 'ran'))).toBe(true)
   })
 })
 

@@ -3,6 +3,7 @@ import {
   projectRoot,
   ravenclawHome,
   readTrustStore,
+  safeText,
   setProjectTrust,
   trustGatedFiles,
 } from '@ravenclaw/core'
@@ -27,23 +28,24 @@ export function runTrustCommand(opts: {
     if (opts.action === 'list') {
       const projects = readTrustStore(home)
       if (!projects) return { text: 'trusted-projects.json is damaged, so no project is trusted. Fix it or delete it.', code: 1 }
-      return { text: projects.map((project) => project.path).join('\n') || 'no trusted projects', code: 0 }
+      return { text: projects.map((project) => safeText(project.path)).join('\n') || 'no trusted projects', code: 0 }
     }
     const root = projectRoot(opts.cwd)
+    const name = safeText(root)
     if (opts.action === 'revoke') {
-      return { text: setProjectTrust(root, false, home) ? `no longer trusted: ${root}` : `not trusted: ${root}`, code: 0 }
+      return { text: setProjectTrust(root, false, home) ? `no longer trusted: ${name}` : `not trusted: ${name}`, code: 0 }
     }
     const added = setProjectTrust(root, true, home)
     const files = trustGatedFiles(opts.cwd, home)
     return {
       text: [
-        `${added ? 'trusted' : 'already trusted'}: ${root}`,
+        `${added ? 'trusted' : 'already trusted'}: ${name}`,
         ...(files.length > 0 ? [`In effect from the next session: ${files.join(', ')}`] : []),
         'This covers later changes to these files, in every folder and worktree of the project. Undo it with `raven trust --revoke`.',
       ].join('\n'),
       code: 0,
     }
   } catch (error) {
-    return { text: error instanceof Error ? error.message : String(error), code: 1 }
+    return { text: safeText(error instanceof Error ? error.message : String(error)), code: 1 }
   }
 }

@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
-import { BUN_ISOLATION_FLAGS } from './bun-flags'
+import { BUN_ISOLATION_FLAGS } from '@ravenclaw/core/bun-flags'
 
 export const MCP_REAP_GRACE_MS = 3_000
 export const MCP_REAPER_FLAG = '--mcp-reaper'

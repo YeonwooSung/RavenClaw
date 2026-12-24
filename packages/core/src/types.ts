@@ -379,7 +379,8 @@ export type SessionJob = {
 export type JobCheckpoint = {
   commitSha?: string
   todoSnapshot: TodoItem[]
-  dirty: boolean
+  /** `unknown`: git could not be asked, because the project is not trusted. */
+  dirty: boolean | 'unknown'
 }
 
 export interface SessionRecord {

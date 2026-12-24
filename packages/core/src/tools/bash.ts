@@ -2,7 +2,8 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Tool, ToolContext } from '../types'
 import { ravenclawHome } from '../home'
-import { repositoryGitCommands } from '../git-guard'
+import { unusualForShell } from '../git-guard'
+import { safeNames } from '../safe-text'
 import { turnTrust } from '../trust'
 import { enqueueAgentMail, formatBashMailboxNotice } from '../tasks/mailbox'
 import { parseWithSchema } from './parse'
@@ -231,11 +232,11 @@ export function createBashTool(backend: TerminalBackend): Tool<BashInput, BashRe
       if (isReadOnlyBashCommand(input.command)) {
         // Without quotes and backslashes: `g\it` runs git too.
         if (/git/.test(input.command.replace(/["'\\]/g, '')) && !turnTrust(ctx.turn).trusted) {
-          const commands = repositoryGitCommands(ctx.turn.cwd)
-          if (commands.length > 0) {
+          const unusual = unusualForShell(ctx.turn.cwd)
+          if (unusual.length > 0) {
             return {
               behavior: 'ask',
-              message: `Run this command? The project is not trusted and its git configuration names commands to run: ${commands.join(', ')}.`,
+              message: `Run this command? The project is not trusted, and git could run commands because of its setup: ${safeNames(unusual)}.`,
               saveAs: 'session',
             }
           }

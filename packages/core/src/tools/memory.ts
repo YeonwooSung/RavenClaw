@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join, relative } from 'node:path'
 import { isInTreePath } from '../permissions/modes'
+import { assertProjectPath, writeProjectFile } from '../project-state'
 import { MEMORY_FILE_CHAR_CAP } from '../prompt/memory'
 import type { Tool, ToolContext } from '../types'
 import { parseWithSchema } from './parse'
@@ -72,7 +73,7 @@ export function createMemoryTool(
         if (next.body.length > MEMORY_FILE_CHAR_CAP) {
           return `Memory failed: file would exceed ${MEMORY_FILE_CHAR_CAP} characters; consolidate first`
         }
-        await writeMemoryBody(path, next.body, ctx, backend)
+        await writeMemoryBody(root, path, next.body, ctx, backend)
       } catch (error) {
         if (isAbortError(error) || ctx.signal.aborted) throw abortError()
         const message = error instanceof Error ? error.message : String(error)
@@ -150,14 +151,14 @@ async function readMemoryBody(
 }
 
 async function writeMemoryBody(
+  root: string,
   path: string,
   body: string,
   ctx: ToolContext,
   backend?: TerminalBackend,
 ): Promise<void> {
   if (!isDockerMemory(backend) || backend === undefined) {
-    mkdirSync(dirname(path), { recursive: true })
-    writeFileSync(path, body, 'utf8')
+    writeProjectFile(root, relative(root, path), body)
     return
   }
   const fs = createWorkspaceFs({
@@ -165,6 +166,8 @@ async function writeMemoryBody(
     exec: backend,
     signal: ctx.signal,
   })
+  // The container writes to the same folder.
+  assertProjectPath(root, relative(root, path))
   await fs.mkdir(dirname(path))
   await fs.writeFile(path, body)
 }

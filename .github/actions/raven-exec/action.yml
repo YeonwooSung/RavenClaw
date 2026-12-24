@@ -97,6 +97,14 @@ runs:
           exit 1
         fi
 
+        # An older raven does not know --trust-project.
+        needed='0.1.34'
+        found="$(raven --version 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
+        if [ "$(printf '%s\n' "${needed}" "${found:-0.0.0}" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" != "${needed}" ]; then
+          echo "::error::raven-exec needs raven ${needed} or later, found ${found:-no version}. Set the input raven-version."
+          exit 1
+        fi
+
         mkdir -p "${RAVENCLAW_HOME}"
         out="${RUNNER_TEMP:-/tmp}/raven-exec.jsonl"
 

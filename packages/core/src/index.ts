@@ -252,6 +252,9 @@ export {
   type ProjectTrust,
   type TrustedProject,
 } from './trust'
+export { gitRefusal, runGit, type GitOptions, type GitResult } from './git-guard'
+export { safeName, safeNames, safeText } from './safe-text'
+export { assertProjectPath, writeProjectFile } from './project-state'
 export { trustGatedFiles, untrustedProjectNotice } from './trust-notice'
 export { safetyCheck } from './permissions/safety'
 export { createPlanModeTools } from './tools/plan-mode'

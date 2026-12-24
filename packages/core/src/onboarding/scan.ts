@@ -1,8 +1,8 @@
-import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { agentCatalog } from '../agent/catalog'
 import type { McpConfig } from '../config'
+import { runGit } from '../git-guard'
 import { listConfiguredHookEvents } from '../hooks/lifecycle'
 import type { ProjectTrust } from '../trust'
 import { discoverSkills } from '../tools/skill'
@@ -114,11 +114,8 @@ function firstHeading(text: string | undefined): string | undefined {
 }
 
 function teamNameFromGit(cwd: string): string | undefined {
-  const r = spawnSync('git', ['-C', cwd, 'remote', 'get-url', 'origin'], {
-    encoding: 'utf8',
-    timeout: GIT_TIMEOUT_MS,
-  })
-  if (r.status !== 0) return undefined
+  const r = runGit(cwd, ['config', '--get', 'remote.origin.url'], { timeoutMs: GIT_TIMEOUT_MS })
+  if (!r.ok) return undefined
   const url = r.stdout.trim()
   if (url.length === 0) return undefined
   const stripped = url.replace(/\/+$/, '').replace(/\.git$/, '')

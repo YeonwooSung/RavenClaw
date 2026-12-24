@@ -534,6 +534,7 @@ async function finishOpenEngine(
   })
   const system = buildSystemParts({
     cwd: session.cwd,
+    trust: projectTrust,
     permissionMode: session.permissionMode,
     instructionFiles: opts.config.instructionFiles,
     ...(opts.config.bare === true ? { bare: true } : {}),

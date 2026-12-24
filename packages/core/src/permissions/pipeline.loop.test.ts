@@ -425,6 +425,36 @@ describe('permission pipeline in queryLoop', () => {
     }
   })
 
+  test('"always" with a damaged rules file runs the call once, says why, and keeps the file', async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'raven-damaged-rules-')))
+    const savedHome = process.env.RAVENCLAW_HOME
+    process.env.RAVENCLAW_HOME = dir
+    writeFileSync(join(dir, 'project-permissions.json'), '{')
+    const store = createMemoryStore()
+    const session = makeSession({ cwd: dir })
+    await store.createSession(session)
+    const tool: Tool = {
+      ...writeTool as Tool,
+      checkPermissions: async () => ({ behavior: 'ask', message: 'Write?', saveAs: 'project' }),
+    }
+    const engine = await createSessionEngine(engineOpts({
+      session, store, tools: [tool],
+      provider: createFakeProvider([toolThenStop('w', 'Write', { path: 'a.txt', content: 'one' }), textThenStop('done')]),
+      askUser: async () => 'allow_always',
+    }))
+    try {
+      const { events } = await collect(engine.submitMessage('Write.'))
+      expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toBe('one')
+      expect(events).toContainEqual({ type: 'status', level: 'warning', message: expect.stringContaining('not a valid rules file') as unknown as string })
+      expect(readFileSync(join(dir, 'project-permissions.json'), 'utf8')).toBe('{')
+    } finally {
+      await engine.close()
+      if (savedHome === undefined) delete process.env.RAVENCLAW_HOME
+      else process.env.RAVENCLAW_HOME = savedHome
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test('TUI dontAsk writes an ordinary external file but not RAVENCLAW_HOME config', async () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), 'raven-protected-home-')))
     const cwd = join(dir, 'workspace')

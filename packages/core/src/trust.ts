@@ -1,12 +1,15 @@
-import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { ravenclawHome } from './home'
+import { withFileLock, writeFileAtomic } from './state-file'
 import type { Turn } from './types'
 
 export const TRUST_STORE_FILE = 'trusted-projects.json'
 
 /** Set in every shell the Bash tool starts. `raven trust` and `--trust-project` refuse to run there. */
 export const AGENT_SHELL_ENV = 'RAVENCLAW_AGENT_SHELL'
+
+const LOCK_WAIT_MS = 8_000
 
 /** Links and config files under `.git` are short; anything larger is not one. */
 const MAX_LINK_BYTES = 8192
@@ -65,21 +68,19 @@ export function readTrustStore(home = ravenclawHome()): TrustedProject[] | undef
 /** Returns false when the store already says so. Throws when the store is damaged or cannot be written. */
 export function setProjectTrust(root: string, trusted: boolean, home = ravenclawHome()): boolean {
   const path = join(home, TRUST_STORE_FILE)
+  mkdirSync(home, { recursive: true })
+  // Two terminals may write at once, and losing a `--revoke` would leave the project trusted.
+  return withFileLock('trust store', `${path}.lock`, LOCK_WAIT_MS, () => updateTrustStore(path, root, trusted, home))
+}
+
+function updateTrustStore(path: string, root: string, trusted: boolean, home: string): boolean {
   const stored = readTrustStore(home)
   if (!stored) throw new Error(`${path} is not a valid trust store, so no project is trusted. Fix it or delete it.`)
   if (stored.some((project) => project.path === root) === trusted) return false
   const projects = trusted
     ? [...stored, { path: root, trustedAt: new Date().toISOString() }]
     : stored.filter((project) => project.path !== root)
-  mkdirSync(home, { recursive: true })
-  const draft = `${path}.${crypto.randomUUID()}.tmp`
-  try {
-    writeFileSync(draft, `${JSON.stringify({ projects }, null, 2)}\n`, { mode: 0o600, flag: 'wx' })
-    renameSync(draft, path)
-  } catch (error) {
-    rmSync(draft, { force: true })
-    throw error
-  }
+  writeFileAtomic(path, `${JSON.stringify({ projects }, null, 2)}\n`, 0o600)
   return true
 }
 

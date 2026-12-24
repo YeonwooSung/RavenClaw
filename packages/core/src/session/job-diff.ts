@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { runGit } from '../tools/session-worktree'
+import { runGit } from '../git-guard'
+import type { ProjectTrust } from '../trust'
 import type { SessionJob } from '../types'
 
 export type JobDiffOp = 'create' | 'update' | 'delete' | 'rename'
@@ -14,13 +15,13 @@ export type JobDiff = {
   files: JobDiffFile[]
 }
 
-export function jobDiff(job: SessionJob): JobDiff | { ok: false; notice: string } {
+export function jobDiff(job: SessionJob, trust?: ProjectTrust): JobDiff | { ok: false; notice: string } {
   const cwd = job.worktreePath
 
-  const headResult = runGit(cwd, ['rev-parse', 'HEAD'])
+  const headResult = runGit(cwd, ['rev-parse', 'HEAD'], { trust })
   if (!headResult.ok) return fail(headResult)
 
-  const statusResult = runGit(cwd, ['status', '--porcelain'])
+  const statusResult = runGit(cwd, ['status', '--porcelain'], { trust })
   if (!statusResult.ok) return fail(statusResult)
 
   const committedName = runGit(cwd, [
@@ -29,7 +30,7 @@ export function jobDiff(job: SessionJob): JobDiff | { ok: false; notice: string 
     '--find-renames',
     job.baseCommitSha,
     'HEAD',
-  ])
+  ], { trust })
   if (!committedName.ok) return fail(committedName)
 
   const committedNum = runGit(cwd, [
@@ -38,17 +39,17 @@ export function jobDiff(job: SessionJob): JobDiff | { ok: false; notice: string 
     '--find-renames',
     job.baseCommitSha,
     'HEAD',
-  ])
+  ], { trust })
   if (!committedNum.ok) return fail(committedNum)
 
   // Worktree vs HEAD already includes staged + unstaged; do not also add --cached.
-  const dirtyName = runGit(cwd, ['diff', '--name-status', 'HEAD'])
+  const dirtyName = runGit(cwd, ['diff', '--name-status', 'HEAD'], { trust })
   if (!dirtyName.ok) return fail(dirtyName)
 
-  const dirtyNum = runGit(cwd, ['diff', '--numstat', 'HEAD'])
+  const dirtyNum = runGit(cwd, ['diff', '--numstat', 'HEAD'], { trust })
   if (!dirtyNum.ok) return fail(dirtyNum)
 
-  const untracked = runGit(cwd, ['ls-files', '--others', '--exclude-standard'])
+  const untracked = runGit(cwd, ['ls-files', '--others', '--exclude-standard'], { trust })
   if (!untracked.ok) return fail(untracked)
 
   const stats = new Map<string, { plus: number; minus: number }>()

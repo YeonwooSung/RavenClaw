@@ -321,6 +321,10 @@ async function runChild(
     await loadParentJob(ctx, opts.store),
     trust,
   )
+  // The caller asked for a separate copy, so the child must not work on the shared files instead.
+  if (isolated.refused !== undefined) {
+    return { result: `Agent failed: no worktree for isolation: ${isolated.refused}`, status: 'failed' }
+  }
   const userMessage = buildChildUserMessage(input, definition, now)
   const preambleMessages = buildChildPreamble(definition, ctx.turn.messages)
   const preambleIds = new Set(preambleMessages.map((message) => message.id))

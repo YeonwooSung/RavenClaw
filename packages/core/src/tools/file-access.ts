@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { safetyCheck } from '../permissions/safety'
+import { safeText } from '../safe-text'
 import type { ExternalFile, PermissionDecision, ToolContext } from '../types'
 import { isHardDeniedWritePath } from './protected-path'
 import type { TerminalBackend } from './terminal-backend'
@@ -48,7 +49,7 @@ export function checkFilePermission(
   const action = usual.behavior === 'ask' ? usual.message : 'Read this file?'
   return {
     behavior: 'ask',
-    message: `${action} Access outside the workspace requires approval for this operation.\n${files.map(({ target }) => JSON.stringify(target)).join('\n')}`,
+    message: `${action} Access outside the workspace requires approval for this operation.\n${files.map(({ target }) => safeText(JSON.stringify(target))).join('\n')}`,
     externalFiles: files,
   }
 }

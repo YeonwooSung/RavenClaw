@@ -9,4 +9,8 @@ while [ -L "$self" ]; do
     *) self=${self%/*}/$link ;;
   esac
 done
+if ! command -v bun >/dev/null 2>&1; then
+  echo 'raven needs Bun, and there is no bun on your PATH. Install it from https://bun.sh/docs/installation and open a new terminal.' >&2
+  exit 127
+fi
 exec bun --config=/dev/null --env-file=/dev/null "${self%/*}/../src/index.ts" "$@"

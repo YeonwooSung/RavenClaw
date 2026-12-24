@@ -289,7 +289,7 @@ export function App(props: AppProps) {
     const runtime = runtimeRef.current
     const apply = () => {
       if (!activeRef.current || runtimeRef.current !== runtime) return
-      const panel = loadSessionDiff(runtime.engine.session, runtime.cwd)
+      const panel = loadSessionDiff(runtime.engine.session, runtime.cwd, runtime.projectTrust)
       setLogsOpen(false)
       hideTerminal()
       diffOpenRef.current = true
@@ -327,7 +327,7 @@ export function App(props: AppProps) {
     const runtime = runtimeRef.current
     const apply = () => {
       if (!activeRef.current || runtimeRef.current !== runtime || !diffOpenRef.current) return
-      const panel = loadSessionDiff(runtime.engine.session, runtime.cwd)
+      const panel = loadSessionDiff(runtime.engine.session, runtime.cwd, runtime.projectTrust)
       if (panel.kind === 'job') {
         setDiffLines(panel.lines)
         setDiffView(undefined)

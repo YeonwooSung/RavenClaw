@@ -1,10 +1,14 @@
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
-import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { PermissionRule, PermissionScope, SessionStore } from '../types'
 import { ravenclawHome } from '../home'
+import { assertProjectPath, makeProjectDir } from '../project-state'
+import { withFileLock, writeFileAtomic } from '../state-file'
 import type { ProjectTrust } from '../trust'
 import type { PermissionRuleSet } from './types'
+
+const LOCK_WAIT_MS = 8_000
 
 /** `allow` rules the user saved for projects that are not trusted, by project root. */
 export const PROJECT_RULES_FILE = 'project-permissions.json'
@@ -73,12 +77,16 @@ export async function persistAllowAlways(opts: {
     return rule
   }
   if (opts.scope === 'project' && !opts.trust.trusted) {
-    await saveProjectRule(opts.trust.root, rule)
+    saveProjectRule(opts.trust.root, rule)
     return rule
   }
-  const path = opts.scope === 'user' ? userRulesPath() : projectRulesPath(opts.cwd)
-  const current = await readRuleFile(path, '')
-  await writeRuleFile(path, [...current, rule])
+  const isProject = opts.scope === 'project'
+  if (isProject) makeProjectDir(opts.cwd, '.ravenclaw')
+  const path = isProject ? assertProjectPath(opts.cwd, join('.ravenclaw', 'permissions.json')) : userRulesPath()
+  updateRuleFile(path, undefined, (saved = []) => {
+    if (!Array.isArray(saved)) throw damaged(path)
+    return [...saved, toFileRule(rule)]
+  })
   return rule
 }
 
@@ -134,13 +142,33 @@ async function readSavedProjectRules(root: string): Promise<PermissionRule[]> {
   return isRecord(saved) && Object.hasOwn(saved, root) ? asFileRules(saved[root], '') : []
 }
 
-async function saveProjectRule(root: string, rule: PermissionRule): Promise<void> {
+function saveProjectRule(root: string, rule: PermissionRule): void {
   const path = join(ravenclawHome(), PROJECT_RULES_FILE)
-  const saved = await readJson(path)
-  const rules = [...await readSavedProjectRules(root), rule].map(toFileRule)
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, `${JSON.stringify({ ...(isRecord(saved) ? saved : {}), [root]: rules }, null, 2)}\n`, { mode: 0o600 })
-  await chmod(path, 0o600)
+  updateRuleFile(path, 0o600, (saved = {}) => {
+    if (!isRecord(saved)) throw damaged(path)
+    const rules = Object.hasOwn(saved, root) ? saved[root] : []
+    if (!Array.isArray(rules)) throw damaged(path)
+    return { ...saved, [root]: [...rules, toFileRule(rule)] }
+  })
+}
+
+/** Reads the file again under a lock, because two sessions may save a rule at once. */
+function updateRuleFile(path: string, mode: number | undefined, change: (saved: unknown) => unknown): void {
+  mkdirSync(dirname(path), { recursive: true })
+  withFileLock('permission rules', `${path}.lock`, LOCK_WAIT_MS, () => {
+    let saved: unknown
+    try {
+      saved = JSON.parse(readFileSync(path, 'utf8'))
+    } catch (error) {
+      if (!isNotFound(error)) throw error instanceof SyntaxError ? damaged(path) : error
+    }
+    writeFileAtomic(path, `${JSON.stringify(change(saved), null, 2)}\n`, mode)
+  })
+}
+
+/** Writing the file again would drop the rules in it, `deny` rules too. */
+function damaged(path: string): Error {
+  return new Error(`${path} is not a valid rules file, so the rule was not saved. Fix it or delete it.`)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -161,11 +189,6 @@ async function readJson(path: string): Promise<unknown> {
   } catch {
     return undefined
   }
-}
-
-async function writeRuleFile(path: string, rules: PermissionRule[]): Promise<void> {
-  await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, `${JSON.stringify(rules.map(toFileRule), null, 2)}\n`, 'utf8')
 }
 
 function toFileRule({ id, tool, spec, behavior }: PermissionRule): Omit<PermissionRule, 'sessionId'> {

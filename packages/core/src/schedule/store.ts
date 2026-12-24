@@ -1,14 +1,13 @@
-import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { ravenclawHome } from '../home'
+import { withFileLock } from '../state-file'
 import { nextFireAt } from './cron'
 import { CRON_ID_PREFIX, type CronJob, type CronLastFirePatch, type CronStore } from './types'
 
 export const CRON_RUNNING_LEASE_MS = 2 * 60 * 60 * 1000
 
 const LOCK_WAIT_MS = 200
-const LOCK_POLL_MS = 5
-const STALE_LOCK_MS = 5_000
 
 export function cronJobsPath(home?: string): string {
   return join(home ?? ravenclawHome(), 'cron', 'jobs.json')
@@ -21,52 +20,6 @@ export function newCronId(): string {
 function nextFireAfter(job: CronJob, now: number): number {
   const next = nextFireAt(job.schedule, now)
   return next > now ? next : now + 1
-}
-
-function isAlreadyExists(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    (error as { code: unknown }).code === 'EEXIST'
-  )
-}
-
-function sleepMs(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
-}
-
-// mkdir lock at `${jobsPath}.lock`; retry/fail after ~200ms on EEXIST.
-function withJobsLock<T>(lockDir: string, fn: () => T): T {
-  const deadline = Date.now() + LOCK_WAIT_MS
-  while (true) {
-    try {
-      mkdirSync(lockDir)
-      try {
-        return fn()
-      } finally {
-        try {
-          rmdirSync(lockDir)
-        } catch {
-          // lock cleanup is best-effort
-        }
-      }
-    } catch (error) {
-      if (!isAlreadyExists(error)) throw error
-      try {
-        if (Date.now() - statSync(lockDir).mtimeMs > STALE_LOCK_MS) {
-          rmdirSync(lockDir)
-          continue
-        }
-      } catch {
-        // lock vanished or is not a dir
-      }
-      if (Date.now() >= deadline) {
-        throw new Error(`timed out waiting for cron lock: ${lockDir}`)
-      }
-      sleepMs(LOCK_POLL_MS)
-    }
-  }
 }
 
 function loadJobs(path: string): CronJob[] {
@@ -106,7 +59,7 @@ export function createJsonCronStore(opts?: { home?: string }): CronStore {
 
   function withStoreLock<T>(fn: () => T): T {
     mkdirSync(dirname(path), { recursive: true })
-    return withJobsLock(lockDir, fn)
+    return withFileLock('cron', lockDir, LOCK_WAIT_MS, fn)
   }
 
   return {

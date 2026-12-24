@@ -14,6 +14,7 @@ import {
   safeWebhookToolNames,
   type PendingAskAnswer,
   type PermissionMode,
+  type ProjectTrust,
   type SequencedStreamEvent,
   applySessionDraftPr,
   clearSessionJobError,
@@ -232,6 +233,7 @@ export type ServeEngine = {
 
 export type ServeRuntime = {
   engine: ServeEngine
+  projectTrust?: ProjectTrust
   store?: {
     listPendingAsks: (sessionId: string) => Promise<
       Array<{
@@ -929,7 +931,7 @@ export async function handleServeRequest(req: Request, ctx: ServeRequestContext)
       await loaded.runtime.engine.maybeFinishRewindReset?.()
       const job = loaded.runtime.engine.session.job
       if (!job) return Response.json({ ok: false, notice: 'no job record' })
-      const diff = jobDiff(job)
+      const diff = jobDiff(job, loaded.runtime.projectTrust)
       if (!diff.ok) return Response.json(diff)
       return Response.json(diff)
     }
@@ -960,6 +962,7 @@ export async function handleServeRequest(req: Request, ctx: ServeRequestContext)
       const out = await applySessionDraftPr({
         job: session.job,
         cwd: session.job.worktreePath,
+        trust: loaded.runtime.projectTrust,
         ...(title !== undefined ? { title } : {}),
         ...(body !== undefined ? { body } : {}),
         ...(ctx.gh ? { gh: ctx.gh } : {}),

@@ -20,6 +20,7 @@ import {
   formatKilledBackgroundNotice,
   type ConfigFlags,
   type PendingAskAnswer,
+  type ProjectTrust,
   type StreamEvent,
   type SyntaxTheme,
 } from '@ravenclaw/core'
@@ -70,7 +71,7 @@ export interface OpenTuiAppIo {
   color?: boolean
   resumeRuntime?: (runtime: CliRuntime, sessionId: string) => Promise<CliRuntime>
   openNewSession?: (runtime: CliRuntime) => Promise<CliRuntime>
-  loadGitDiff?: (cwd: string) => GitDiffView
+  loadGitDiff?: (cwd: string, trust?: ProjectTrust) => GitDiffView
   resumeFlags?: Pick<ConfigFlags, 'provider' | 'bare'>
 }
 
@@ -102,13 +103,13 @@ export async function runOpenTuiApp(
   const writeDiffPanel = () => {
     const writePanel = () => {
       if (current.engine.session.job) {
-        const panel = loadSessionDiff(current.engine.session, current.cwd)
+        const panel = loadSessionDiff(current.engine.session, current.cwd, current.projectTrust)
         if (panel.kind === 'job') {
           write(`${panel.lines.join('\n')}\n`)
           return
         }
       }
-      const next = readDiff(current.cwd)
+      const next = readDiff(current.cwd, current.projectTrust)
       if (next.kind === 'files') {
         diffSelected = Math.min(diffSelected, Math.max(0, next.files.length - 1))
       }

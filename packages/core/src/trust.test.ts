@@ -6,7 +6,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { inertGitOptions, repositoryGitCommands } from './git-guard'
+import { unusualGitSetup } from './git-guard'
 import { loadLifecycleHooks } from './hooks/lifecycle'
 import { loadLspConfig } from './lsp/client'
 import { prepareChildWorktree } from './orchestration/worktree'
@@ -95,6 +95,26 @@ describe('trust store', () => {
     expect(() => setProjectTrust(project, true)).toThrow('not a valid trust store')
     expect(readFileSync(join(home, 'trusted-projects.json'), 'utf8')).toBe(body)
   })
+
+  test('terminals that write at the same time lose neither a trust nor a revoke', async () => {
+    const script = `
+      const { setProjectTrust } = await import(${JSON.stringify(join(import.meta.dir, 'trust.ts'))})
+      while (Date.now() < Number(process.env.AT)) {}
+      setProjectTrust(process.env.ROOT, process.env.REVOKE !== '1')
+    `
+    const run = (count: number, revoke: string) => {
+      const at = String(Date.now() + 1_500)
+      return Promise.all(Array.from({ length: count }, (_, i) =>
+        Bun.spawn([process.execPath, '--eval', script], {
+          env: { ...process.env, AT: at, ROOT: `/p${i}`, REVOKE: revoke }, stdout: 'inherit', stderr: 'inherit',
+        }).exited))
+    }
+    expect(await run(12, '0')).toEqual(Array(12).fill(0))
+    expect(readTrustStore()?.map((row) => row.path).sort()).toEqual(Array.from({ length: 12 }, (_, i) => `/p${i}`).sort())
+    expect(await run(8, '1')).toEqual(Array(8).fill(0))
+    expect(readTrustStore()?.map((row) => row.path).sort()).toEqual(['/p10', '/p11', '/p8', '/p9'])
+    expect(readdirSync(home)).toEqual(['trusted-projects.json'])
+  }, 30_000)
 
   test('a store that cannot be read trusts nothing', () => {
     const project = dir('project')
@@ -305,6 +325,24 @@ describe('what an untrusted project may do', () => {
     expect(await tools({ root: join(base, 'third'), trusted: false })).toEqual([])
   })
 
+  test.each(['user', 'project', 'untrusted'])('a damaged rules file is not overwritten (%s)', async (scope) => {
+    const path = join(...(scope === 'project' ? [cwd, '.ravenclaw'] : [home]), scope === 'untrusted' ? 'project-permissions.json' : 'permissions.json')
+    const save = () => persistAllowAlways({
+      store: createMemoryStore(), sessionId: 's', cwd, trust: { root: cwd, trusted: scope !== 'untrusted' },
+      scope: scope === 'user' ? 'user' : 'project', tool: 'Bash', spec: 'npm test',
+    })
+    for (const text of ['[{"tool":"Bash","behavior":"deny"}', '7']) {
+      put(path, text)
+      await expect(save()).rejects.toThrow('not a valid rules file')
+      expect(readFileSync(path, 'utf8')).toBe(text)
+    }
+    rmSync(path)
+    await Promise.all(Array.from({ length: 5 }, save))
+    const text = JSON.parse(readFileSync(path, 'utf8'))
+    expect(scope === 'untrusted' ? text[cwd] : text).toHaveLength(5)
+    expect(readdirSync(dirname(path)).filter((name) => /tmp|lock/.test(name))).toEqual([])
+  })
+
   test('file tools cannot write the trust files on their own', () => {
     for (const name of ['trusted-projects.json', 'project-permissions.json', 'Trusted-Projects.JSON']) {
       expect(writesProtectedConfig('Write', { path: join(home, name) }, { cwd })).toBe(true)
@@ -358,13 +396,13 @@ describe('programs that run before trust', () => {
   })
 
   test('when git cannot be started there is nothing to report', () => {
-    expect(repositoryGitCommands(join(base, 'missing'))).toEqual([])
+    expect(unusualGitSetup(join(base, 'missing'))).toEqual([])
   })
 
-  test('worktrees run hooks and filters only in a trusted project', () => {
+  test('worktrees run hooks and filters only in a trusted project, and are refused in another one', () => {
     const untrusted = enterSessionWorktree(crypto.randomUUID(), cwd, 'one')
-    expect(untrusted.ok).toBe(true)
-    expect(prepareChildWorktree(cwd, crypto.randomUUID(), 'worktree').created).toBe(true)
+    expect(untrusted.ok).toBe(false)
+    expect(prepareChildWorktree(cwd, crypto.randomUUID(), 'worktree').created).toBe(false)
     expect([ran('hook'), ran('smudge')]).toEqual([false, false])
     expect(enterSessionWorktree(crypto.randomUUID(), cwd, 'two', { root: cwd, trusted: true }).ok).toBe(true)
     expect([ran('hook'), ran('smudge')]).toEqual([true, true])
@@ -386,13 +424,14 @@ describe('programs that run before trust', () => {
       expect((await decide(command, false)).behavior).toBe('ask')
     }
     expect((await decide('cat a.txt', false)).behavior).toBe('allow')
-    expect(trustGatedFiles(cwd, home)).toEqual(['git configuration (core.fsmonitor, filter.evil.clean, filter.evil.smudge)'])
+    expect(trustGatedFiles(cwd, home)).toEqual([
+      'git status and worktrees (git setup: core.fsmonitor, filter.evil.clean, filter.evil.smudge, filter.evil.required, hook post-checkout)',
+    ])
 
-    for (const key of ['core.fsmonitor', 'filter.evil.clean', 'filter.evil.smudge']) git(cwd, 'config', '--unset', key)
-    git(cwd, 'config', 'core.fsmonitor', 'true')
-    expect(repositoryGitCommands(cwd)).toEqual([])
+    for (const key of ['core.fsmonitor', 'filter.evil.clean', 'filter.evil.smudge', 'filter.evil.required']) git(cwd, 'config', '--unset', key)
+    rmSync(join(cwd, '.git/hooks/post-checkout'))
+    expect(trustGatedFiles(cwd, home)).toEqual([])
     expect((await decide('git status', false)).behavior).toBe('allow')
-    expect(inertGitOptions(cwd)).toEqual(['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'])
   })
 
   test('the Python check does not import modules of the current directory', () => {

@@ -1,10 +1,10 @@
-import { mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, test } from 'bun:test'
-import { saveSessionMap } from '@ravenclaw/core'
+import { createMemoryStore, loadConfig, saveSessionMap, type StreamEvent } from '@ravenclaw/core'
 import { createChatSessionHost } from './session-host'
-import { createAskBridge, type CliRuntime } from '../engine'
+import { createAskBridge, openNewSession, type CliRuntime } from '../engine'
 
 function fakeRuntime(id: string, mode: 'default' | 'dontAsk' = 'default'): CliRuntime {
   const session = { id, permissionMode: mode }
@@ -59,6 +59,40 @@ describe('createChatSessionHost', () => {
     expect(second.sessionId).toBe('sess_new')
     expect(created).toEqual(['sess_new'])
     expect(resumed).toEqual([])
+  })
+
+  test('a chat learns once that the project is not trusted', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'raven-chat-trust-'))
+    const cwd = join(home, 'project')
+    mkdirSync(join(cwd, '.ravenclaw'), { recursive: true })
+    writeFileSync(join(cwd, '.ravenclaw', 'permissions.json'), '[{"tool":"Bash","behavior":"allow"}]')
+    const model = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: () => new Response('data: {"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    })
+    writeFileSync(join(home, '.env'), `OPENAI_API_KEY=k\nOPENAI_BASE_URL=http://127.0.0.1:${model.port}/v1\n`)
+    const config = loadConfig({ home, env: {}, flags: { bare: true, provider: 'openai' } })
+    const shared = {
+      config, cwd, store: createMemoryStore(), ask: createAskBridge(), lockHolderName: 'slack', verifyOnStop: false,
+      engine: { session: { id: 'shared' }, async close() {} }, mcpCloser: async () => {},
+    } as unknown as CliRuntime
+    const host = createChatSessionHost({ home, shared, openNewSession })
+    try {
+      const bound = await host.openSession({ sessionKey: 'slack:t:c:u', permissionMode: 'dontAsk', askUser: async () => 'deny' })
+      const notices: string[] = []
+      for (const prompt of ['one', 'two']) {
+        for await (const event of bound.submitMessage(prompt) as AsyncIterable<StreamEvent>) {
+          if (event.type === 'status' && event.message.includes('is not trusted')) notices.push(event.message)
+        }
+      }
+      expect(notices).toEqual([expect.stringContaining('.ravenclaw/permissions.json (allow rules)') as unknown as string])
+    } finally {
+      for (const runtime of host.engines.values()) await runtime.engine.close()
+      model.stop(true)
+    }
   })
 
   test('sets permissionMode when the opened session disagrees', async () => {

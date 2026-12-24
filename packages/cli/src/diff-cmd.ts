@@ -1,8 +1,6 @@
-import { spawnSync } from 'node:child_process'
-import { jobDiff, type JobDiff, type SessionJob } from '@ravenclaw/core'
+import { gitRefusal, jobDiff, runGit, type JobDiff, type ProjectTrust, type SessionJob } from '@ravenclaw/core'
 
 const CAP = 20_000
-const GIT_TIMEOUT_MS = 30_000
 const NOT_A_REPO = 'not a git repository'
 const DEFAULT_HUNK_LINES = 40
 
@@ -16,6 +14,8 @@ export type GitDiffFile = {
 export type GitDiffView =
   | { kind: 'not-repo' }
   | { kind: 'clean' }
+  /** Not read, because the project is not trusted and git could run its commands. */
+  | { kind: 'unknown'; notice: string }
   | { kind: 'files'; files: GitDiffFile[] }
 
 export type SessionDiffPanel =
@@ -40,16 +40,19 @@ export function parseDiffArg(raw: string | undefined): DiffArg {
   return { action: 'error', message: 'usage: /diff [n|close]' }
 }
 
-export function loadGitDiff(cwd: string): GitDiffView {
+export function loadGitDiff(cwd: string, trust?: ProjectTrust): GitDiffView {
   const inside = runGit(cwd, ['rev-parse', '--is-inside-work-tree'])
   if (!inside.ok || inside.stdout.trim() !== 'true') return { kind: 'not-repo' }
 
+  const refusal = gitRefusal(cwd, trust)
+  if (refusal !== undefined) return { kind: 'unknown', notice: `changes unknown: ${refusal}` }
+
   const unstaged = parseUnifiedDiff(
-    runGit(cwd, ['diff', '--no-color', '--no-ext-diff']).stdout,
+    runGit(cwd, ['diff', '--no-color', '--no-ext-diff'], { trust }).stdout,
     'unstaged',
   )
   const staged = parseUnifiedDiff(
-    runGit(cwd, ['diff', '--cached', '--no-color', '--no-ext-diff']).stdout,
+    runGit(cwd, ['diff', '--cached', '--no-color', '--no-ext-diff'], { trust }).stdout,
     'staged',
   )
   const files = mergeDiffFiles(unstaged, staged)
@@ -60,11 +63,12 @@ export function loadGitDiff(cwd: string): GitDiffView {
 export function loadSessionDiff(
   session: { job?: SessionJob },
   cwd: string,
+  trust?: ProjectTrust,
 ): SessionDiffPanel {
   if (session.job) {
-    return { kind: 'job', lines: formatJobDiffPanel(jobDiff(session.job)) }
+    return { kind: 'job', lines: formatJobDiffPanel(jobDiff(session.job, trust)) }
   }
-  return { kind: 'cwd', view: loadGitDiff(cwd) }
+  return { kind: 'cwd', view: loadGitDiff(cwd, trust) }
 }
 
 export function formatJobDiffPanel(
@@ -85,10 +89,11 @@ export function formatJobDiffPanel(
   return lines
 }
 
-export function formatGitDiff(cwd: string): string {
-  const view = loadGitDiff(cwd)
+export function formatGitDiff(cwd: string, trust?: ProjectTrust): string {
+  const view = loadGitDiff(cwd, trust)
   if (view.kind === 'not-repo') return NOT_A_REPO
   if (view.kind === 'clean') return ''
+  if (view.kind === 'unknown') return view.notice
   const text = view.files.map((file) => file.patch).join('')
   return text.length > CAP ? text.slice(0, CAP) : text
 }
@@ -100,6 +105,7 @@ export function formatDiffPanel(
 ): string[] {
   if (view.kind === 'not-repo') return [NOT_A_REPO]
   if (view.kind === 'clean') return ['no uncommitted changes']
+  if (view.kind === 'unknown') return [view.notice]
   const idx = clamp(selected, 0, view.files.length - 1)
   const noun = view.files.length === 1 ? 'file' : 'files'
   const lines = [`diff  ${view.files.length} ${noun}`]
@@ -174,22 +180,4 @@ function fileLabel(file: GitDiffFile): string {
 function clamp(value: number, min: number, max: number): number {
   if (max < min) return min
   return Math.min(max, Math.max(min, value))
-}
-
-function runGit(cwd: string, args: string[]): { ok: boolean; stdout: string } {
-  try {
-    const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' }
-    delete env.GIT_DIR
-    delete env.GIT_WORK_TREE
-    delete env.GIT_INDEX_FILE
-    const result = spawnSync('git', ['-c', 'core.fsmonitor=false', ...args], {
-      cwd,
-      encoding: 'utf8',
-      timeout: GIT_TIMEOUT_MS,
-      env,
-    })
-    return { ok: result.status === 0, stdout: result.stdout ?? '' }
-  } catch {
-    return { ok: false, stdout: '' }
-  }
 }

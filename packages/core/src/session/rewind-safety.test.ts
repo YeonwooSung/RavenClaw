@@ -11,6 +11,7 @@ import { enterSessionWorktree, exitSessionWorktree } from '../tools/session-work
 import { createDockerTerminalBackend, type TerminalRunRequest } from '../tools/terminal-backend'
 import { writeTool } from '../tools/write'
 import type { Message, ModelProfile, Provider, ProviderChunk, SessionEngine, SessionRecord, SessionStore, Tool, ToolContext, Turn } from '../types'
+import type { ProjectTrust } from '../trust'
 import { createFileHistory, formatUndoNotice } from './file-history'
 import { createMemoryStore } from './memory-store'
 import { rewindLastTurn, rewindToCheckpoint } from './rewind'
@@ -574,10 +575,10 @@ describe('job rewind saves uncommitted work', () => {
     { id: 'u2', role: 'user', blocks: [{ type: 'text', text: 'c' }], createdAt: 3 },
   ]
 
-  async function rewind(t: { session: SessionRecord }, dirty = false) {
+  async function rewind(t: { session: SessionRecord }, dirty = false, trust?: ProjectTrust) {
     const store = createMemoryStore()
     await store.createSession(t.session)
-    return rewindToCheckpoint({ session: t.session, messages: turn(dirty, t.session.job!.baseCommitSha), store })
+    return rewindToCheckpoint({ session: t.session, messages: turn(dirty, t.session.job!.baseCommitSha), store, trust })
   }
 
   test('saves tracked, untracked and staged-only content, not ignored files, and names the ref', async () => {
@@ -624,7 +625,7 @@ describe('job rewind saves uncommitted work', () => {
     writeFileSync(join(root, 'f.txt'), 'edit\n')
     writeFileSync(join(root, 'n.txt'), 'new\n')
     const index = readFileSync(join(root, '.git/index'))
-    expect(saveUncommitted(root, 's', 'HEAD')).toMatchObject({ ok: true, ref: expect.any(String) })
+    expect(saveUncommitted(root, 's', 'HEAD', { root, trusted: true })).toMatchObject({ ok: true, ref: expect.any(String) })
     expect(readFileSync(join(root, '.git/index')).equals(index)).toBe(true)
     expect(existsSync(join(root, '.git', 'hook-ran'))).toBe(false)
     expect(git(root, 'status', '--porcelain')).toBe('M f.txt\n?? n.txt')
@@ -712,7 +713,7 @@ describe('job rewind saves uncommitted work', () => {
     t.session.job!.baseCommitSha = git(t.wt, 'rev-parse', 'HEAD')
     git(t.wt, 'config', 'submodule.recurse', 'true')
     writeFileSync(join(t.wt, 'sub', 'f.txt'), 'inner edit\n')
-    expect((await rewind(t)).notice).toBe('dropped 1 message')
+    expect((await rewind(t, false, { root: t.wt, trusted: true })).notice).toBe('dropped 1 message')
     expect(readFileSync(join(t.wt, 'sub', 'f.txt'), 'utf8')).toBe('inner edit\n')
   })
 

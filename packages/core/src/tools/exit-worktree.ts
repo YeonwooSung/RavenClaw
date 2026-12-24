@@ -1,4 +1,5 @@
 import type { Tool, ToolContext } from '../types'
+import { turnTrust } from '../trust'
 import { parseWithSchema } from './parse'
 import { exitSessionWorktree, getSessionWorktree, savedRefsSummary, type WorktreeExitAction } from './session-worktree'
 
@@ -43,7 +44,7 @@ export const exitWorktreeTool: Tool<ExitWorktreeInput, string> = {
   async execute(input: ExitWorktreeInput, ctx: ToolContext) {
     if (ctx.signal.aborted) throw abortError()
     if (!getSessionWorktree(ctx.turn.sessionId)) return 'No session worktree'
-    const result = exitSessionWorktree(ctx.turn.sessionId, input.action, input.discard_changes)
+    const result = exitSessionWorktree(ctx.turn.sessionId, input.action, input.discard_changes, turnTrust(ctx.turn))
     if (!result.ok) return `ExitWorktree failed: ${result.error}`
     ctx.turn.cwd = result.cwd
     if (ctx.session) delete ctx.session.job

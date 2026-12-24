@@ -335,6 +335,7 @@ export async function dispatchSharedSlash(
       const out = await applySessionDraftPr({
         job: session.job,
         cwd: session.job.worktreePath,
+        trust: trustOf(runtime),
         ...(title ? { title } : {}),
         ...(host.gh ? { gh: host.gh } : {}),
         sessionId: session.id,
@@ -593,6 +594,7 @@ function dispatchConfig(arg: string | undefined, host: SlashHost, runtime: CliRu
   runtime.engine.reloadSystem(
     buildSystemParts({
       cwd: runtime.cwd,
+      trust: trustOf(runtime),
       permissionMode: runtime.engine.session.permissionMode,
       instructionFiles: mode,
     }),
@@ -608,6 +610,7 @@ function reloadSystem(runtime: CliRuntime): void {
   runtime.engine.reloadSystem(
     buildSystemParts({
       cwd: runtime.cwd,
+      trust: trustOf(runtime),
       permissionMode: runtime.engine.session.permissionMode,
       instructionFiles: runtime.config.instructionFiles ?? 'both',
     }),

@@ -1,5 +1,6 @@
 import type { Tool, ToolContext } from '../types'
 import { addDirectory, normalizeDir } from '../permissions/directories'
+import { safeText } from '../safe-text'
 import { parseWithSchema } from './parse'
 
 export interface AddDirInput {
@@ -33,7 +34,7 @@ export const addDirTool: Tool<AddDirInput, string> = {
     return 'block'
   },
   async checkPermissions(input: AddDirInput) {
-    return { behavior: 'ask', message: `Add directory ${input.path}?`, saveAs: 'session' }
+    return { behavior: 'ask', message: `Add directory ${safeText(input.path)}?`, saveAs: 'session' }
   },
   async execute(input: AddDirInput, ctx: ToolContext) {
     if (ctx.signal.aborted) throw abortError()

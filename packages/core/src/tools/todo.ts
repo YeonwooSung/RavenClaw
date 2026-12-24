@@ -1,5 +1,6 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { writeProjectFile } from '../project-state'
 import type { TodoItem, TodoStatus, Tool, ToolContext } from '../types'
 import { parseWithSchema } from './parse'
 
@@ -17,9 +18,7 @@ export function todoJsonPath(root: string): string {
 
 /** Pretty-print session todos to `.ravenclaw/todo.json` under `root`. Throws on I/O. */
 export function projectSessionTodos(root: string, items: TodoItem[]): void {
-  const path = todoJsonPath(root)
-  mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, `${JSON.stringify(items, null, 2)}\n`, 'utf8')
+  writeProjectFile(root, join('.ravenclaw', 'todo.json'), `${JSON.stringify(items, null, 2)}\n`)
 }
 
 /** Fail-open read of `.ravenclaw/todo.json`. Missing or invalid → `[]`. */

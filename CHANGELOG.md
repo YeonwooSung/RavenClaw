@@ -12,12 +12,16 @@
 - `--json-schema` refuses a schema whose root type is not `object`.
 - `ExitWorktree` refuses to remove a worktree whose commits would be lost, unless told to discard them.
 - `raven rm` refuses a session that another process has open.
+- **SDK and `@ravenclaw/core` users:** `loadPermissionRules`, `persistAllowAlways`, `loadLifecycleHooks`, `loadFileHooks`, `loadLocalPlugins` and `scanTeamOnboarding` need a `trust` value, and a session without `projectTrust` counts as not trusted. Use `resolveProjectTrust(cwd)`.
 - The `raven-exec` action passes `--trust-project` and keeps `RAVENCLAW_HOME` in the runner's temporary directory instead of the checkout. It needs a `raven` newer than 0.1.33.
 
 ### Security
 - Read-only Bash commands that run without a question are checked more strictly: line breaks, output options of `git`, branch changes, and paths outside the workspace now ask.
 - File tools ask every time before they write RavenClaw's own configuration (`permissions.json`, `hooks.json`, `lsp.json`, `plugins/`, `agents/`, and `config.yaml`, `.env` and the trust files in `~/.ravenclaw`), also through symlinks. `dontAsk` denies it.
-- In an untrusted project, the status check at session start and new worktrees no longer run commands from the repository's git configuration, and read-only `git` commands ask if it contains any.
+- In an untrusted project, RavenClaw's own git calls run no hooks or network access. If the repository has git hooks or settings that are not known to be harmless, its state reads `unknown`, worktrees, job commits and `/diff` are refused until `raven trust`, and read-only `git` commands ask. Automatic job commits in an untrusted project skip git hooks and say so.
+- Files and worktrees below `.ravenclaw/` are not written through symbolic links that leave the project.
+- Names from a project are escaped and shortened in the trust notice, `raven trust` and permission questions.
+- A damaged `permissions.json` is no longer replaced when you choose "always allow"; the rule is refused with a message.
 - The syntax check after a write to a Python file no longer imports modules from the current directory.
 - MCP error text hides configured secrets, also in arguments and URLs.
 
@@ -67,7 +71,7 @@
 - **Tool calls:** a call with malformed arguments gets an error the model can correct. Streamed calls no longer mix names or arguments with each other.
 - **Compaction:** token usage is reported for OpenAI-style servers and decides when to compact. More "prompt is too long" errors are recognized. A prompt that the provider accepts is sent even if compaction cannot shrink it. Notes about files and skills survive a resume and a second compaction, and `/compact` does nothing when there is nothing to store.
 - **Search:** `Glob` no longer misses matches in large repositories, `Grep` globs mean the same with and without ripgrep, and partial results survive a timeout.
-- **MCP:** servers start at the same time with 30 seconds for each step. One that fails or exits is skipped or reported by name, and its processes are ended.
+- **MCP:** servers start at the same time with 30 seconds for each step. One that fails or exits is skipped or reported by name, and its processes are ended. The first start of an `npx` server can take longer than that while it downloads: run its command once by hand, or start the session again.
 - **Bash:** output that arrives after the command exits is kept.
 - Questions about plugin tools show a message instead of `undefined`, code blocks without a language no longer break the output, and the timer of a parallel tool batch stops with the batch.
 

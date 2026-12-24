@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { writeProjectFile } from '../project-state'
 import type { Tool, ToolContext } from '../types'
 import { parseWithSchema } from './parse'
 
@@ -115,7 +116,7 @@ export function createTaskV2Tools(): {
       try {
         const items = loadTasks(storePath(ctx))
         items.push(item)
-        saveTasks(storePath(ctx), items)
+        saveTasks(projectDir(ctx), items)
       } catch (error) {
         return `TaskCreate failed: ${errorMessage(error)}`
       }
@@ -190,7 +191,7 @@ export function createTaskV2Tools(): {
         if (input.status !== undefined) next.status = input.status
         if (input.description !== undefined) next.description = input.description
         items[index] = next
-        saveTasks(path, items)
+        saveTasks(projectDir(ctx), items)
         return `updated ${formatTask(next)}`
       } catch (error) {
         return `TaskUpdate failed: ${errorMessage(error)}`
@@ -234,7 +235,11 @@ export function createTaskV2Tools(): {
 }
 
 function storePath(ctx: ToolContext): string {
-  return taskV2Path(ctx.turn.projectCwd ?? ctx.turn.cwd)
+  return taskV2Path(projectDir(ctx))
+}
+
+function projectDir(ctx: ToolContext): string {
+  return ctx.turn.projectCwd ?? ctx.turn.cwd
 }
 
 function loadTasks(path: string): TaskV2Item[] {
@@ -273,9 +278,8 @@ function parseStoredTask(value: unknown): TaskV2Item {
   return item
 }
 
-function saveTasks(path: string, items: TaskV2Item[]): void {
-  mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, `${JSON.stringify(items, null, 2)}\n`, 'utf8')
+function saveTasks(cwd: string, items: TaskV2Item[]): void {
+  writeProjectFile(cwd, join('.ravenclaw', 'tasks.json'), `${JSON.stringify(items, null, 2)}\n`)
 }
 
 function formatTask(item: TaskV2Item): string {
