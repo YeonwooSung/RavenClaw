@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   createSqliteStore,
   loadConfig,
   SessionLockError,
+  setProjectTrust,
   type RoundEnd,
   type SessionStore,
 } from '@ravenclaw/core'
@@ -128,6 +129,28 @@ describe('resumeRuntime', () => {
     if (id === 'other') await lockAs(store, 'other', 'someone')
     expect((await submit(runtime)).reason).toBe('completed')
     await runtime.engine.close()
+  })
+
+  test('/resume of the open session applies a new trust decision, /new does not', async () => {
+    mkdirSync(join(home, '.git'))
+    mkdirSync(join(home, 'user'))
+    const before = process.env.RAVENCLAW_HOME
+    process.env.RAVENCLAW_HOME = join(home, 'user')
+    try {
+      const { runtime } = await openActive()
+      const withHome = { ...runtime, config: { ...runtime.config, home: join(home, 'user') } }
+      const first = await resumeRuntime(withHome, 'active')
+      expect(first.projectTrust?.trusted).toBe(false)
+      setProjectTrust(first.projectTrust!.root, true, join(home, 'user'))
+      expect((await first.engine.clearKeepId()).ok).toBe(true)
+      expect(first.projectTrust?.trusted).toBe(false)
+      const second = await resumeRuntime(first, 'active')
+      expect(second.projectTrust?.trusted).toBe(true)
+      await second.engine.close()
+    } finally {
+      if (before === undefined) delete process.env.RAVENCLAW_HOME
+      else process.env.RAVENCLAW_HOME = before
+    }
   })
 
   test('an unknown session is reported as not found', async () => {

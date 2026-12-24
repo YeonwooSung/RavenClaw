@@ -1,9 +1,27 @@
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadConfig, type ConfigFlags } from '@ravenclaw/core'
 
 export const SETUP_HINT =
   'No provider configured. Run `raven` in a terminal, or set ANTHROPIC_API_KEY / OPENAI_API_KEY / OLLAMA_HOST / VLLM_BASE_URL / ORCAROUTER_API_KEY.'
+
+/** Bun used to load the .env of the working directory, so keys may still be there. */
+function ignoredEnvHint(home: string, cwd: string): string | undefined {
+  if (!existsSync(join(cwd, '.env')) || isSameDir(home, cwd)) return undefined
+  return `raven no longer reads ./.env. Move the keys to ${join(home, '.env')} or set them in your environment.`
+}
+
+export function setupHint(home: string, cwd = process.cwd()): string {
+  return [SETUP_HINT, ignoredEnvHint(home, cwd)].filter(Boolean).join('\n')
+}
+
+function isSameDir(a: string, b: string): boolean {
+  try {
+    return realpathSync(a) === realpathSync(b)
+  } catch {
+    return false
+  }
+}
 
 const ANTHROPIC_KEY = 'ANTHROPIC_API_KEY'
 const OPENAI_KEY = 'OPENAI_API_KEY'
@@ -20,12 +38,15 @@ export function providerConfigured(home: string, flags?: ConfigFlags): boolean {
 
 export async function runFirstRun(opts: {
   home: string
+  cwd?: string
   input: AsyncIterable<string>
   write: (chunk: string) => void
   readSecret?: () => Promise<string | undefined>
 }): Promise<boolean> {
   const read = lineReader(opts.input)
   opts.write('No API key found. Set one up to use RavenClaw.\n')
+  const ignored = ignoredEnvHint(opts.home, opts.cwd ?? process.cwd())
+  if (ignored !== undefined) opts.write(`${ignored}\n`)
   opts.write('Provider [1] Anthropic  [2] OpenAI  [3] Ollama  [4] vLLM  [5] OrcaRouter: ')
   const choice = (await read())?.trim() ?? ''
   const kind = parseProviderChoice(choice)

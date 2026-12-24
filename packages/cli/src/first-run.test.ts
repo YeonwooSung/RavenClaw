@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   SETUP_HINT,
+  setupHint,
   parseProviderChoice,
   providerConfigured,
   runFirstRun,
@@ -128,5 +129,18 @@ describe('runFirstRun', () => {
     expect(SETUP_HINT).toContain('raven')
     expect(SETUP_HINT).toContain('ANTHROPIC_API_KEY')
     expect(SETUP_HINT).toContain('ORCAROUTER_API_KEY')
+  })
+
+  test('an ignored ./.env is named, but not the one in the home folder', async () => {
+    const home = tempHome('hint')
+    const cwd = tempHome('hint-cwd')
+    expect(setupHint(home, cwd)).toBe(SETUP_HINT)
+    writeFileSync(join(cwd, '.env'), 'OPENAI_API_KEY=x\n')
+    writeFileSync(join(home, '.env'), '')
+    expect(setupHint(home, cwd)).toContain(join(home, '.env'))
+    expect(setupHint(home, home)).toBe(SETUP_HINT)
+    let shown = ''
+    await runFirstRun({ home, cwd, input: lines(''), write: (chunk) => { shown += chunk } })
+    expect(shown).toContain('raven no longer reads ./.env')
   })
 })

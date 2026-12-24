@@ -12,7 +12,7 @@ import {
 } from '@ravenclaw/core'
 import { createDurableSession, type CreateDurableSessionOptions } from './durable-runtime'
 import { providerFromConfig } from './engine'
-import { SETUP_HINT, providerConfigured } from './first-run'
+import { setupHint, providerConfigured } from './first-run'
 
 export const DURABLE_USAGE = 'usage: raven durable --path <file> <prompt>'
 
@@ -65,7 +65,7 @@ export async function runDurableCommand(input: {
   try {
     const home = input.home ?? (await (input.ensureHome ?? ensureHomeDir)())
     if (!providerConfigured(home, input.flags)) {
-      stderr.write(`${SETUP_HINT}\n`)
+      stderr.write(`${setupHint(home)}\n`)
       code = 1
     } else {
       const config = loadConfig({ home, flags: input.flags })

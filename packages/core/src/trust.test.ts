@@ -6,7 +6,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { unusualGitSetup } from './git-guard'
+import { gitRefusal, unusualGitSetup } from './git-guard'
 import { loadLifecycleHooks } from './hooks/lifecycle'
 import { loadLspConfig } from './lsp/client'
 import { prepareChildWorktree } from './orchestration/worktree'
@@ -291,6 +291,13 @@ describe('what an untrusted project may do', () => {
       '.ravenclaw/hooks.json, .ravenclaw/lsp.json, .ravenclaw/permissions.json (allow rules), .ravenclaw/plugins/.',
     )
     expect(notice).toContain('`raven trust`')
+    const refused = repo('refused')
+    git(refused, 'config', 'alias.x', '!x')
+    for (const text of [notice, gitRefusal(refused, undefined)]) {
+      expect(text).toContain('restart raven or use `/resume <id>`')
+      expect(text).toContain('`/new` is not enough')
+      expect(text).toContain('Restart `raven serve` and bots')
+    }
     expect(untrustedProjectNotice(cwd, { root: cwd, trusted: true }, home)).toBeUndefined()
 
     const harmless = dir('harmless')
@@ -431,8 +438,12 @@ describe('programs that run before trust', () => {
     for (const key of ['core.fsmonitor', 'filter.evil.clean', 'filter.evil.smudge', 'filter.evil.required']) git(cwd, 'config', '--unset', key)
     expect(trustGatedFiles(cwd, home)).toEqual([])
     put(join(cwd, '.git/hooks/pre-commit'), '')
-    expect(trustGatedFiles(cwd, home)).toEqual(['git commands without a question (hook pre-commit)'])
-    rmSync(join(cwd, '.git/hooks/pre-commit'))
+    expect(trustGatedFiles(cwd, home)).toEqual([])
+    put(join(cwd, '.git/hooks/post-index-change'), '')
+    git(cwd, 'config', 'core.hooksPath', '.husky')
+    expect(trustGatedFiles(cwd, home)).toEqual(['git commands without a question (core.hookspath, hook post-index-change)'])
+    git(cwd, 'config', '--unset', 'core.hooksPath')
+    rmSync(join(cwd, '.git/hooks/post-index-change'))
     expect((await decide('git status', false)).behavior).toBe('allow')
   })
 

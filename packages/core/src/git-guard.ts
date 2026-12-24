@@ -2,7 +2,7 @@ import { spawnSync, type SpawnSyncReturns } from 'node:child_process'
 import { lstatSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { safeNames } from './safe-text'
-import type { ProjectTrust } from './trust'
+import { TRUST_ADVICE, type ProjectTrust } from './trust'
 
 const GUARD_TIMEOUT_MS = 5_000
 const GIT_TIMEOUT_MS = 30_000
@@ -34,8 +34,16 @@ const LFS_FILTER: Readonly<Record<string, string>> = {
   'filter.lfs.required': 'true',
 }
 
-/** Hooks that Git LFS writes into every clone. No git command that runs without a question starts one of them. */
-const LFS_HOOKS = new Set(['post-checkout', 'post-commit', 'post-merge', 'pre-push'])
+/**
+ * Hooks that no git command in a shell starts without a question, checked with real git in the tests.
+ * Git LFS and pre-commit write some of them into every clone. Never add `post-index-change`, which
+ * `git status` and `git diff` start, or a name that git does not document.
+ */
+const QUIET_HOOKS = new Set([
+  'applypatch-msg', 'pre-applypatch', 'post-applypatch', 'pre-commit', 'pre-merge-commit', 'prepare-commit-msg', 'commit-msg',
+  'post-commit', 'pre-rebase', 'post-checkout', 'post-merge', 'pre-push', 'pre-auto-gc', 'post-rewrite',
+])
+const HOOKS_PATH = 'core.hookspath'
 
 /** For `lfs.<url>.<name>`. */
 const isLfsUrl = (key = '') => isUrl(key.slice('lfs.'.length, key.lastIndexOf('.')))
@@ -53,6 +61,10 @@ const HARMLESS: ReadonlyArray<[key: RegExp, isHarmless: Check]> = [
   [/^extensions\.(objectformat|refstorage)$/, (value) => /^(sha1|sha256|files|reftable)$/.test(value)],
   [/^index\.sparse$/, isFlag],
   [/^gc\.auto$/, isFlag],
+  [/^(fetch\.prune|rerere\.enabled)$/, isFlag],
+  [/^merge\.conflictstyle$/, (value) => /^(merge|diff3|zdiff3)$/.test(value)],
+  // Only the scripts of git-flow read these.
+  [/^gitflow\.(?!path\.)/, (value) => value === '' || isWord(value)],
   [/^init\.defaultbranch$/, isWord],
   // Only off: signing starts a program. People turn it off for one repository.
   [/^commit\.gpgsign$/, (value) => /^(false|no|off|0)$/i.test(value)],
@@ -147,13 +159,13 @@ export function gitRefusal(cwd: string, trust: ProjectTrust | undefined): string
 
 function refusalText(unusual: string[]): string {
   return `the project is not trusted and its git setup is not a plain one: ${safeNames(unusual)}. ` +
-    'It could run commands. If you trust the project, run `raven trust` in it and start a new session'
+    `It could run commands. ${TRUST_ADVICE}`
 }
 
 /**
  * What keeps a repository from being plain: settings of its own configuration that are not known to
- * be harmless. Empty for a plain repository, outside a repository, and without git. Hooks do not
- * count, because `runGit` turns them off.
+ * be harmless. Empty for a plain repository, outside a repository, and without git. Hooks and
+ * `core.hooksPath` do not count, because `runGit` turns them off.
  * A clone never brings these, but an unpacked archive, a shared folder or a command can.
  * `.gitattributes` alone runs nothing: it can only name drivers that the configuration defines.
  */
@@ -161,17 +173,22 @@ export function unusualGitSetup(cwd: string, env: NodeJS.ProcessEnv = gitEnv()):
   const dirs = gitDirs(cwd, env)
   if (dirs === undefined) return []
   if (dirs === 'unreadable') return [UNREADABLE]
-  return unknownSettings(cwd, env) ?? [UNREADABLE]
+  return unknownSettings(cwd, env)?.filter((key) => key !== HOOKS_PATH) ?? [UNREADABLE]
 }
 
-/** Hooks that a git command in a shell could start, except the ones of Git LFS. */
+/**
+ * Hooks that a git command in a shell could start. `core.hooksPath` always counts: it often names a
+ * folder in the work tree, where the files can change between two commands.
+ */
 export function unusualHooks(cwd: string, env: NodeJS.ProcessEnv = gitEnv()): string[] {
   const dirs = gitDirs(cwd, env)
   if (dirs === undefined || dirs === 'unreadable') return []
+  const setting = unknownSettings(cwd, env)?.includes(HOOKS_PATH) === true ? [HOOKS_PATH] : []
   try {
-    return readdirSync(join(dirs.common, 'hooks')).filter((name) => !name.endsWith('.sample') && !LFS_HOOKS.has(name)).map((name) => `hook ${name}`)
+    const files = readdirSync(join(dirs.common, 'hooks')).filter((name) => !name.endsWith('.sample') && !QUIET_HOOKS.has(name))
+    return [...setting, ...files.map((name) => `hook ${name}`)]
   } catch (error) {
-    return isNotFound(error) ? [] : ['a hooks folder that could not be read']
+    return isNotFound(error) ? setting : [...setting, 'a hooks folder that could not be read']
   }
 }
 

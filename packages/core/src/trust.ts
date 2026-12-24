@@ -9,6 +9,10 @@ export const TRUST_STORE_FILE = 'trusted-projects.json'
 /** Set in every shell the Bash tool starts. `raven trust` and `--trust-project` refuse to run there. */
 export const AGENT_SHELL_ENV = 'RAVENCLAW_AGENT_SHELL'
 
+/** A session decides once, when it opens. `/new` keeps the engine and so its decision. */
+export const TRUST_ADVICE =
+  'If you trust the project, run `raven trust` in it. Then restart raven or use `/resume <id>`; `/new` is not enough. Restart `raven serve` and bots.'
+
 const LOCK_WAIT_MS = 8_000
 
 /** Links and config files under `.git` are short; anything larger is not one. */

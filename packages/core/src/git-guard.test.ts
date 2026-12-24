@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { prepareChildWorktree } from './orchestration/worktree'
@@ -92,8 +92,6 @@ const prompt = (dir: string) => buildSystemParts({ cwd: dir, permissionMode: 'de
 interface Plant {
   name: string
   plant: () => void
-  /** Shows that the planted setting works with plain git. */
-  proof?: string[]
 }
 
 const PLANTS: Plant[] = [
@@ -107,16 +105,6 @@ const PLANTS: Plant[] = [
     },
   },
   { name: 'core.fsmonitor with a second line', plant: () => config(cwd, `[core]\n\tfsmonitor = "true\\ntouch '${marker()}' #"\n`) },
-  {
-    name: 'core.hooksPath',
-    plant: () => {
-      mkdirSync(join(cwd, 'hooks'))
-      writeFileSync(join(cwd, 'hooks/post-index-change'), `#!/bin/sh\ntouch '${marker()}'\n`)
-      chmodSync(join(cwd, 'hooks/post-index-change'), 0o755)
-      config(cwd, '[core]\n\thooksPath = hooks\n')
-    },
-    proof: ['add', 'a.txt'],
-  },
   {
     name: 'a promisor remote with an uploadpack command',
     plant: () => {
@@ -143,7 +131,7 @@ const PLANTS: Plant[] = [
 ]
 
 describe('a repository that names commands, in a project that is not trusted', () => {
-  for (const { name, plant, proof } of PLANTS) {
+  for (const { name, plant } of PLANTS) {
     test(`${name}: opening a session runs nothing and reports the state as unknown`, async () => {
       const head = git(cwd, 'rev-parse', 'HEAD')
       plant()
@@ -162,7 +150,7 @@ describe('a repository that names commands, in a project that is not trusted', (
       expect((await decide(cwd, 'git status', true)).behavior).toBe('allow')
       expect(ran()).toBe(false)
 
-      plainGit(cwd, ...(proof ?? ['status']))
+      plainGit(cwd, 'status')
       expect(ran()).toBe(true)
     })
   }
@@ -249,32 +237,86 @@ describe('a repository that names commands, in a project that is not trusted', (
     expect(ran()).toBe(true)
   })
 
-  test('hooks never run in the calls of the harness, and Bash asks unless Git LFS uses their names', async () => {
-    const names = ['post-checkout', 'post-commit', 'post-merge', 'pre-push', 'post-index-change', 'reference-transaction', 'pre-commit']
-    for (const name of names) hook(cwd, name)
-    edit(cwd)
-    expect(prompt(cwd)).toContain('dirty: true')
-    const sessionId = crypto.randomUUID()
-    const entered = enterSessionWorktree(sessionId, cwd, 'one')
-    const child = prepareChildWorktree(cwd, crypto.randomUUID(), 'worktree')
-    if (!entered.job || !child.created) throw new Error('no worktree')
-    edit(entered.cwd)
-    expect(maybeCommitJob({ job: entered.job, turnId: 'one' })).toMatchObject({ committed: true, notice: expect.stringContaining('without git hooks') as unknown as string })
-    expect(child.cleanup()).toMatchObject({ pruned: true })
-    expect(exitSessionWorktree(sessionId, 'remove', true).ok).toBe(true)
-    expect(ran()).toBe(false)
+  /** Every name that git has, by whether git starts it for a command that Bash runs without a question. */
+  const QUIET_HOOKS = [
+    'applypatch-msg', 'pre-applypatch', 'post-applypatch', 'pre-commit', 'pre-merge-commit', 'prepare-commit-msg', 'commit-msg',
+    'post-commit', 'pre-rebase', 'post-checkout', 'post-merge', 'pre-push', 'pre-auto-gc', 'post-rewrite',
+  ]
+  const OTHER_HOOKS = [
+    'post-index-change', 'reference-transaction', 'fsmonitor-watchman', 'pre-receive', 'update', 'proc-receive', 'post-receive',
+    'post-update', 'push-to-checkout', 'sendemail-validate', 'p4-pre-submit',
+    'Post-Index-Change', 'post-commit.sh', 'pre-push ', 'pre-commit.legacy', 'unknown',
+  ]
 
-    for (const name of ['post-index-change', 'reference-transaction', 'pre-commit']) {
-      expect((await decide(cwd, 'git status')).behavior).toBe('ask')
-      rmSync(join(cwd, '.git/hooks', name))
+  test('the calls of the harness start no hook, wherever the hooks are', async () => {
+    const run = () => {
+      edit(cwd)
+      expect(prompt(cwd)).toContain('dirty: true')
+      const sessionId = crypto.randomUUID()
+      const entered = enterSessionWorktree(sessionId, cwd, 'one')
+      const child = prepareChildWorktree(cwd, crypto.randomUUID(), 'worktree')
+      if (!entered.job || !child.created) throw new Error('no worktree')
+      edit(entered.cwd)
+      expect(maybeCommitJob({ job: entered.job, turnId: 'one' })).toMatchObject({ committed: true, notice: expect.stringContaining('without git hooks') as unknown as string })
+      expect(jobDiff(entered.job)).toMatchObject({ ok: true })
+      expect(child.cleanup()).toMatchObject({ pruned: true })
+      expect(exitSessionWorktree(sessionId, 'remove', true).ok).toBe(true)
+      expect(ran()).toBe(false)
     }
-    writeFileSync(join(cwd, '.git/hooks/pre-commit.sample'), '')
-    expect((await decide(cwd, 'git status')).behavior).toBe('allow')
-    for (const name of ['Post-Index-Change', 'post-commit.sh', 'pre-push ']) {
+    for (const name of [...QUIET_HOOKS, ...OTHER_HOOKS]) hook(cwd, name)
+    run()
+
+    // As husky does it.
+    renameSync(join(cwd, '.git/hooks'), join(cwd, '.husky'))
+    for (const path of ['.husky', join(cwd, '.husky')]) {
+      git(cwd, 'config', 'core.hooksPath', path)
+      run()
+      expect(await decide(cwd, 'git status')).toMatchObject({ behavior: 'ask', message: expect.stringContaining('core.hookspath') as unknown as string })
+      expect((await decide(cwd, 'git status', true)).behavior).toBe('allow')
+      expect(ran()).toBe(false)
+    }
+    plainGit(cwd, 'status')
+    expect(ran()).toBe(true)
+  })
+
+  test('Bash asks because of a hook unless git never starts it for a command that needs no question', async () => {
+    const commands = [
+      'git status', 'git status -sb', 'git status --porcelain=v2 --ignored', 'git rev-parse HEAD', 'git rev-parse --show-toplevel',
+      'git branch', 'git branch -avv', 'git branch --merged HEAD', 'git diff', 'git diff --cached', 'git diff --stat HEAD~1 HEAD', 'git diff HEAD -- a.txt',
+      'git log', 'git log -p', 'git log -g', 'git log --all --graph', 'git log -S one', 'git show', 'git show HEAD:a.txt', 'git show --stat HEAD~1',
+    ]
+    edit(cwd)
+    git(cwd, 'commit', '-qam', 'two')
+    for (const name of QUIET_HOOKS) hook(cwd, name)
+    writeFileSync(join(cwd, '.git/hooks/post-index-change.sample'), '')
+    const runAll = () => {
+      for (const command of commands) {
+        // Another time stamp makes git refresh the index.
+        writeFileSync(join(cwd, 'a.txt'), 'two\n')
+        utimesSync(join(cwd, 'a.txt'), 1_000_000 + Math.random() * 1_000_000, 1_000_000 + Math.random() * 1_000_000)
+        plainGit(cwd, ...command.split(' ').slice(1))
+      }
+    }
+    for (const command of commands) expect({ command, behavior: (await decide(cwd, command)).behavior }).toEqual({ command, behavior: 'allow' })
+    runAll()
+    expect(ran()).toBe(false)
+    plainGit(cwd, 'commit', '--allow-empty', '-m', 'x')
+    expect(ran()).toBe(true)
+    rmSync(marker())
+
+    for (const name of OTHER_HOOKS) {
       hook(cwd, name)
       expect({ name, behavior: (await decide(cwd, 'git status')).behavior }).toEqual({ name, behavior: 'ask' })
       rmSync(join(cwd, '.git/hooks', name))
     }
+    renameSync(join(cwd, '.git/hooks/pre-commit'), join(cwd, '.git/hooks/Pre-Commit'))
+    expect((await decide(cwd, 'git status')).behavior).toBe('ask')
+    rmSync(join(cwd, '.git/hooks/Pre-Commit'))
+    expect((await decide(cwd, 'git status')).behavior).toBe('allow')
+    // The commands above do refresh the index, so a hook that git starts for them would have shown.
+    hook(cwd, 'post-index-change')
+    runAll()
+    expect(ran()).toBe(true)
   })
 
   test('GIT_CONFIG in the environment does not hide the settings', async () => {
@@ -338,6 +380,8 @@ describe('an ordinary repository in a project that is not trusted', () => {
       ['branch.main.vscode-merge-base', 'origin/main'], ['branch.main.description', 'two\nlines'], ['user.name', 'A. Name'], ['user.email', 'a@example.com'],
       ['pull.rebase', 'true'], ['push.default', 'simple'], ['init.defaultBranch', 'main'], ['gc.auto', '0'],
       ['http.https://github.com/.extraheader', 'AUTHORIZATION: basic eDp5'],
+      ['fetch.prune', 'true'], ['rerere.enabled', 'true'], ['merge.conflictStyle', 'zdiff3'],
+      ['gitflow.branch.master', 'main'], ['gitflow.prefix.feature', 'feature/'], ['gitflow.prefix.versiontag', ''],
     ] as const) git(clone, 'config', key, value)
     git(clone, 'worktree', 'add', '-q', join(base, 'linked'), '-b', 'linked')
     for (const [index, dir] of [init, clone, join(base, 'linked')].entries()) {
@@ -434,6 +478,9 @@ describe('an ordinary repository in a project that is not trusted', () => {
       ['lfs.https://e.com/x.standalonetransferagent', 'x'], ['lfs.url', 'https://e.com'], ['filter.lfs.clean', 'git-lfs clean -- %f; x'],
       ['filter.lfs.clean', 'git-lfs smudge -- %f'], ['filter.LFS.clean', 'git-lfs clean -- %f'], ['filter.lfs.smudge', './git-lfs smudge -- %f'],
       ['filter.lfs.process', 'git-lfs filter-process --skip'], ['filter.lfs.required', 'false'], ['user.signingkey', '-x'],
+      ['fetch.prune', 'x'], ['rerere.enabled', 'x'], ['merge.conflictstyle', 'x'], ['merge.tool', 'x'], ['commit.template', 'x'],
+      ['gitflow.path.hooks', '/x/hooks'], ['gitflow.path.hooks', 'hooks'], ['gitflow.prefix.feature', 'a b'], ['gitflow.prefix.feature', '/x'],
+      ['gitflow.prefix.feature', '!x'], ['gitflow.prefix.feature', '../x'],
     ]
     for (const [key, value] of cases) {
       git(cwd, 'config', key, value)

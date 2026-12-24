@@ -9,7 +9,7 @@ import { runAcpStdio } from './acp-stdio'
 import { App } from './app'
 import { bootCli, resumeRuntime, type CliRuntime } from './engine'
 import { execExitCode, runExec } from './exec'
-import { SETUP_HINT, providerConfigured, runFirstRun } from './first-run'
+import { setupHint, providerConfigured, runFirstRun } from './first-run'
 import { readSecretLine } from './secret-input'
 import {
   deleteCliSession,
@@ -140,7 +140,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       const home = await ensureHomeDir()
       if (!providerConfigured(home, parsed.flags)) {
         if (!process.stdin.isTTY) {
-          process.stderr.write(`${SETUP_HINT}\n`)
+          process.stderr.write(`${setupHint(home)}\n`)
           return 1
         }
         if (!(await promptFirstRun(home))) return 1
@@ -312,7 +312,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   ) {
     const home = await ensureHomeDir()
     if (!providerConfigured(home, parsed.flags)) {
-      process.stderr.write(`${SETUP_HINT}\n`)
+      process.stderr.write(`${setupHint(home)}\n`)
       return 1
     }
   }
@@ -456,7 +456,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     const home = await ensureHomeDir()
     if (!providerConfigured(home, parsed.flags)) {
       if (!process.stdin.isTTY) {
-        process.stderr.write(`${SETUP_HINT}\n`)
+        process.stderr.write(`${setupHint(home)}\n`)
         return 1
       }
       if (!(await promptFirstRun(home))) return 1

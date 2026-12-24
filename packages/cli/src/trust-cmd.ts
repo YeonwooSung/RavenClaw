@@ -9,6 +9,9 @@ import {
 } from '@ravenclaw/core'
 import type { ParsedArgv } from './args'
 
+const OPEN_SESSIONS =
+  'Sessions that are open keep their decision: restart raven or use `/resume <id>` (`/new` is not enough), and restart `raven serve` and bots.'
+
 /** The agent must not decide this, so a shell that its Bash tool started cannot. */
 export function trustRefusal(parsed: ParsedArgv, env: NodeJS.ProcessEnv = process.env): string | undefined {
   const grants = parsed.flags.trustProject === true || (parsed.cmd === 'trust' && parsed.trustAction === undefined)
@@ -33,14 +36,15 @@ export function runTrustCommand(opts: {
     const root = projectRoot(opts.cwd)
     const name = safeText(root)
     if (opts.action === 'revoke') {
-      return { text: setProjectTrust(root, false, home) ? `no longer trusted: ${name}` : `not trusted: ${name}`, code: 0 }
+      return { text: setProjectTrust(root, false, home) ? `no longer trusted: ${name}\n${OPEN_SESSIONS}` : `not trusted: ${name}`, code: 0 }
     }
     const added = setProjectTrust(root, true, home)
     const files = trustGatedFiles(opts.cwd, home)
     return {
       text: [
         `${added ? 'trusted' : 'already trusted'}: ${name}`,
-        ...(files.length > 0 ? [`In effect from the next session: ${files.join(', ')}`] : []),
+        ...(files.length > 0 ? [`Now in effect: ${files.join(', ')}`] : []),
+        OPEN_SESSIONS,
         'This covers later changes to these files, in every folder and worktree of the project. Undo it with `raven trust --revoke`.',
       ].join('\n'),
       code: 0,

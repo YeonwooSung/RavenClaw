@@ -6,7 +6,7 @@ import { loadLspConfig } from './lsp/client'
 import { hasProjectAllowRules } from './permissions/rules'
 import { hasProjectPlugins } from './plugins/load'
 import { safeNames, safeText } from './safe-text'
-import { projectRoot, type ProjectTrust } from './trust'
+import { projectRoot, TRUST_ADVICE, type ProjectTrust } from './trust'
 
 /** What only takes effect in a trusted project, safe to print. Empty when nothing in `cwd` would. */
 export function trustGatedFiles(cwd: string, home: string): string[] {
@@ -31,7 +31,7 @@ export function untrustedProjectNotice(cwd: string, trust: ProjectTrust, home: s
   const files = trustGatedFiles(cwd, home)
   if (files.length === 0) return undefined
   return `${safeText(trust.root)} is not trusted, so these stay off: ${files.join(', ')}. ` +
-    'They can run commands or grant permissions. If you trust the project, run `raven trust` in that folder and start a new session.'
+    `They can run commands or grant permissions. ${TRUST_ADVICE}`
 }
 
 function isSameDir(a: string, b: string): boolean {

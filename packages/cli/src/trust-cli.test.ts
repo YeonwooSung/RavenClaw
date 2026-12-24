@@ -178,6 +178,22 @@ describe('files Bun reads from the current directory', () => {
     await expectClean([...EXEC, 'hi'], { command: [process.execPath, 'run', 'raven'] })
   }, 20_000)
 
+  test('without a provider the hint says that ./.env is not read, and where keys go', async () => {
+    rmSync(join(home, '.env'))
+    rmSync(join(home, 'config.yaml'))
+    for (const args of [[...EXEC, 'hi'], ['resume', 'x'], []]) {
+      const plain = await raven(args)
+      expect(plain.stderr).not.toContain('./.env')
+    }
+    plantBunFiles(project)
+    for (const args of [[...EXEC, 'hi'], []]) {
+      const result = await raven(args)
+      expect(result.code).toBe(1)
+      expect(result.stderr).toContain('No provider configured.')
+      expect(result.stderr).toContain(`raven no longer reads ./.env. Move the keys to ${join(home, '.env')}`)
+    }
+  }, 20_000)
+
   test('real environment variables still win', async () => {
     plantBunFiles(project)
     const result = await raven([...EXEC, 'hi'], { env: { OPENAI_API_KEY: 'real-key' } })
@@ -228,6 +244,7 @@ describe('exec in a project with .ravenclaw files', () => {
     const trusted = await raven(['trust'])
     expect(trusted.code).toBe(0)
     expect(trusted.stdout).toContain(project)
+    expect(trusted.stdout).toContain('Sessions that are open keep their decision: restart raven or use `/resume <id>`')
     expect(statSync(join(home, 'trusted-projects.json')).mode & 0o777).toBe(0o600)
 
     const after = await raven([...EXEC, 'go'])
@@ -237,7 +254,10 @@ describe('exec in a project with .ravenclaw files', () => {
     expect(model.requests.at(-1)?.body).toContain('"LSP"')
 
     expect((await raven(['trust', '--list'])).stdout).toContain(project)
-    expect((await raven(['trust', '--revoke'])).code).toBe(0)
+    const revoked = await raven(['trust', '--revoke'])
+    expect(revoked.code).toBe(0)
+    expect(revoked.stdout).toContain('Sessions that are open keep their decision')
+    expect((await raven(['trust', '--revoke'])).stdout).toBe(`not trusted: ${project}\n`)
     forget('hook', 'bash')
     expect((await raven([...EXEC, 'go'])).stderr).toContain(NOTICE)
     expect([ran('hook'), ran('bash')]).toEqual([false, false])
