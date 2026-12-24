@@ -5,6 +5,7 @@ import {
   createMcpToolBridge,
   createStdioMcpTransport,
   ensureMcpOAuthAccess,
+  McpTimeoutError,
   loadMcpOAuthTokens,
   loadMcpTools,
   ravenclawHome,
@@ -12,30 +13,63 @@ import {
   type McpElicitFn,
   type McpServerConfig,
   type McpToolBridge,
+  type McpToolBridgeOpts,
   type Tool,
 } from '@ravenclaw/core'
+import { McpServerGoneError, quoteForeignText, watchMcpProcess } from './mcp-process'
 import { createMcpReaper, type McpReaper } from './mcp-reaper'
+
+interface McpChildOutput {
+  on(event: 'data', listener: (chunk: Buffer | string) => void): unknown
+  on(event: 'end' | 'error', listener: () => void): unknown
+  off?(event: 'data', listener: (chunk: Buffer | string) => void): unknown
+}
 
 export interface McpChild {
   stdin: {
     write(chunk: string | Uint8Array): unknown
     end?: () => void
+    on?(event: 'error', listener: (error: Error) => void): unknown
   } | null
-  stdout: {
-    on(event: 'data', listener: (chunk: Buffer | string) => void): unknown
-    off?(event: 'data', listener: (chunk: Buffer | string) => void): unknown
-  } | null
+  stdout: McpChildOutput | null
+  stderr?: McpChildOutput | null
   kill?: (signal?: NodeJS.Signals) => boolean
   pid?: number
-  on?(event: 'error' | 'exit', listener: (...args: unknown[]) => void): unknown
-  off?(event: 'error' | 'exit', listener: (...args: unknown[]) => void): unknown
+  on?(event: 'error' | 'exit' | 'close', listener: (...args: unknown[]) => void): unknown
+  off?(event: 'error' | 'exit' | 'close', listener: (...args: unknown[]) => void): unknown
 }
 
 export type McpSpawnFn = (
   command: string,
   args: readonly string[],
-  options: { stdio: ['pipe', 'pipe', 'ignore']; env: NodeJS.ProcessEnv; detached?: boolean },
+  options: { stdio: ['pipe', 'pipe', 'pipe']; env: NodeJS.ProcessEnv; detached?: boolean },
 ) => McpChild
+
+export interface McpTimeouts {
+  /** `initialize`; 30 s by default. */
+  initializeMs?: number
+  /** `tools/list`, all pages; 30 s by default. */
+  listToolsMs?: number
+  /** Wait after SIGTERM before SIGKILL. */
+  stopMs?: number
+}
+
+export interface McpLoadOptions {
+  spawn?: McpSpawnFn
+  elicit?: McpElicitFn
+  reaper?: McpReaper
+  timeouts?: McpTimeouts
+}
+
+/** What every connection attempt of one pool shares. */
+interface McpConnectContext {
+  spawnFn: McpSpawnFn
+  elicit?: McpElicitFn
+  reaper: McpReaper
+  timeouts: McpTimeouts
+  /** Aborted when the pool closes, so a server that is still connecting is ended. */
+  closing: AbortSignal
+}
 
 export interface McpLoadError {
   name: string
@@ -65,23 +99,26 @@ interface InternalMcpSlot {
   bridge?: McpToolBridge
   close?: () => Promise<void>
   error?: string
+  /** The last attempt ran into a startup timeout: refresh retries, but does not wait for it. */
+  timedOut?: boolean
   inflight?: Promise<void>
 }
 
+const defaultSpawn = spawn as unknown as McpSpawnFn
+
 export function spawnMcpServer(
   server: Pick<McpServerConfig, 'command' | 'args' | 'env'>,
-  spawnFn: McpSpawnFn = spawn as unknown as McpSpawnFn,
+  spawnFn: McpSpawnFn = defaultSpawn,
 ): McpChild {
   if (!server.command) throw new Error('mcp stdio missing command')
   return spawnFn(server.command, server.args ?? [], {
-    stdio: ['pipe', 'pipe', 'ignore'],
+    stdio: ['pipe', 'pipe', 'pipe'],
     detached: true,
     env: { ...process.env, ...server.env },
   })
 }
 
 const MCP_REFRESH_WAIT_MS = 2_500
-const MCP_CLOSE_WAIT_MS = 500
 
 function boundConnect(work: Promise<void>, ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -101,17 +138,23 @@ function boundConnect(work: Promise<void>, ms: number): Promise<void> {
 
 export async function loadConfiguredMcpTools(
   servers: McpServerConfig[],
-  opts?: { spawn?: McpSpawnFn; elicit?: McpElicitFn; reaper?: McpReaper },
+  opts?: McpLoadOptions,
 ): Promise<LoadedMcpTools> {
-  const spawnFn = opts?.spawn ?? (spawn as unknown as McpSpawnFn)
-  const elicit = opts?.elicit
+  const closing = new AbortController()
   const reaper = opts?.reaper ?? createMcpReaper()
+  const context: McpConnectContext = {
+    spawnFn: opts?.spawn ?? defaultSpawn,
+    ...(opts?.elicit !== undefined ? { elicit: opts.elicit } : {}),
+    reaper,
+    timeouts: opts?.timeouts ?? {},
+    closing: closing.signal,
+  }
   const slots: InternalMcpSlot[] = servers.map((server) => ({
     server,
     state: 'connecting',
     tools: [],
   }))
-  await Promise.all(slots.map((slot) => connectSlot(slot, spawnFn, elicit, reaper)))
+  await Promise.all(slots.map((slot) => connectSlot(slot, context)))
   const snapshot = collectMcpSnapshot(slots)
   const pool: LoadedMcpTools = {
     tools: snapshot.tools,
@@ -121,13 +164,14 @@ export async function loadConfiguredMcpTools(
       return slots.map((slot) => ({ name: slot.server.name, state: slot.state }))
     },
     async refresh() {
+      if (closing.signal.aborted) return []
       const before = new Set(pool.tools.map((tool) => tool.name))
       const retry = slots.filter((slot) => slot.state === 'dead' || slot.state === 'connecting')
       if (retry.length > 0) {
         try {
           await Promise.all(
             retry.map((slot) =>
-              boundConnect(connectSlot(slot, spawnFn, elicit, reaper), MCP_REFRESH_WAIT_MS),
+              boundConnect(connectSlot(slot, context), slot.timedOut ? 0 : MCP_REFRESH_WAIT_MS),
             ),
           )
         } catch {
@@ -141,16 +185,11 @@ export async function loadConfiguredMcpTools(
       return next.tools.filter((tool) => !before.has(tool.name))
     },
     async close() {
+      closing.abort()
       try {
         await Promise.all(
           slots.map(async (slot) => {
-            if (slot.inflight) {
-              try {
-                await boundConnect(slot.inflight, MCP_CLOSE_WAIT_MS)
-              } catch {
-                // still connecting
-              }
-            }
+            await slot.inflight
             if (!slot.close) return
             try {
               await slot.close()
@@ -169,16 +208,14 @@ export async function loadConfiguredMcpTools(
 
 async function connectSlot(
   slot: InternalMcpSlot,
-  spawnFn: McpSpawnFn,
-  elicit: McpElicitFn | undefined,
-  reaper: McpReaper,
+  context: McpConnectContext,
 ): Promise<void> {
   if (slot.inflight) return slot.inflight
   slot.state = 'connecting'
   slot.inflight = (async () => {
     const previousClose = slot.close
     try {
-      const loaded = await loadOneMcpServer(slot.server, spawnFn, elicit, reaper)
+      const loaded = await loadOneMcpServer(slot.server, context)
       if (previousClose) {
         try {
           await previousClose()
@@ -190,10 +227,12 @@ async function connectSlot(
       slot.bridge = loaded.bridge
       slot.close = loaded.close
       slot.error = undefined
+      slot.timedOut = false
       slot.state = 'ready'
     } catch (error) {
       slot.state = 'dead'
-      slot.error = errorMessage(error)
+      slot.error = loadErrorMessage(error, slot.server)
+      slot.timedOut = error instanceof McpTimeoutError
       slot.tools = []
       slot.bridge = undefined
       slot.close = previousClose
@@ -236,21 +275,31 @@ interface ConnectedMcpServer {
 
 async function loadOneMcpServer(
   server: McpServerConfig,
-  spawnFn: McpSpawnFn,
-  elicit: McpElicitFn | undefined,
-  reaper: McpReaper,
+  context: McpConnectContext,
 ): Promise<ConnectedMcpServer> {
   if (server.type === 'http' || server.type === 'sse' || (server.url && !server.command)) {
-    return loadHttpMcpServer(server, elicit)
+    return loadHttpMcpServer(server, context)
   }
-  return loadStdioMcpServer(server, spawnFn, elicit, reaper)
+  return loadStdioMcpServer(server, context)
 }
 
 async function loadHttpMcpServer(
   server: McpServerConfig,
-  elicit?: McpElicitFn,
+  context: McpConnectContext,
 ): Promise<ConnectedMcpServer> {
   if (!server.url) throw new Error('mcp http missing url')
+  if (server.oauth !== undefined) {
+    // A browser login has its own, longer limit, so it is done before the startup timeout begins.
+    await untilClosed(
+      ensureMcpOAuthAccess({
+        serverName: server.name,
+        oauth: server.oauth,
+        resourceUrl: server.url,
+        home: ravenclawHome(),
+      }),
+      context.closing,
+    )
+  }
   const transport = createHttpMcpTransport({
     url: server.url,
     ...(server.headers !== undefined ? { headers: server.headers } : {}),
@@ -283,7 +332,7 @@ async function loadHttpMcpServer(
         }
       : {}),
   })
-  const bridge = createMcpToolBridge(transport, elicit !== undefined ? { elicit } : undefined)
+  const bridge = createMcpToolBridge(transport, bridgeOptions(context))
   const close = async () => {
     try {
       await bridge.close()
@@ -292,8 +341,8 @@ async function loadHttpMcpServer(
     }
   }
   try {
-    const tools = await loadMcpTools(bridge, mcpToolFilter(server))
-    return { tools, close, bridge, errors: [] }
+    const tools = await untilClosed(loadMcpTools(bridge, mcpToolFilter(server)), context.closing)
+    return { tools, close, bridge }
   } catch (error) {
     await close()
     throw error
@@ -302,11 +351,9 @@ async function loadHttpMcpServer(
 
 async function loadStdioMcpServer(
   server: McpServerConfig,
-  spawnFn: McpSpawnFn,
-  elicit: McpElicitFn | undefined,
-  reaper: McpReaper,
+  context: McpConnectContext,
 ): Promise<ConnectedMcpServer> {
-  const child = spawnMcpServer(server, spawnFn)
+  const child = spawnMcpServer(server, context.spawnFn)
   if (!child.stdin || !child.stdout) {
     try {
       child.kill?.()
@@ -316,33 +363,62 @@ async function loadStdioMcpServer(
     throw new Error('mcp stdio missing')
   }
 
-  const transport = createStdioMcpTransport({
-    stdin: child.stdin,
-    stdout: child.stdout,
-  })
-  const bridge = createMcpToolBridge(transport, elicit !== undefined ? { elicit } : undefined)
   const pgid = typeof child.pid === 'number' && child.pid > 0 ? child.pid : undefined
-  if (pgid !== undefined) reaper.register(pgid)
-  const close = async () => {
-    if (pgid !== undefined) reaper.unregister(pgid)
+  if (pgid !== undefined) context.reaper.register(pgid)
+  const transport = createStdioMcpTransport(
+    { stdin: child.stdin, stdout: child.stdout },
+    { onInputError: (error) => running.inputFailed(error) },
+  )
+  const running = watchMcpProcess(server, child, {
+    // An injected spawn may return any pid, so only a child spawned here is signalled as a group.
+    ownsGroup: context.spawnFn === defaultSpawn,
+    ...(context.timeouts.stopMs !== undefined ? { stopMs: context.timeouts.stopMs } : {}),
+    onGone: (error) => transport.fail(error),
+    // Until then the reaper still covers a host that exits during the shutdown.
+    onStopped: () => {
+      if (pgid !== undefined) context.reaper.unregister(pgid)
+    },
+  })
+  const bridge = createMcpToolBridge(transport, bridgeOptions(context))
+  const close = async (opts?: { now?: boolean }) => {
     try {
       await bridge.close()
     } catch {
       // fail-open
     }
-    try {
-      child.kill?.()
-    } catch {
-      // fail-open
-    }
+    await running.stop(opts)
   }
 
   try {
-    const tools = await raceChildFailure(child, loadMcpTools(bridge, mcpToolFilter(server)))
-    return { tools, close, bridge, errors: [] }
+    const tools = await untilClosed(loadMcpTools(bridge, mcpToolFilter(server)), context.closing)
+    return { tools, close: () => close(), bridge }
   } catch (error) {
-    await close()
+    await close({ now: true })
     throw error
+  }
+}
+
+function bridgeOptions(context: McpConnectContext): McpToolBridgeOpts {
+  const { initializeMs, listToolsMs } = context.timeouts
+  return {
+    ...(context.elicit !== undefined ? { elicit: context.elicit } : {}),
+    ...(initializeMs !== undefined ? { initializeTimeoutMs: initializeMs } : {}),
+    ...(listToolsMs !== undefined ? { listToolsTimeoutMs: listToolsMs } : {}),
+  }
+}
+
+/** Rejects when the pool closes, so closing does not wait for a startup timeout. */
+async function untilClosed<T>(work: Promise<T>, closing: AbortSignal): Promise<T> {
+  let onAbort: (() => void) | undefined
+  const closed = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new Error('MCP client is closed'))
+    if (closing.aborted) onAbort()
+    else closing.addEventListener('abort', onAbort, { once: true })
+  })
+  try {
+    return await Promise.race([work, closed])
+  } finally {
+    if (onAbort) closing.removeEventListener('abort', onAbort)
   }
 }
 
@@ -353,36 +429,9 @@ function mcpToolFilter(server: McpServerConfig): { tools?: string[]; excludeTool
   return filter
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
-function raceChildFailure<T>(child: McpChild, work: Promise<T>): Promise<T> {
-  if (!child.on) return work
-  return new Promise<T>((resolve, reject) => {
-    let settled = false
-    const finish = (fn: () => void) => {
-      if (settled) return
-      settled = true
-      child.off?.('error', onError)
-      child.off?.('exit', onExit)
-      fn()
-    }
-    const onError = (err: unknown) => {
-      finish(() => {
-        reject(err instanceof Error ? err : new Error('mcp spawn error'))
-      })
-    }
-    const onExit = () => {
-      finish(() => {
-        reject(new Error('mcp server exited'))
-      })
-    }
-    child.on('error', onError)
-    child.on('exit', onExit)
-    work.then(
-      (value) => finish(() => resolve(value)),
-      (error) => finish(() => reject(error)),
-    )
-  })
+/** Shown to the user and logged. The server may have written it, so it is bounded and redacted. */
+function loadErrorMessage(error: unknown, server: McpServerConfig): string {
+  const message = error instanceof Error ? error.message : String(error)
+  if (error instanceof McpServerGoneError || error instanceof McpTimeoutError) return message
+  return quoteForeignText(message, server, 'start')
 }

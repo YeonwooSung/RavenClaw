@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { consumeJsonRpcFrames, encodeJsonRpcFrame } from '../mcp/client'
+import { consumeJsonRpcFrames, encodeJsonRpcFrame } from './framing'
 import {
   LSP_RESULT_CAP,
   NO_SERVER_MESSAGE,

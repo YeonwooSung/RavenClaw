@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename, extname, isAbsolute, join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { encodeJsonRpcFrame } from '../mcp/client'
+import { encodeJsonRpcFrame } from './framing'
 import { readPackageVersion } from '../package-version'
 
 export type LspOperation =

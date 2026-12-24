@@ -1,10 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
-import {
-  createMcpToolBridge,
-  createStdioMcpTransport,
-  encodeJsonRpcFrame,
-} from './client'
+import { createMcpToolBridge, createStdioMcpTransport } from './client'
 import { MCP_CLIENT_INFO, MCP_PROTOCOL_VERSION, type McpTransport } from './types'
 
 type Handler = (params: unknown) => unknown | Promise<unknown>
@@ -43,6 +39,16 @@ function defaultHandlers(over: Record<string, Handler> = {}): Record<string, Han
     'tools/call': () => ({ content: [{ type: 'text', text: 'ok' }] }),
     ...over,
   }
+}
+
+/** Fails instead of hanging: `expect(promise).rejects` blocks Bun while the promise is pending. */
+function within<T>(work: Promise<T>, ms = 1_000): Promise<T> {
+  return Promise.race([
+    work,
+    new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error('still pending')), ms)
+    }),
+  ])
 }
 
 describe('createMcpToolBridge', () => {
@@ -180,6 +186,32 @@ describe('createMcpToolBridge', () => {
     expect(tools.map((tool) => tool.name)).toEqual(['ok'])
   })
 
+  test('initialize, the initialized notification and tools/list each time out', async () => {
+    const never = () => new Promise<never>(() => undefined)
+    const opts = { initializeTimeoutMs: 20, listToolsTimeoutMs: 20 }
+    let pages = 0
+    const cases: Array<[McpTransport, RegExp]> = [
+      [fakeTransport(defaultHandlers({ initialize: never })), /initialize timed out after 20 ms/],
+      [{ ...fakeTransport(defaultHandlers()), notify: never }, /initialize timed out after 20 ms/],
+      [fakeTransport(defaultHandlers({ 'tools/list': never })), /tools\/list timed out after 20 ms/],
+      [
+        // All pages count against one tools/list limit.
+        fakeTransport(
+          defaultHandlers({
+            'tools/list': async () => {
+              await new Promise((resolve) => setTimeout(resolve, 2))
+              return ++pages < 200 ? { tools: [], nextCursor: 'more' } : { tools: [] }
+            },
+          }),
+        ),
+        /tools\/list timed out after 20 ms/,
+      ],
+    ]
+    for (const [transport, message] of cases) {
+      await expect(within(createMcpToolBridge(transport, opts).listTools())).rejects.toThrow(message)
+    }
+  })
+
   test('listTools rejects a malformed tools/list payload', async () => {
     const transport = fakeTransport(
       defaultHandlers({
@@ -191,21 +223,12 @@ describe('createMcpToolBridge', () => {
   })
 })
 
-function decodeFrames(raw: string): unknown[] {
-  const messages: unknown[] = []
-  let rest = raw
-  while (rest.length > 0) {
-    const headerEnd = rest.indexOf('\r\n\r\n')
-    if (headerEnd < 0) break
-    const header = rest.slice(0, headerEnd)
-    const match = /Content-Length:\s*(\d+)/i.exec(header)
-    if (!match?.[1]) break
-    const length = Number(match[1])
-    const bodyStart = headerEnd + 4
-    messages.push(JSON.parse(rest.slice(bodyStart, bodyStart + length)))
-    rest = rest.slice(bodyStart + length)
-  }
-  return messages
+function line(message: unknown): string {
+  return `${JSON.stringify(message)}\n`
+}
+
+function decodeLines(raw: string): unknown[] {
+  return raw.split('\n').filter((row) => row !== '').map((row) => JSON.parse(row) as unknown)
 }
 
 function mockChild() {
@@ -213,20 +236,20 @@ function mockChild() {
   const writes: string[] = []
   return {
     writes,
-    stdin: {
+    stdin: Object.assign(new EventEmitter(), {
       write(chunk: string | Uint8Array) {
         writes.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'))
         return true
       },
       end() {},
-    },
+    }),
     stdout,
     emit(data: string | Buffer) {
       stdout.emit('data', data)
     },
     lastRequest(): { jsonrpc: string; id: number; method: string; params?: unknown } {
       const raw = writes.join('')
-      const messages = decodeFrames(raw)
+      const messages = decodeLines(raw)
       const last = messages.at(-1)
       if (!last || typeof last !== 'object') throw new Error('expected JSON-RPC request')
       return last as { jsonrpc: string; id: number; method: string; params?: unknown }
@@ -235,26 +258,29 @@ function mockChild() {
 }
 
 describe('createStdioMcpTransport', () => {
-  test('writes Content-Length framed JSON-RPC and resolves the matching id', async () => {
+  test('writes one JSON message per line and resolves the matching id', async () => {
     const child = mockChild()
     const transport = createStdioMcpTransport(child)
-    const pending = transport.request('tools/list', {})
+    const pending = transport.request('tools/list', { note: 'a\nb\r\nc' })
 
     const request = child.lastRequest()
     expect(request.jsonrpc).toBe('2.0')
     expect(request.method).toBe('tools/list')
     expect(typeof request.id).toBe('number')
-    expect(child.writes[0]).toMatch(/^Content-Length: \d+\r\n\r\n/)
+    expect(request.params).toEqual({ note: 'a\nb\r\nc' })
+    expect(child.writes).toHaveLength(1)
+    expect(child.writes[0]?.indexOf('\n')).toBe((child.writes[0]?.length ?? 0) - 1)
+    expect(child.writes[0]).not.toContain('Content-Length')
 
     child.emit(
-      encodeJsonRpcFrame({
+      line({
         jsonrpc: '2.0',
         id: request.id,
         result: { tools: [{ name: 'ping', inputSchema: { type: 'object' } }] },
       }),
     )
 
-    await expect(pending).resolves.toEqual({
+    await expect(within(pending)).resolves.toEqual({
       tools: [{ name: 'ping', inputSchema: { type: 'object' } }],
     })
     expect(transport.health?.()).toBe('ready')
@@ -267,15 +293,100 @@ describe('createStdioMcpTransport', () => {
     const transport = createStdioMcpTransport(child)
     const pending = transport.request('initialize', { protocolVersion: MCP_PROTOCOL_VERSION })
     const request = child.lastRequest()
-    const frame = encodeJsonRpcFrame({
+    const frame = line({
       jsonrpc: '2.0',
       id: request.id,
       result: { protocolVersion: MCP_PROTOCOL_VERSION },
     })
     child.emit(frame.slice(0, 12))
     child.emit(frame.slice(12))
-    await expect(pending).resolves.toEqual({ protocolVersion: MCP_PROTOCOL_VERSION })
+    await expect(within(pending)).resolves.toEqual({ protocolVersion: MCP_PROTOCOL_VERSION })
     await transport.close()
+  })
+
+  test('reads CRLF lines and multibyte characters split across chunks', async () => {
+    const child = mockChild()
+    const transport = createStdioMcpTransport(child)
+    const pending = transport.request('tools/list', {})
+    const text = '한국어 🦅'
+    const bytes = Buffer.from(
+      `${JSON.stringify({ jsonrpc: '2.0', id: child.lastRequest().id, result: { text } })}\r\n`,
+    )
+    for (const byte of bytes) child.emit(Buffer.from([byte]))
+    await expect(within(pending)).resolves.toEqual({ text })
+    await transport.close()
+  })
+
+  test('ignores lines that are not JSON-RPC messages', async () => {
+    const child = mockChild()
+    const transport = createStdioMcpTransport(child)
+    const pending = transport.request('tools/list', {})
+    const id = child.lastRequest().id
+    child.emit(`starting server...\n\n{"half":\n42\nnull\n${line({ jsonrpc: '2.0', id, result: { ok: 1 } })}`)
+    await expect(within(pending)).resolves.toEqual({ ok: 1 })
+    await transport.close()
+  })
+
+  test('reads several messages from one chunk and from one batch', async () => {
+    const child = mockChild()
+    const transport = createStdioMcpTransport(child)
+    const calls = [1, 2, 3].map((n) => transport.request('tools/call', { n }))
+    const [a, b, c] = decodeLines(child.writes.join('')).map((row) => (row as { id: number }).id)
+    child.emit(
+      line({ jsonrpc: '2.0', id: a, result: 'a' }) +
+        line([
+          { jsonrpc: '2.0', id: b, result: 'b' },
+          { jsonrpc: '2.0', id: c, result: 'c' },
+        ]),
+    )
+    await expect(within(Promise.all(calls))).resolves.toEqual(['a', 'b', 'c'])
+    await transport.close()
+  })
+
+  test('sends notifications/initialized after the initialize response and before other requests', async () => {
+    const child = mockChild()
+    const bridge = createMcpToolBridge(createStdioMcpTransport(child))
+    const listing = bridge.listTools()
+    expect(decodeLines(child.writes.join(''))).toHaveLength(1)
+    child.emit(line({ jsonrpc: '2.0', id: child.lastRequest().id, result: {} }))
+    await waitFor(() => child.lastRequest().method === 'tools/list')
+    const sent = decodeLines(child.writes.join('')) as Array<{ method: string; id?: number }>
+    expect(sent.map((row) => row.method)).toEqual([
+      'initialize',
+      'notifications/initialized',
+      'tools/list',
+    ])
+    expect(sent[1]).not.toHaveProperty('id')
+    child.emit(line({ jsonrpc: '2.0', id: child.lastRequest().id, result: { tools: [] } }))
+    await expect(within(listing)).resolves.toEqual([])
+    await bridge.close()
+  })
+
+  test('fail rejects pending and later requests with the given error', async () => {
+    const child = mockChild()
+    const transport = createStdioMcpTransport(child)
+    const pending = transport.request('tools/call', {})
+    transport.fail(new Error('MCP server "x" exited'))
+    await expect(within(pending)).rejects.toThrow('MCP server "x" exited')
+    await expect(within(transport.request('tools/call', {}))).rejects.toThrow('MCP server "x" exited')
+    expect(transport.health?.()).toBe('dead')
+    expect(child.writes).toHaveLength(1)
+    await transport.close()
+  })
+
+  test('a broken stdin rejects requests instead of throwing', async () => {
+    const child = mockChild()
+    const transport = createStdioMcpTransport(child)
+    const pending = transport.request('tools/call', {})
+    child.stdin.emit('error', new Error('write EPIPE'))
+    await expect(within(pending)).rejects.toThrow(/EPIPE/)
+    child.stdin.emit('error', new Error('write EPIPE'))
+
+    const other = mockChild()
+    other.stdin.write = () => {
+      throw new Error('write EPIPE')
+    }
+    await expect(within(createStdioMcpTransport(other).request('tools/call', {}))).rejects.toThrow(/EPIPE/)
   })
 
   test('rejects JSON-RPC error responses', async () => {
@@ -284,13 +395,13 @@ describe('createStdioMcpTransport', () => {
     const pending = transport.request('tools/call', { name: 'missing', arguments: {} })
     const request = child.lastRequest()
     child.emit(
-      encodeJsonRpcFrame({
+      line({
         jsonrpc: '2.0',
         id: request.id,
         error: { code: -32601, message: 'Method not found' },
       }),
     )
-    await expect(pending).rejects.toThrow(/Method not found/)
+    await expect(within(pending)).rejects.toThrow(/Method not found/)
     await transport.close()
   })
 
@@ -302,11 +413,11 @@ describe('createStdioMcpTransport', () => {
     const second = transport.request('tools/call', { name: 'two', arguments: {} })
     const secondId = child.lastRequest().id
 
-    child.emit(encodeJsonRpcFrame({ jsonrpc: '2.0', id: secondId, result: { ok: 2 } }))
-    child.emit(encodeJsonRpcFrame({ jsonrpc: '2.0', id: firstId, result: { ok: 1 } }))
+    child.emit(line({ jsonrpc: '2.0', id: secondId, result: { ok: 2 } }))
+    child.emit(line({ jsonrpc: '2.0', id: firstId, result: { ok: 1 } }))
 
-    await expect(first).resolves.toEqual({ ok: 1 })
-    await expect(second).resolves.toEqual({ ok: 2 })
+    await expect(within(first)).resolves.toEqual({ ok: 1 })
+    await expect(within(second)).resolves.toEqual({ ok: 2 })
     await transport.close()
   })
 
@@ -316,7 +427,7 @@ describe('createStdioMcpTransport', () => {
     const ac = new AbortController()
     const pending = transport.request('tools/call', { name: 'slow', arguments: {} }, { signal: ac.signal })
     ac.abort()
-    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(within(pending)).rejects.toMatchObject({ name: 'AbortError' })
     await transport.close()
   })
 
@@ -338,7 +449,7 @@ describe('createStdioMcpTransport', () => {
       elicit: async () => ({ action: 'accept', content: { ok: true } }),
     })
     child.emit(
-      encodeJsonRpcFrame({
+      line({
         jsonrpc: '2.0',
         id: 99,
         method: 'elicitation/create',
@@ -366,7 +477,7 @@ describe('createStdioMcpTransport', () => {
     const transport = createStdioMcpTransport(child)
     createMcpToolBridge(transport)
     child.emit(
-      encodeJsonRpcFrame({
+      line({
         jsonrpc: '2.0',
         id: 'e1',
         method: 'elicitation/create',
@@ -384,13 +495,21 @@ describe('createStdioMcpTransport', () => {
   })
 })
 
+async function waitFor(done: () => boolean): Promise<void> {
+  const deadline = Date.now() + 500
+  while (!done()) {
+    if (Date.now() > deadline) throw new Error('condition not met')
+    await new Promise((resolve) => setTimeout(resolve, 2))
+  }
+}
+
 async function waitForReply(
   child: ReturnType<typeof mockChild>,
   id: number | string,
 ): Promise<unknown> {
   const deadline = Date.now() + 500
   while (Date.now() < deadline) {
-    const reply = decodeFrames(child.writes.join('')).find(
+    const reply = decodeLines(child.writes.join('')).find(
       (message) =>
         message !== null &&
         typeof message === 'object' &&

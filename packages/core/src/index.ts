@@ -255,7 +255,7 @@ export {
   readConfinedSkillMd,
 } from './tools/skill'
 export type { DiscoveredSkill, SkillInput, SkillSource } from './tools/skill'
-export { createMcpToolBridge, createStdioMcpTransport } from './mcp/client'
+export { createMcpToolBridge, createStdioMcpTransport, McpTimeoutError } from './mcp/client'
 export type { McpToolBridgeOpts } from './mcp/client'
 export {
   askUserTextToElicitContent,

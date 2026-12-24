@@ -2,9 +2,11 @@ import { MCP_ELICIT_TIMEOUT_MS, runMcpElicit } from './elicitation'
 import {
   MCP_CLIENT_INFO,
   MCP_PROTOCOL_VERSION,
+  MCP_STARTUP_TIMEOUT_MS,
   type McpElicitFn,
   type McpRequestHandler,
   type McpStdioStreams,
+  type McpStdioTransport,
   type McpToolBridge,
   type McpToolDescriptor,
   type McpTransport,
@@ -14,6 +16,10 @@ import {
 export interface McpToolBridgeOpts {
   elicit?: McpElicitFn
   elicitTimeoutMs?: number
+  /** Limit for `initialize` plus the initialized notification. */
+  initializeTimeoutMs?: number
+  /** Limit for one `tools/list`, all pages together. */
+  listToolsTimeoutMs?: number
 }
 
 export function createMcpToolBridge(
@@ -27,35 +33,43 @@ export function createMcpToolBridge(
   async function ensureReady(): Promise<void> {
     if (closed) throw new Error('MCP client is closed')
     if (initialized) return
-    await transport.request('initialize', {
-      protocolVersion: MCP_PROTOCOL_VERSION,
-      capabilities: { elicitation: {} },
-      clientInfo: {
-        name: MCP_CLIENT_INFO.name,
-        version: MCP_CLIENT_INFO.version,
-      },
+    await withTimeout('initialize', opts?.initializeTimeoutMs, async (signal) => {
+      await transport.request(
+        'initialize',
+        {
+          protocolVersion: MCP_PROTOCOL_VERSION,
+          capabilities: { elicitation: {} },
+          clientInfo: {
+            name: MCP_CLIENT_INFO.name,
+            version: MCP_CLIENT_INFO.version,
+          },
+        },
+        { signal },
+      )
+      try {
+        await transport.notify?.('notifications/initialized', {})
+      } catch {
+        // optional
+      }
     })
-    try {
-      await transport.notify?.('notifications/initialized', {})
-    } catch {
-      // optional
-    }
     initialized = true
   }
 
   return {
     async listTools() {
       await ensureReady()
-      const tools: McpToolDescriptor[] = []
-      let cursor: string | undefined
-      do {
-        const params = cursor === undefined ? {} : { cursor }
-        const raw = await transport.request('tools/list', params)
-        const page = parseListToolsResult(raw)
-        tools.push(...page.tools)
-        cursor = page.nextCursor
-      } while (cursor !== undefined)
-      return tools
+      return withTimeout('tools/list', opts?.listToolsTimeoutMs, async (signal) => {
+        const tools: McpToolDescriptor[] = []
+        let cursor: string | undefined
+        do {
+          const params = cursor === undefined ? {} : { cursor }
+          const raw = await transport.request('tools/list', params, { signal })
+          const page = parseListToolsResult(raw)
+          tools.push(...page.tools)
+          cursor = page.nextCursor
+        } while (cursor !== undefined && !signal.aborted)
+        return tools
+      })
     },
     async callTool(name, input, opts) {
       await ensureReady()
@@ -89,38 +103,89 @@ export function createMcpToolBridge(
   }
 }
 
-export function createStdioMcpTransport(streams: McpStdioStreams): McpTransport {
+/** `initialize` or `tools/list` was not answered in time. */
+export class McpTimeoutError extends Error {}
+
+/** Rejects after `ms` even if the transport ignores the signal, so a silent server cannot hang startup. */
+async function withTimeout<T>(
+  method: string,
+  ms: number = MCP_STARTUP_TIMEOUT_MS,
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const ac = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new McpTimeoutError(`MCP ${method} timed out after ${ms} ms`))
+      ac.abort()
+    }, ms)
+  })
+  try {
+    return await Promise.race([run(ac.signal), expired])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * MCP stdio transport: newline-delimited JSON-RPC over a child's stdin and stdout.
+ * `onInputError` receives stdin errors (EPIPE) so the owner can report why the server is gone and
+ * call `fail`; without it the transport fails with the stdin error.
+ */
+export function createStdioMcpTransport(
+  streams: McpStdioStreams,
+  opts?: { onInputError?: (error: Error) => void },
+): McpStdioTransport {
   let nextId = 1
-  let buffer = Buffer.alloc(0)
-  let closed = false
+  let dead: Error | undefined
   let health: McpTransportHealth = 'connecting'
   let onRequest: McpRequestHandler | undefined
   const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>()
 
-  const onData = (chunk: Buffer | string): void => {
-    const incoming = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
-    buffer = Buffer.concat([buffer, incoming])
-    const parsed = consumeJsonRpcFrames(buffer)
-    buffer = parsed.rest
-    for (const message of parsed.messages) {
-      dispatchJsonRpcMessage(pending, message, (id, result, error) => {
-        if (closed) return
-        const payload: Record<string, unknown> = { jsonrpc: '2.0', id }
-        if (error) payload.error = error
-        else payload.result = result
-        streams.stdin.write(encodeJsonRpcFrame(payload))
-      }, () => onRequest)
+  const onData = createMcpLineReader((message) => {
+    dispatchJsonRpcMessage(pending, message, (id, result, error) => {
+      const payload: Record<string, unknown> = { jsonrpc: '2.0', id }
+      if (error) payload.error = error
+      else payload.result = result
+      send(payload)
+    }, () => onRequest)
+  })
+
+  function fail(error: Error): void {
+    if (dead) return
+    dead = error
+    health = 'dead'
+    streams.stdout.off?.('data', onData)
+    for (const waiter of pending.values()) waiter.reject(error)
+    pending.clear()
+  }
+
+  function inputError(cause: unknown): void {
+    if (dead) return
+    const error = cause instanceof Error ? cause : new Error(String(cause))
+    if (opts?.onInputError) opts.onInputError(error)
+    else fail(new Error(`MCP server stdin failed: ${error.message}`))
+  }
+
+  function send(payload: Record<string, unknown>): void {
+    if (dead) return
+    try {
+      streams.stdin.write(encodeMcpLine(payload))
+    } catch (error) {
+      inputError(error)
     }
   }
 
   streams.stdout.on('data', onData)
+  // Stays attached after close: an unhandled 'error' event would end the host process.
+  streams.stdin.on?.('error', inputError)
 
   return {
     setRequestHandler(handler) {
       onRequest = handler
     },
     request(method, params, opts) {
-      if (closed) return Promise.reject(new Error('MCP transport is closed'))
+      if (dead) return Promise.reject(dead)
       const signal = opts?.signal
       if (signal?.aborted) return Promise.reject(abortError())
       const id = nextId++
@@ -147,62 +212,58 @@ export function createStdioMcpTransport(streams: McpStdioStreams): McpTransport 
             reject(error)
           },
         })
-        streams.stdin.write(encodeJsonRpcFrame(payload))
+        send(payload)
       })
     },
+    async notify(method, params) {
+      if (dead) throw dead
+      const payload: Record<string, unknown> = { jsonrpc: '2.0', method }
+      if (params !== undefined) payload.params = params
+      send(payload)
+    },
     health() {
-      return closed ? 'dead' : health
+      return health
     },
+    fail,
     async close() {
-      if (closed) return
-      closed = true
-      health = 'dead'
-      streams.stdout.off?.('data', onData)
+      if (dead) return
+      fail(new Error('MCP transport is closed'))
       streams.stdin.end?.()
-      for (const waiter of pending.values()) {
-        waiter.reject(new Error('MCP transport is closed'))
-      }
-      pending.clear()
     },
   }
 }
 
-export function encodeJsonRpcFrame(message: unknown): string {
-  const body = JSON.stringify(message)
-  return `Content-Length: ${Buffer.byteLength(body, 'utf8')}\r\n\r\n${body}`
+/** MCP stdio framing: one message per line. JSON escapes any newline inside a string. */
+function encodeMcpLine(message: unknown): string {
+  return `${JSON.stringify(message)}\n`
 }
 
-export function consumeJsonRpcFrames(buf: Buffer): { messages: unknown[]; rest: Buffer } {
-  const messages: unknown[] = []
-  let offset = 0
-  while (offset < buf.length) {
-    const sep = findHeaderSeparator(buf, offset)
-    if (!sep) break
-    const header = buf.subarray(offset, sep.index).toString('utf8')
-    const match = /Content-Length:\s*(\d+)/i.exec(header)
-    if (!match?.[1]) {
-      offset = sep.index + sep.length
-      continue
+const LINE_FEED = 0x0a
+
+/**
+ * Splits stdout into lines and hands on each JSON value. Lines are cut as bytes, so a chunk may
+ * end inside a multibyte character. A line that is not JSON (a stray log) is ignored.
+ */
+function createMcpLineReader(onMessage: (message: unknown) => void): (chunk: Buffer | string) => void {
+  let partial: Buffer[] = []
+  return (chunk) => {
+    let rest = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
+    for (let end = rest.indexOf(LINE_FEED); end >= 0; end = rest.indexOf(LINE_FEED)) {
+      const line = Buffer.concat([...partial, rest.subarray(0, end)]).toString('utf8').trim()
+      partial = []
+      rest = rest.subarray(end + 1)
+      if (line === '') continue
+      let message: unknown
+      try {
+        message = JSON.parse(line)
+      } catch {
+        continue
+      }
+      // Protocol 2025-03-26 requires receivers to accept JSON-RPC batches.
+      for (const item of Array.isArray(message) ? message : [message]) onMessage(item)
     }
-    const length = Number(match[1])
-    const bodyStart = sep.index + sep.length
-    if (buf.length < bodyStart + length) break
-    const body = buf.subarray(bodyStart, bodyStart + length).toString('utf8')
-    messages.push(JSON.parse(body))
-    offset = bodyStart + length
+    if (rest.length > 0) partial.push(rest)
   }
-  return { messages, rest: buf.subarray(offset) }
-}
-
-function findHeaderSeparator(
-  buf: Buffer,
-  offset: number,
-): { index: number; length: number } | undefined {
-  const crlf = buf.indexOf('\r\n\r\n', offset)
-  const lf = buf.indexOf('\n\n', offset)
-  if (crlf >= 0 && (lf < 0 || crlf <= lf)) return { index: crlf, length: 4 }
-  if (lf >= 0) return { index: lf, length: 2 }
-  return undefined
 }
 
 type JsonRpcErrorBody = { code: number; message: string }

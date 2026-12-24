@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 
@@ -35,11 +35,37 @@ export function parseReaperOp(line: string): ReaperOp | undefined {
   }
 }
 
+/**
+ * Signals every process in the group; false when none is left (or none can be signalled).
+ * Bun 1.1 rejects a negative pid in `process.kill`, so the shell's `kill` does it there.
+ */
+export function signalProcessGroup(pgid: number, signal: NodeJS.Signals | 0): boolean {
+  if (process.platform === 'win32' || !Number.isInteger(pgid) || pgid <= 1) return false
+  try {
+    process.kill(-pgid, signal)
+    return true
+  } catch (error) {
+    if (!(error instanceof RangeError)) return false
+  }
+  const name = signal === 0 ? '0' : signal.slice('SIG'.length)
+  const run = spawnSync('/bin/sh', ['-c', 'kill -s "$1" -- "-$2"', 'sh', name, String(pgid)], {
+    stdio: 'ignore',
+  })
+  return run.status === 0
+}
+
 export function killProcessGroup(
   pgid: number,
   signal: NodeJS.Signals,
-  killFn: (pid: number, signal: NodeJS.Signals) => void = (pid, sig) => process.kill(pid, sig),
+  killFn?: (pid: number, signal: NodeJS.Signals) => void,
 ): void {
+  if (!killFn) {
+    if (process.platform !== 'win32') {
+      signalProcessGroup(pgid, signal)
+      return
+    }
+    killFn = (pid, sig) => process.kill(pid, sig)
+  }
   const target = process.platform === 'win32' ? pgid : -pgid
   try {
     killFn(target, signal)

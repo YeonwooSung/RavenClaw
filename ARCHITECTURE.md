@@ -741,7 +741,13 @@ Ollama default model `llama3.2`; vLLM `local-model`. OrcaRouter default model `o
 
 Transports (`packages/core/src/mcp/`): stdio (`createStdioMcpTransport`), http, sse (`createHttpMcpTransport`). Configured in `config.yaml` `mcp.servers[]` (`name`, `type?`, `command`/`args`/`env`, or `url`/`headers`, optional `tools` / `excludeTools`, optional per-server `oauth`).
 
-`loadConfiguredMcpTools` (`packages/cli/src/mcp.ts`): each server is a slot (`connecting` / `ready` / `dead`). **Failed spawn or list is skipped**; errors become `runtime.mcpErrors` and a status line, not a boot failure. `refresh()` retries dead/connecting slots (2.5s bound) and returns newly ready tools for `appendDeferredMcpTools`.
+`loadConfiguredMcpTools` (`packages/cli/src/mcp.ts`): each server is a slot (`connecting` / `ready` / `dead`). **Failed spawn or list is skipped**; errors become `runtime.mcpErrors` and a status line, not a boot failure. `refresh()` retries dead/connecting slots (2.5s bound; no wait for a server whose last attempt timed out) and returns newly ready tools for `appendDeferredMcpTools`.
+
+**stdio framing** is the MCP standard: one UTF-8 JSON-RPC message per line on stdin/stdout. Lines that are not JSON are ignored; stderr is free for logs. There is no fallback to LSP-style `Content-Length` headers: a server that speaks only that is not a standard MCP server and times out. The LSP client keeps its own framing (`packages/core/src/lsp/framing.ts`).
+
+**Startup:** servers start concurrently. `initialize` (with `notifications/initialized`) and `tools/list` (all pages) have 30s each, on every transport. A server that times out, exits or fails is skipped and its process is ended. A browser OAuth login happens before that clock starts.
+
+**Process** (`packages/cli/src/mcp-process.ts`): each stdio server leads its own process group. Shutdown closes stdin, then sends SIGTERM and SIGKILL to the whole group. If a server exits or closes its output later, pending and later calls fail at once with `MCP server "<name>" exited with code N: <stderr>`; it is not restarted within the session. Quoted server text is at most 500 characters, and configured `env` and `headers` values are replaced with `[redacted]`.
 
 **Builtin names win collisions** (`mergeToolPool`). MCP tools are deferred (`isEnabled` false until `turn.unlockedToolNames` via ToolSearch). Ready servers also expose `ListMcpResources` / `ReadMcpResource` (`packages/core/src/mcp/resources.ts`), likewise deferred.
 

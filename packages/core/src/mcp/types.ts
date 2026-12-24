@@ -44,6 +44,11 @@ export interface McpTransport {
   setRequestHandler?(handler: McpRequestHandler | undefined): void
 }
 
+export interface McpStdioTransport extends McpTransport {
+  /** Rejects pending and later requests with `error`, for example when the server process exits. */
+  fail(error: Error): void
+}
+
 export interface McpToolDescriptor {
   name: string
   description: string
@@ -77,6 +82,7 @@ export interface McpStdioStreams {
   stdin: {
     write(chunk: string | Uint8Array): unknown
     end?: () => void
+    on?(event: 'error', listener: (error: Error) => void): unknown
   }
   stdout: {
     on(event: 'data', listener: (chunk: Buffer | string) => void): unknown
@@ -85,6 +91,9 @@ export interface McpStdioStreams {
 }
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26'
+
+/** Default limit for `initialize` and for `tools/list`, each. */
+export const MCP_STARTUP_TIMEOUT_MS = 30_000
 
 export const MCP_CLIENT_INFO = {
   name: 'ravenclaw',

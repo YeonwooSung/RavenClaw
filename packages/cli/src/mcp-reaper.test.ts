@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { spawn } from 'node:child_process'
 import { Readable } from 'node:stream'
 import {
   createMcpReaper,
@@ -7,6 +8,7 @@ import {
   parseReaperOp,
   reapProcessGroups,
   runReaperFromStdin,
+  signalProcessGroup,
 } from './mcp-reaper'
 
 describe('parseReaperOp', () => {
@@ -72,6 +74,32 @@ describe('killProcessGroup', () => {
     } else {
       expect(seen).toEqual([-9, 9])
     }
+  })
+})
+
+describe('signalProcessGroup', () => {
+  test('ends the leader and its child, then reports an empty group', async () => {
+    const leader = spawn('sh', ['-c', 'sleep 60 & echo $!; wait'], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+      detached: true,
+    })
+    const exited = new Promise((resolve) => leader.on('exit', resolve))
+    const child = Number(await new Promise((resolve) => leader.stdout?.once('data', resolve)))
+    const pgid = leader.pid ?? 0
+    expect(child).toBeGreaterThan(0)
+    expect(signalProcessGroup(pgid, 0)).toBe(true)
+    expect(signalProcessGroup(pgid, 'SIGTERM')).toBe(true)
+    await exited
+    const deadline = Date.now() + 2_000
+    while (signalProcessGroup(pgid, 0) && Date.now() < deadline) await Bun.sleep(10)
+    expect(signalProcessGroup(pgid, 0)).toBe(false)
+    expect(() => process.kill(child, 0)).toThrow()
+  })
+
+  test('never signals its own group or every process', () => {
+    expect(signalProcessGroup(0, 0)).toBe(false)
+    expect(signalProcessGroup(1, 0)).toBe(false)
+    expect(signalProcessGroup(-5, 0)).toBe(false)
   })
 })
 

@@ -22,26 +22,8 @@ import {
   type McpSpawnFn,
 } from './mcp'
 
-function encodeFrame(message: unknown): string {
-  const body = JSON.stringify(message)
-  return `Content-Length: ${Buffer.byteLength(body, 'utf8')}\r\n\r\n${body}`
-}
-
-function decodeFrames(raw: string): unknown[] {
-  const messages: unknown[] = []
-  let rest = raw
-  while (rest.length > 0) {
-    const headerEnd = rest.indexOf('\r\n\r\n')
-    if (headerEnd < 0) break
-    const header = rest.slice(0, headerEnd)
-    const match = /Content-Length:\s*(\d+)/i.exec(header)
-    if (!match?.[1]) break
-    const length = Number(match[1])
-    const bodyStart = headerEnd + 4
-    messages.push(JSON.parse(rest.slice(bodyStart, bodyStart + length)))
-    rest = rest.slice(bodyStart + length)
-  }
-  return messages
+function line(message: unknown): string {
+  return `${JSON.stringify(message)}\n`
 }
 
 function fakeTransportListing(tools: Array<{ name: string; description?: string }>) {
@@ -79,19 +61,17 @@ function fakeMcpChild(tools: Array<{ name: string }>): McpChild & {
     stdin: {
       write(chunk: string | Uint8Array) {
         buffer += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
-        const messages = decodeFrames(buffer)
-        const consumed = buffer.includes('\r\n\r\n')
-          ? buffer.length - (buffer.split('\r\n\r\n').pop()?.length ?? 0)
-          : 0
-        if (consumed > 0) buffer = buffer.slice(consumed)
-        for (const message of messages) {
+        const lines = buffer.split('\n')
+        buffer = lines.pop() ?? ''
+        for (const row of lines) {
+          const message = JSON.parse(row) as unknown
           if (!message || typeof message !== 'object') continue
           const rec = message as { id?: unknown; method?: unknown }
           if (typeof rec.id !== 'number') continue
           if (rec.method === 'initialize') {
             stdout.emit(
               'data',
-              encodeFrame({
+              line({
                 jsonrpc: '2.0',
                 id: rec.id,
                 result: {
@@ -104,7 +84,7 @@ function fakeMcpChild(tools: Array<{ name: string }>): McpChild & {
           } else if (rec.method === 'tools/list') {
             stdout.emit(
               'data',
-              encodeFrame({
+              line({
                 jsonrpc: '2.0',
                 id: rec.id,
                 result: {
@@ -119,7 +99,7 @@ function fakeMcpChild(tools: Array<{ name: string }>): McpChild & {
           } else {
             stdout.emit(
               'data',
-              encodeFrame({
+              line({
                 jsonrpc: '2.0',
                 id: rec.id,
                 error: { code: -32601, message: 'Method not found' },
@@ -145,7 +125,7 @@ describe('spawnMcpServer', () => {
     const calls: Array<{
       command: string
       args: readonly string[]
-      options: { stdio: ['pipe', 'pipe', 'ignore']; env: NodeJS.ProcessEnv; detached?: boolean }
+      options: { stdio: ['pipe', 'pipe', 'pipe']; env: NodeJS.ProcessEnv; detached?: boolean }
     }> = []
     const child = fakeMcpChild([])
     const spawnFn: McpSpawnFn = (command, args, options) => {
@@ -166,7 +146,7 @@ describe('spawnMcpServer', () => {
     expect(calls).toHaveLength(1)
     expect(calls[0]?.command).toBe('npx')
     expect(calls[0]?.args).toEqual(['-y', '@modelcontextprotocol/server-filesystem', '.'])
-    expect(calls[0]?.options.stdio).toEqual(['pipe', 'pipe', 'ignore'])
+    expect(calls[0]?.options.stdio).toEqual(['pipe', 'pipe', 'pipe'])
     expect(calls[0]?.options.detached).toBe(true)
     expect(calls[0]?.options.env.FOO).toBe('bar')
     expect(calls[0]?.options.env.PATH).toBe(process.env.PATH)
