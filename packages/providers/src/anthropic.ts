@@ -49,8 +49,7 @@ export class AnthropicMessagesProvider implements Provider {
 
   async *stream(req: ProviderRequest, signal: AbortSignal): AsyncIterable<ProviderChunk> {
     const model = req.model || this.defaultModel || req.model
-    const includeThinking = this.profile(model).supportsThinking
-    const messages = buildAnthropicMessages(req.messages, includeThinking)
+    const messages = buildAnthropicMessages(req.messages)
     assertUserEnds(messages)
     const payload: Record<string, unknown> = {
       model,
@@ -294,7 +293,11 @@ function assertUserEnds(messages: WireMessage[]): void {
   )
 }
 
-function buildAnthropicMessages(messages: Message[], includeThinking: boolean): WireMessage[] {
+/**
+ * Leaves thinking out. The API refuses a block without the signature it came with, which the loop does not keep,
+ * and accepts a history without any thinking.
+ */
+function buildAnthropicMessages(messages: Message[]): WireMessage[] {
   const out: WireMessage[] = []
   let i = 0
   while (i < messages.length) {
@@ -331,9 +334,7 @@ function buildAnthropicMessages(messages: Message[], includeThinking: boolean): 
     const content: unknown[] = []
     for (const block of msg.blocks) {
       if (block.type === 'text') content.push({ type: 'text', text: block.text })
-      else if (block.type === 'thinking') {
-        if (includeThinking) content.push({ type: 'thinking', thinking: block.text })
-      } else if (block.type === 'tool_use') {
+      else if (block.type === 'tool_use') {
         content.push({
           type: 'tool_use',
           id: block.id,
@@ -351,9 +352,7 @@ function buildAnthropicMessages(messages: Message[], includeThinking: boolean): 
 function isEmptyAssistantMessage(msg: Extract<Message, { role: 'assistant' }>): boolean {
   return !msg.blocks.some(
     (block) =>
-      block.type === 'tool_use' ||
-      (block.type === 'thinking' && block.text !== '') ||
-      (block.type === 'text' && block.text.trim() !== ''),
+      block.type === 'tool_use' || (block.type === 'text' && block.text.trim() !== ''),
   )
 }
 

@@ -220,7 +220,6 @@ describe('AnthropicMessagesProvider', () => {
     expect(req.body.messages[1]).toEqual({
       role: 'assistant',
       content: [
-        { type: 'thinking', thinking: 'need tools' },
         { type: 'tool_use', id: 'tu_1', name: 'get_weather', input: { city: 'Paris' } },
         { type: 'tool_use', id: 'tu_2', name: 'get_weather', input: { city: 'Lyon' } },
       ],
@@ -238,6 +237,34 @@ describe('AnthropicMessagesProvider', () => {
         description: 'weather',
         input_schema: { type: 'object', properties: { city: { type: 'string' } } },
       },
+    ])
+  })
+
+  test('sends no thinking, since its signature is not stored', async () => {
+    const sse = await fixture('anthropic-text-only.sse')
+    const { calls } = mockFetch(() => sseResponse(sse))
+    const provider = new AnthropicMessagesProvider({ apiKey: 'sk-ant-test' })
+    const messages: Message[] = [
+      userMsg('one'),
+      { id: 'a1', role: 'assistant', blocks: [{ type: 'thinking', text: 'plan' }], createdAt: 2 },
+      userMsg('two'),
+      {
+        id: 'a2',
+        role: 'assistant',
+        blocks: [{ type: 'thinking', text: 'plan' }, { type: 'text', text: 'answer' }],
+        createdAt: 4,
+      },
+      userMsg('three'),
+    ]
+    await collect(
+      provider.stream(baseReq({ model: 'claude-sonnet-5', messages }), new AbortController().signal),
+    )
+    const text = (value: string) => [{ type: 'text', text: value }]
+    expect((await lastPayload(calls)).body.messages).toEqual([
+      { role: 'user', content: text('one') },
+      { role: 'user', content: text('two') },
+      { role: 'assistant', content: text('answer') },
+      { role: 'user', content: text('three') },
     ])
   })
 
