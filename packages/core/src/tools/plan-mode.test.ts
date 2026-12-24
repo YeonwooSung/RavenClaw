@@ -58,7 +58,12 @@ function makeCtx(turn: Turn): ToolContext {
 }
 
 describe('createPlanModeTools', () => {
-  test('EnterPlanMode uses empty object schema, allows, upserts plan, and writes plan.md once', async () => {
+  test('both schemas name the object type, which the Anthropic API requires', () => {
+    const { enter, exit } = createPlanModeTools(createMemoryStore())
+    for (const tool of [enter, exit]) expect(tool.inputSchema).toEqual({ type: 'object', properties: {} })
+  })
+
+  test('EnterPlanMode allows, upserts plan, and writes plan.md once', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'ravenclaw-plan-'))
     tempDirs.push(cwd)
     const store = createMemoryStore()
@@ -69,7 +74,6 @@ describe('createPlanModeTools', () => {
     const ctx = makeCtx(turn)
 
     expect(enter.name).toBe('EnterPlanMode')
-    expect(enter.inputSchema).toEqual({})
     expect(enter.isReadOnly({})).toBe(true)
     expect(enter.isConcurrencySafe({})).toBe(true)
     expect(await enter.checkPermissions({}, ctx)).toEqual({ behavior: 'allow', reason: 'mode' })
@@ -194,7 +198,6 @@ describe('createPlanModeTools', () => {
     const ctx = makeCtx(turn)
 
     expect(exit.name).toBe('ExitPlanMode')
-    expect(exit.inputSchema).toEqual({})
     expect(await exit.checkPermissions({}, ctx)).toEqual({ behavior: 'allow', reason: 'mode' })
 
     const out = await exit.execute({}, ctx)

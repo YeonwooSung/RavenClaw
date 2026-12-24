@@ -10,7 +10,7 @@ import type {
 } from '../types'
 import { planFilePath } from './plan-file'
 
-const EMPTY_SCHEMA = {}
+const EMPTY_SCHEMA = { type: 'object', properties: {} }
 
 type EmptyInput = Record<string, never>
 
