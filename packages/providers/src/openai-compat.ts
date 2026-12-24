@@ -327,8 +327,9 @@ function findOpenAITool(slots: ToolSlots, part: OpenAIToolDelta): PendingToolCal
   if (!call || !part.id || ids.get(call) === part.id) return call
   const known = byId.get(part.id)
   if (known) return known
-  // Some servers send index 0 for every call, or send the id late. A new id with a name is a new call.
-  if (part.function?.name && call.name !== '') return undefined
+  // Some servers send index 0 for every call, or send the id late. A new id with a name is a new call,
+  // unless it completes a call that has neither.
+  if (part.function?.name && (call.name !== '' || ids.has(call))) return undefined
   return typeof part.index === 'number' || !ids.has(call) ? call : undefined
 }
 

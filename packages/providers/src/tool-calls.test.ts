@@ -475,6 +475,40 @@ describe('Chat Completions never runs a call with the arguments of another', () 
       expect(calls[1]?.id).toBe('b')
     }
   })
+
+  test.each([
+    ['complete arguments', { arguments: '{"n":1}' }],
+    ['cut off arguments', { arguments: '{"n":' }],
+    ['an empty name and no arguments', { name: '' }],
+  ])('a call without a name, with %s, does not take over the next id', async (_, first) => {
+    for (const index of [{ index: 0 }, {}]) {
+      const calls = toolCalls(await stream([
+        delta({ ...index, id: 'a', function: first }),
+        delta({ ...index, id: 'b', function: { name: 'B', arguments: '{"n":2}' } }),
+      ]))
+      expect(calls).toEqual([
+        {
+          type: 'tool_call',
+          id: 'a',
+          name: 'unknown',
+          input: {},
+          parseError: { message: 'the call has no tool name', raw: first.arguments ?? '' },
+        },
+        { type: 'tool_call', id: 'b', name: 'B', input: { n: 2 } },
+      ])
+    }
+  })
+
+  test.each(forms)('a name that comes after the first delta is the same call: %j %j %j', async (index, first, later) => {
+    for (const [one, two] of [['', '{"n":1}'], ['{"n":', '1}'], ['{"n":1}', '']]) {
+      const calls = toolCalls(await stream([
+        delta({ ...index, ...first, function: { arguments: one } }),
+        delta({ ...index, ...later, function: { name: 'Read', arguments: two } }),
+      ]))
+      expect(calls.map((c) => [c.name, c.input])).toEqual([['Read', { n: 1 }]])
+      if ('id' in first) expect(calls[0]?.id).toBe('a')
+    }
+  })
 })
 
 describe('Responses tool calls', () => {
