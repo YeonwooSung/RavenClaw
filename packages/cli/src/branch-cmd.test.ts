@@ -89,6 +89,15 @@ describe('formatBranchList', () => {
 })
 
 describe('formatBranchNotice', () => {
+  test('does not label a hint or steering row as user input', () => {
+    const row = (kind: 'hint' | 'steer'): Message => ({
+      id: kind, role: 'user', blocks: [{ type: 'text', text: 'go on', midTurn: kind }], createdAt: 1,
+    })
+    expect(formatBranchNotice([user('hello', 'u1'), row('hint')], [row('steer')])).toBe(
+      '  1 user  hello\n* 2 hint  go on\n\nother\n  3 steer  go on',
+    )
+  })
+
   test('prints the path, a blank line, other, then the next number', () => {
     const path = [user('hello', 'u1'), assistant('world', 'a1')]
     expect(formatBranchNotice(path, [user('earlier tip', 'u3')])).toBe(

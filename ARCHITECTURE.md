@@ -263,9 +263,9 @@ Accepts a string or `{ text?, images? }`. Sequence:
 8. Drain agent mailbox into the user text (`[mailbox]\n…`).
 9. `persistUser` — on failure, re-enqueue mailbox notices and throw. The user row is not left half-written.
 10. Auto-title from the first 50 chars of the first line if untitled.
-11. Every 10 user turns, inject `MEMORY_NUDGE` (`consider Memory`).
+11. Every 10 user turns, add `MEMORY_NUDGE` (`consider Memory`) after the prompt in requests. It is not saved.
 12. `yield* queryLoop(loopOpts)`.
-13. After `completed` with `turn.round >= 10` (`shouldNudgeLearn`), inject `LEARN_NUDGE` (`consider /learn`).
+13. After `completed` with `turn.round >= 10` (`shouldNudgeLearn`), add `LEARN_NUDGE` (`consider /learn`) after the next prompt in the same way.
 14. Upsert session (usage, compactGeneration, permissionMode, cwd).
 15. Optionally start persist-detached background review (Memory/Skill/Read/Grep only, `dontAsk`, memory store, max 8 rounds, `askUser` deny). Cancelled on the next `submitMessage` / `abort` / `close`.
 
@@ -326,6 +326,8 @@ Policy in `packages/core/src/compact/policy.ts`. Cheap first: `applyToolResultBu
 
 Grace suffix: `This is the last round; answer the user now. Do not call tools.` and `tools: []`. Non-thinking models drop `thinking` blocks. **Prefix freeze:** first call snapshots `filterToolsForTurn(state.tools, turn)` into `turn.frozenToolNames`. Later rounds reuse that list even if MCP refresh appended deferred tools. Skill `allowed-tools` frontmatter further filters the snapshot (`filterToolsForTurn` in `packages/core/src/tools/skill.ts`). Always-on despite a skill allow-list: `Skill`, `EnterPlanMode`, `ExitPlanMode`, `Agent`, `ToolCall`, `ToolSearch`.
 
+A request starts and ends with the user role. If the history was cut before a reply, `(earlier conversation omitted)` is sent first. Adjacent user rows go out as one message with every block kept. The unsaved `consider Memory` and `consider /learn` reminders are added here, right after their prompt (`requestHints`), so they keep the same place in later requests. The Anthropic adapter throws a non-retryable `ProviderError` for a request that starts or ends with an assistant message.
+
 `maxTokens` is `model.reserveOutputTokens` until output-token escalation.
 
 ### `streamModel`
@@ -358,7 +360,7 @@ Builds the assistant message from pending text / thinking / tool_calls.
 
 Identical-fingerprint empty replies do not burn another nudge. Empty assistant rows with no persistable content are dropped (`persistAssistantOnce`).
 
-`injectMidTurnHint` (`packages/core/src/prompt/cache.ts`) is the **only** mid-turn writer. It suffixes the last tool text, else the last assistant text, else appends a user row.
+`injectMidTurnHint` (`packages/core/src/prompt/cache.ts`) is the **only** mid-turn writer, and it only touches the end of the conversation. If the last row is a tool result it suffixes that text; otherwise it appends a user row, so the request ends with the user role. The reply is persisted first, then the hint. The appended row is saved with `midTurn: 'hint'` on its text block (`'steer'` for `/steer` text). Marked rows do not start a turn: `/rewind` and `/retry` drop them with the prompt before them, role repair never joins them to a prompt, and `/branch` labels them `hint` or `steer`.
 
 ### `runToolRound` — persist-before-execute
 
@@ -650,7 +652,7 @@ Disabled list: `$RAVENCLAW_HOME/skills-disabled.json` (`packages/core/src/skills
 
 The soft threshold is `contextWindow - reserveOutputTokens - autoCompactBuffer`. After compaction in the same turn, only fresh usage anchors count. Below the hard limit including reserved output, wait for new messages worth 20% of the soft threshold (at least 1,024 estimated tokens). Each request can still recover once from a provider context overflow.
 
-`mechanicalSummary` lists user text clips and tool names + path/command/pattern. `compactSummary` asks the provider for a factual span summary (1024 max tokens). `runAutocompact` writes a compact boundary, inactivates old message rows (`active=0`), and inserts a summary user/assistant pair (`buildPostCompactMessages` in `repair.ts`).
+`mechanicalSummary` lists user text clips and tool names + path/command/pattern. `compactSummary` asks the provider for a factual span summary (1024 max tokens). `runAutocompact` writes a compact boundary, inactivates old message rows (`active=0`), and inserts the summary as a user row, followed by a short assistant row when the kept tail starts with a user row (`buildPostCompactMessages` in `repair.ts`).
 
 `nearCompact` drives the TUI status hint (within 2000 tokens of threshold, or usage ≥ 80% of usable window).
 

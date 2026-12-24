@@ -1,5 +1,6 @@
 import {
   createSqliteStore,
+  midTurnKind,
   ravenclawHome,
   type ConfigFlags,
   type Message,
@@ -58,7 +59,7 @@ export async function listCliSessions(opts?: {
 }
 
 export function formatMessageLine(message: Message): string {
-  if (message.role === 'user') return `user: ${textOf(message)}`
+  if (message.role === 'user') return `${midTurnKind(message) ?? 'user'}: ${textOf(message)}`
   if (message.role === 'assistant') {
     const tools = message.blocks.filter((b) => b.type === 'tool_use')
     const text = textOf(message)
@@ -96,7 +97,7 @@ export function formatSessionMarkdown(
   ]
   for (const message of messages) {
     if (message.role === 'user') {
-      lines.push('## User', '', textOf(message), '')
+      lines.push(midTurnKind(message) === 'hint' ? '## Hint' : '## User', '', textOf(message), '')
       continue
     }
     if (message.role === 'assistant') {

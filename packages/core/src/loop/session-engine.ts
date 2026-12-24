@@ -26,7 +26,7 @@ import {
 import { abortTurn, DontAskPromptDismissed, isAbortError, runPrompt } from './abort'
 import type { ResearchTurnEndReason } from '../research/types'
 import { queryLoop } from './query-loop'
-import { selectProtectedTail } from './repair'
+import { selectProtectedTail, startsUserTurn } from './repair'
 import { classifyToolOutcome } from './tool-outcome'
 import { Verification } from './verification'
 import { formatSettledOutput } from './format-output'
@@ -54,7 +54,6 @@ import { listDescendantSessionIds, listOwnedPendingAsks as listOwnedPendingAsksF
 import { getSessionWorktree } from '../tools/session-worktree'
 import { projectSessionTodos } from '../tools/todo'
 import { applyPermissionMode } from '../prompt/builder'
-import { injectMidTurnHint } from '../prompt/cache'
 import { createMemoryStore } from '../session/memory-store'
 import { commandOrPath, loadPermissionRules, persistAllowAlways } from '../permissions/rules'
 import { decidePermission, verifyExternalFileApproval } from '../permissions/pipeline'
@@ -102,7 +101,7 @@ function titleFromUserText(text: string): string | undefined {
 }
 
 function trailingUserIds(messages: Message[]): string[] {
-  const lastOther = messages.findLastIndex((msg) => msg.role !== 'user')
+  const lastOther = messages.findLastIndex((msg) => !startsUserTurn(msg))
   return messages.slice(lastOther + 1).map((msg) => msg.id)
 }
 
@@ -169,6 +168,8 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
   let closed = false
   let sessionStartDone = false
   let userTurns = 0
+  let learnDue = false
+  const requestHints = new Map<string, string>()
   let cancelBackgroundReview: (() => void) | undefined
   let replayAbort: AbortController | undefined
   let dontAsk = new AbortController()
@@ -603,7 +604,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         ctx.externalFiles = row.externalFiles
       }
       if (ownsHistoryTurn && liveTurn === null) {
-        const last = messages.findLast((msg) => msg.role === 'user')
+        const last = messages.findLast(startsUserTurn)
         fileHistory.continueTurn?.(last ? [last.id] : [])
       }
       const output = await tool.execute(parsed.value, ctx)
@@ -883,6 +884,8 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         fileHistory.reset()
         steering.splice(0)
         userTurns = 0
+        learnDue = false
+        requestHints.clear()
         let notice = 'session cleared'
         try {
           research?.clearSession(session.id)
@@ -1104,10 +1107,14 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         const todos = sessionTodosOf(session)
         if (todos !== undefined) loopOpts.todos = todos
         userTurns += 1
-        if (shouldNudgeMemory(userTurns)) {
-          turn.messages = injectMidTurnHint(turn.messages, MEMORY_NUDGE)
-          messages = turn.messages
-        }
+        const reminders: string[] = []
+        if (learnDue) reminders.push(LEARN_NUDGE)
+        if (shouldNudgeMemory(userTurns)) reminders.push(MEMORY_NUDGE)
+        learnDue = false
+        // Role repair keeps the first id of a run of prompts.
+        const firstId = turnMessageIds[0]
+        if (reminders.length > 0 && firstId !== undefined) requestHints.set(firstId, reminders.join('\n'))
+        loopOpts.requestHints = requestHints
         const end = yield* queryLoop(loopOpts)
         if (end.reason === 'cancelled') {
           const leftover = await opts.store.listPendingAsks(session.id)
@@ -1133,10 +1140,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
           await whenTreeStop()
         }
         messages = turn.messages
-        if (end.reason === 'completed' && shouldNudgeLearn(turn.round)) {
-          messages = injectMidTurnHint(messages, LEARN_NUDGE)
-          turn.messages = messages
-        }
+        if (end.reason === 'completed' && shouldNudgeLearn(turn.round)) learnDue = true
         session.usage = turn.usage
         session.compactGeneration = turn.compactGeneration
         session.permissionMode = turn.permissionMode

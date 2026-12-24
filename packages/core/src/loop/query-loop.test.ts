@@ -2030,15 +2030,12 @@ describe('queryLoop via SessionEngine', () => {
     expect(
       events.filter((event) => event.type === 'status' && event.message === 'output truncated; continuing'),
     ).toHaveLength(1)
-    // nudge persist + completed assistant + no-job sha-less todo snapshot
-    expect(order.filter((step) => step === 'persistAssistant').length).toBe(3)
-    expect(order.filter((step) => step === 'persistUser')).toEqual(['persistUser'])
+    // prompt, cut reply, nudge, completed reply, no-job sha-less todo snapshot
+    expect(order).toEqual(['persistUser', 'persistAssistant', 'persistUser', 'persistAssistant', 'persistAssistant'])
     const loaded = await store.loadSession(session.id)
-    expect(loaded.messages.filter((msg) => msg.role === 'user')).toHaveLength(1)
-    const firstAsst = loaded.messages.find((msg) => msg.role === 'assistant')
-    expect(firstAsst?.blocks[0]?.type === 'text' ? firstAsst.blocks[0].text : '').toContain(
-      'Continue from where you left off',
-    )
+    expect(loaded.messages.map((msg) => msg.role)).toEqual(['user', 'assistant', 'user', 'assistant'])
+    expect(loaded.messages[1]?.blocks).toEqual([{ type: 'text', text: 'still cut' }])
+    expect(JSON.stringify(loaded.messages[2])).toContain('Continue from where you left off')
   })
 
   test('truncated stop nudges immediately when reserve already covers escalate', async () => {
@@ -2072,10 +2069,8 @@ describe('queryLoop via SessionEngine', () => {
       events.filter((event) => event.type === 'status' && event.message === 'output truncated; continuing'),
     ).toHaveLength(1)
     const loaded = await store.loadSession(session.id)
-    const firstAsst = loaded.messages.find((msg) => msg.role === 'assistant')
-    expect(firstAsst?.blocks[0]?.type === 'text' ? firstAsst.blocks[0].text : '').toContain(
-      'Continue from where you left off',
-    )
+    expect(loaded.messages[1]?.blocks).toEqual([{ type: 'text', text: 'cut' }])
+    expect(JSON.stringify(loaded.messages[2])).toContain('Continue from where you left off')
   })
 
   test('fallback-model is the model id on the next provider request', async () => {
@@ -2696,8 +2691,8 @@ describe('queryLoop via SessionEngine', () => {
     const assistantNudges = loaded.messages.filter(
       (msg) => msg.role === 'assistant' && hintText(msg).includes('Your previous reply was empty'),
     )
-    expect(userNudges).toHaveLength(1)
-    expect(assistantNudges).toHaveLength(1)
+    expect(userNudges).toHaveLength(2)
+    expect(assistantNudges).toHaveLength(0)
   })
 
   test('empty ladder allows three nudges when consecutive empties differ', async () => {
@@ -2900,7 +2895,7 @@ describe('queryLoop via SessionEngine', () => {
     ).toHaveLength(1)
   })
 
-  test('edit then complete without tests suffixes verify-on-stop onto the last tool', async () => {
+  test('edit then complete without tests sends verify-on-stop after the reply', async () => {
     const store = createMemoryStore()
     const session = makeSession({ id: 'sess_verify_edit' })
     await store.createSession(session)
@@ -2922,20 +2917,12 @@ describe('queryLoop via SessionEngine', () => {
     ).toHaveLength(2)
     const loaded = await store.loadSession(session.id)
     expect(pairingHolds(loaded.messages)).toBe(true)
-    expect(loaded.messages.filter((msg) => msg.role === 'user')).toHaveLength(1)
-    expect(
-      loaded.messages.some(
-        (msg) =>
-          msg.role === 'user' &&
-          msg.blocks[0]?.type === 'text' &&
-          msg.blocks[0].text.includes('Code changed this turn but no test or lint command ran'),
-      ),
-    ).toBe(false)
-    const toolRow = loaded.messages.find(
-      (msg): msg is Extract<Message, { role: 'tool' }> =>
-        msg.role === 'tool' && msg.toolUseId === 'e1',
+    const hinted = loaded.messages.filter((msg) =>
+      JSON.stringify(msg).includes('Code changed this turn but no test or lint command ran'),
     )
-    expect(toolRow?.blocks[0]?.text).toContain('Code changed this turn but no test or lint command ran')
+    expect(hinted.map((msg) => msg.role)).toEqual(['user', 'user'])
+    const toolRow = loaded.messages.find((msg) => msg.role === 'tool' && msg.toolUseId === 'e1')
+    expect(toolRow?.blocks).toEqual([{ type: 'text', text: 'Edit' }])
   })
 
   test('edit plus bun test bash does not verify-nudge', async () => {

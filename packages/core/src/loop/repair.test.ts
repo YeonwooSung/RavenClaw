@@ -8,7 +8,7 @@ import {
 
 const INCOMPLETE_TEXT =
   'incomplete: the process ended before this tool result was saved. The tool was not re-run.'
-const STUB_TEXT = '(conversation summary follows)'
+const STUB_TEXT = '(continuing from the summary above)'
 
 function user(id: string, text: string, createdAt = 1): Message {
   return {
@@ -53,6 +53,11 @@ describe('repairRoleAlternation', () => {
     const input = [tool('t0', 'missing', 'orphan'), user('u1', 'hello')]
     const out = repairRoleAlternation(input)
     expect(out).toEqual([user('u1', 'hello')])
+  })
+
+  test('drops the stub that earlier versions stored in front of a summary', () => {
+    const input = [asstText('s', '(conversation summary follows)'), user('u1', 'SUMMARY'), asstText('a1', 'ok')]
+    expect(repairRoleAlternation(input)).toEqual(input.slice(1))
   })
 
   test('inserts incomplete tool message immediately after unpaired tool_use', () => {
@@ -141,7 +146,7 @@ describe('repairRoleAlternation', () => {
     expect(repairRoleAlternation(tail)).toEqual(tail)
   })
 
-  test('compact tail starting on user: prepend assistant stub + user summary', () => {
+  test('compact tail starting on user: prepend user summary + assistant stub', () => {
     const msgs = [
       user('u0', 'old', 1),
       asstText('a0', 'old reply', 2),
@@ -151,15 +156,16 @@ describe('repairRoleAlternation', () => {
     const tail = selectProtectedTail(msgs, 2)
     expect(tail[0]?.role).toBe('user')
     const built = buildPostCompactMessages('SUMMARY', tail)
-    expect(built[0]?.role).toBe('assistant')
-    if (built[0]?.role === 'assistant') {
-      expect(built[0].blocks[0]).toEqual({ type: 'text', text: STUB_TEXT })
+    expect(built[0]?.role).toBe('user')
+    if (built[0]?.role === 'user') {
+      expect(built[0].blocks[0]?.text).toBe('SUMMARY')
     }
-    expect(built[1]?.role).toBe('user')
-    if (built[1]?.role === 'user') {
-      expect(built[1].blocks[0]?.text).toBe('SUMMARY')
+    expect(built[1]?.role).toBe('assistant')
+    if (built[1]?.role === 'assistant') {
+      expect(built[1].blocks[0]).toEqual({ type: 'text', text: STUB_TEXT })
     }
     expect(built.slice(2)).toEqual(tail)
+    expect(repairRoleAlternation(built)).toEqual(built)
   })
 
   test('compact tail starting on assistant: prepend a single user summary', () => {

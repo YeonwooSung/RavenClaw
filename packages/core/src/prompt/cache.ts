@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { Message, SystemPart } from '../types'
+import type { Message, MidTurnKind, SystemPart } from '../types'
 
 /**
  * sha256 hex of each part as `tier\0text\0{1|0}` records joined by `\0`.
@@ -18,42 +18,30 @@ export function hashSystemParts(parts: SystemPart[]): string {
   return hash.digest('hex')
 }
 
-export function injectMidTurn(messages: Message[], text: string): Message[] {
+/**
+ * Only writer of mid-turn hints. Touches nothing but the end of the list: suffixes a
+ * final tool result, else appends a marked user row, so a request ends with the user role.
+ */
+export function injectMidTurnHint(
+  messages: Message[],
+  text: string,
+  kind: MidTurnKind = 'hint',
+): Message[] {
   if (text.length === 0) return messages.slice()
-  return trySuffixLast(messages, 'tool', text)
-    ?? trySuffixLast(messages, 'assistant', text)
-    ?? messages.slice()
+  const last = messages[messages.length - 1]
+  if (last?.role === 'tool' && last.blocks.some((block) => block.type === 'text')) {
+    return suffixTextBlock(messages, messages.length - 1, text.startsWith('\n') ? text : `\n${text}`)
+  }
+  return [...messages, midTurnRow(text, kind)]
 }
 
-/**
- * Only writer of mid-turn hints. Prefers last tool text, then last assistant
- * text. Appends a user row only when neither exists.
- */
-export function injectMidTurnHint(messages: Message[], text: string): Message[] {
-  if (text.length === 0) return messages.slice()
-  const suffix = text.startsWith('\n') ? text : `\n${text}`
-  const suffixed = trySuffixLast(messages, 'tool', suffix)
-    ?? trySuffixLast(messages, 'assistant', suffix)
-  if (suffixed) return suffixed
-  const user: Extract<Message, { role: 'user' }> = {
+export function midTurnRow(text: string, kind: MidTurnKind): Extract<Message, { role: 'user' }> {
+  return {
     id: crypto.randomUUID(),
     role: 'user',
-    blocks: [{ type: 'text', text }],
+    blocks: [{ type: 'text', text, midTurn: kind }],
     createdAt: Date.now(),
   }
-  return [...messages, user]
-}
-
-function trySuffixLast(
-  messages: Message[],
-  role: 'tool' | 'assistant',
-  text: string,
-): Message[] | null {
-  const idx = lastIndex(messages, (m) => m.role === role)
-  if (idx < 0) return null
-  const msg = messages[idx]
-  if (!msg || !hasTextBlock(msg.blocks)) return null
-  return suffixTextBlock(messages, idx, text)
 }
 
 function suffixTextBlock(messages: Message[], index: number, text: string): Message[] {
@@ -68,10 +56,6 @@ function suffixTextBlock(messages: Message[], index: number, text: string): Mess
   const next = messages.slice()
   next[index] = { ...msg, blocks } as Message
   return next
-}
-
-function hasTextBlock(blocks: ReadonlyArray<{ type: string }>): boolean {
-  return blocks.some((b) => b.type === 'text')
 }
 
 function lastIndex<T>(items: readonly T[], pred: (item: T) => boolean): number {

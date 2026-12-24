@@ -1,3 +1,4 @@
+import { midTurnKind } from '../loop/repair'
 import type { CompactPolicy, Message, ModelProfile, Provider } from '../types'
 
 const SUMMARIZE_MAX_TOKENS = 1_024
@@ -30,6 +31,7 @@ function stringField(input: unknown, key: string): string | undefined {
 export function mechanicalSummary(messages: Message[]): string {
   const lines: string[] = []
   for (const msg of messages) {
+    if (midTurnKind(msg) === 'hint') continue
     if (msg.role === 'user') {
       const text = textOf(msg).trim()
       if (text) lines.push(clip(text, SPAN_ITEM_CHARS))
@@ -51,6 +53,7 @@ export function mechanicalSummary(messages: Message[]): string {
 
 function renderSpan(messages: Message[]): string {
   return messages
+    .filter((msg) => midTurnKind(msg) !== 'hint')
     .map((msg) => {
       if (msg.role === 'user') return `User: ${clip(textOf(msg), SPAN_ITEM_CHARS)}`
       if (msg.role === 'assistant') {

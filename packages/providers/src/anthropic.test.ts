@@ -140,6 +140,28 @@ describe('AnthropicMessagesProvider', () => {
     ])
   })
 
+  test('refuses a request that starts or ends with an assistant message', async () => {
+    const { calls } = mockFetch(() => sseResponse(''))
+    const provider = new AnthropicMessagesProvider({ apiKey: 'sk-ant' })
+    const asst = (text: string): Message => ({
+      id: 'a', role: 'assistant', blocks: [{ type: 'text', text }], createdAt: 1,
+    })
+    const cases: Array<[Message[], string]> = [
+      [[userMsg('hi'), asst('prefill')], 'ends with an assistant message'],
+      [[asst('orphan'), userMsg('hi')], 'starts with an assistant message'],
+    ]
+    for (const [messages, wording] of cases) {
+      const error = await collect(provider.stream(baseReq({ messages }), new AbortController().signal)).then(
+        () => undefined,
+        (thrown: unknown) => thrown,
+      )
+      expect(error).toBeInstanceOf(ProviderError)
+      expect(error).toMatchObject({ retryable: false })
+      expect((error as Error).message).toContain(wording)
+    }
+    expect(calls).toHaveLength(0)
+  })
+
   test('consecutive tool messages collapse to one user tool_result message', async () => {
     const sse = await fixture('anthropic-text-only.sse')
     const { calls } = mockFetch(() => sseResponse(sse))

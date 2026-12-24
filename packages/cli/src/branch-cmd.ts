@@ -1,4 +1,4 @@
-import type { Message } from '@ravenclaw/core'
+import { midTurnKind, type Message } from '@ravenclaw/core'
 
 export type BranchArg =
   | { action: 'list' }
@@ -32,7 +32,7 @@ function preview(message: Message): string {
 
 function formatLine(n: number, message: Message, starred: boolean): string {
   const mark = starred ? '* ' : '  '
-  return `${mark}${n} ${message.role}  ${preview(message)}`
+  return `${mark}${n} ${midTurnKind(message) ?? message.role}  ${preview(message)}`
 }
 
 export function formatBranchList(messages: Message[]): string {

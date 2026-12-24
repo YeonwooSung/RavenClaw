@@ -1,7 +1,20 @@
-import type { ContentBlock, Message } from '../types'
+import type { ContentBlock, Message, MidTurnKind } from '../types'
 import { INCOMPLETE_TEXT, isIncompleteResult, makeToolMessage } from './pairing'
 
-export const ASSISTANT_STUB_TEXT = '(conversation summary follows)'
+export const ASSISTANT_STUB_TEXT = '(continuing from the summary above)'
+/** Earlier versions stored this row in front of the summary. */
+const LEADING_STUB_TEXT = '(conversation summary follows)'
+
+/** Set on a user row added while a turn ran. */
+export function midTurnKind(msg: Message): MidTurnKind | undefined {
+  const first = msg.role === 'user' ? msg.blocks[0] : undefined
+  return first?.type === 'text' ? first.midTurn : undefined
+}
+
+/** True for a prompt, false for a hint or steering added during a turn. */
+export function startsUserTurn(msg: Message): msg is Extract<Message, { role: 'user' }> {
+  return msg.role === 'user' && midTurnKind(msg) === undefined
+}
 
 function textOf(msg: Message): string {
   return msg.blocks
@@ -70,9 +83,14 @@ function flushUnpaired(out: Message[], openCallIds?: Set<string>): void {
   }
 }
 
+function cannotStart(msg: Message | undefined): boolean {
+  if (msg?.role === 'tool') return true
+  return msg?.role === 'assistant' && !hasToolUse(msg) && textOf(msg) === LEADING_STUB_TEXT
+}
+
 export function repairRoleAlternation(messages: Message[], openCallIds?: Set<string>): Message[] {
   let start = 0
-  while (start < messages.length && messages[start]?.role === 'tool') start += 1
+  while (start < messages.length && cannotStart(messages[start])) start += 1
   const out: Message[] = []
 
   for (let idx = start; idx < messages.length; idx++) {
@@ -105,7 +123,7 @@ export function repairRoleAlternation(messages: Message[], openCallIds?: Set<str
     if (msg.role === 'user') {
       flushUnpaired(out, openCallIds)
       const last = out[out.length - 1]
-      if (last?.role === 'user') {
+      if (last && startsUserTurn(last) && startsUserTurn(msg)) {
         out[out.length - 1] = joinUsers(last, msg)
       } else {
         out.push(msg)
@@ -199,7 +217,7 @@ export function buildPostCompactMessages(summary: string, tail: Message[]): Mess
       blocks: [{ type: 'text', text: ASSISTANT_STUB_TEXT }],
       createdAt: Date.now(),
     }
-    return [stub, userSummary, ...tail]
+    return [userSummary, stub, ...tail]
   }
   return [userSummary, ...tail]
 }

@@ -91,8 +91,14 @@ export type ContentBlock =
       minus: number
     }
 
+/**
+ * Marks a user row added while a turn ran, so it does not start a turn of its own.
+ * `hint`: written by the harness. `steer`: typed by the user.
+ */
+export type MidTurnKind = 'hint' | 'steer'
+
 export type UserOrToolBlock =
-  | { type: 'text'; text: string }
+  | { type: 'text'; text: string; midTurn?: MidTurnKind }
   | { type: 'image'; mediaType: string; data: string }
 
 export type Message =
@@ -642,6 +648,8 @@ export interface QueryLoopOptions {
   tasks?: import('./tasks/registry').TaskRegistry
   fileHistory?: import('./session/file-history').FileHistory
   drainSteering?: () => string[]
+  /** Unsaved reminders by the id of the user message they follow. Added to requests only. */
+  requestHints?: ReadonlyMap<string, string>
   /** After a tool batch, take at most one host-queued prompt. */
   drainQueued?: () => string | undefined
   fallbackModel?: string

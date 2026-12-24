@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { buildPostCompactMessages, selectProtectedTail } from '../loop/repair'
+import { buildPostCompactMessages, selectProtectedTail, startsUserTurn } from '../loop/repair'
+import { midTurnRow } from '../prompt/cache'
 import { planFilePath } from '../tools/plan-file'
 import { loadTodos, type TodoItem } from '../tools/todo'
 import type { CompactPolicy, Message, ModelProfile, Provider, SessionStore } from '../types'
@@ -201,7 +202,7 @@ function appendUserNotes(messages: Message[], notes: string[]): Message[] {
   if (notes.length === 0) return messages
   const text = notes.join('\n\n')
   const last = messages[messages.length - 1]
-  if (last?.role === 'user') {
+  if (last && startsUserTurn(last)) {
     return [
       ...messages.slice(0, -1),
       {
@@ -210,15 +211,7 @@ function appendUserNotes(messages: Message[], notes: string[]): Message[] {
       },
     ]
   }
-  return [
-    ...messages,
-    {
-      id: crypto.randomUUID(),
-      role: 'user',
-      blocks: [{ type: 'text', text }],
-      createdAt: Date.now(),
-    },
-  ]
+  return [...messages, midTurnRow(text, 'hint')]
 }
 
 export async function runAutocompact(opts: {

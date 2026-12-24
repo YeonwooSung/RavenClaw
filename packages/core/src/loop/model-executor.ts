@@ -1,4 +1,5 @@
-import type { ProviderErrorLike, ProviderRequest, StreamEvent, TokenUsage } from '../types'
+import { midTurnRow } from '../prompt/cache'
+import type { Message, ProviderErrorLike, ProviderRequest, StreamEvent, TokenUsage } from '../types'
 import type { LoopState, PhaseResult } from './phases'
 import type { ResearchModelAttempt } from '../research/types'
 import { markLastRequestAt } from '../compact/last-request'
@@ -87,10 +88,37 @@ function wireToolsForTurn(
   return tools
 }
 
+const OMITTED_TEXT = '(earlier conversation omitted)'
+
+/** One user message per run, since some servers require alternating roles. Keeps every block. */
+function joinUserRuns(messages: Message[]): Message[] {
+  const out: Message[] = []
+  for (const msg of messages) {
+    const last = out.at(-1)
+    if (msg.role !== 'user' || last?.role !== 'user') {
+      out.push(msg)
+      continue
+    }
+    const [first, ...rest] = msg.blocks
+    const joined = first?.type === 'text' ? [{ ...first, text: `\n\n${first.text}` }, ...rest] : msg.blocks
+    out[out.length - 1] = { ...last, blocks: [...last.blocks, ...joined] }
+  }
+  return out
+}
+
 export function assembleRequest(state: LoopState): ProviderRequest {
   let messages = state.turn.graceUsed
     ? suffixGraceNotice(state.turn.messages, state.stalls?.finalRound ? STALL_FINAL_NOTICE : undefined)
     : state.turn.messages
+  // A cut or branched history can begin with a reply, and a request may not.
+  if (messages[0]?.role === 'assistant') messages = [midTurnRow(OMITTED_TEXT, 'hint'), ...messages]
+  const hints = state.requestHints
+  if (hints?.size) {
+    messages = messages.flatMap((msg) => {
+      const hint = hints.get(msg.id)
+      return hint === undefined ? [msg] : [msg, midTurnRow(hint, 'hint')]
+    })
+  }
   const stalls = state.stalls
   if (!state.turn.graceUsed && stalls?.blockedThisRound === false &&
       stalls.recentRounds.at(-1) && stalls.recentRounds.filter(Boolean).length === 2) {
@@ -107,7 +135,7 @@ export function assembleRequest(state: LoopState): ProviderRequest {
   return {
     model: state.turn.model,
     system: state.getSystem?.() ?? state.system ?? [],
-    messages,
+    messages: joinUserRuns(messages),
     tools,
     maxTokens: requestMaxTokens(state),
   }

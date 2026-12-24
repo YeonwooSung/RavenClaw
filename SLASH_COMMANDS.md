@@ -480,7 +480,7 @@ Does **not** drop conversation messages. That is `/rewind`.
    - If saving fails: `rewind reset failed: could not save the work it would drop, nothing was reset: …`. Nothing is dropped. This includes a nested git repository standing where the target has a file; move it away first.
    - If the target checkpoint was taken with uncommitted edits, the notice adds `; the checkpoint had uncommitted edits, which are not part of it`.
    - A reset interrupted by a crash follows the same rules when it is finished; the next turn shows its notice as a status line. While the reset keeps failing, no turn runs: a prompt ends with a warning that gives the cause and the worktree, is not stored, and returns to the composer. Queued prompts and mailbox wakes wait. Fix the cause (for example a stale `index.lock`) and send it again, since every prompt retries the reset first.
-3. **No-job session:** if the last file-history generation is still open → `a turn is in progress`; else drop messages from the last user turn onward (`dropLastUserTurn`), persist via `store.recordCompact(..., 'rewind', droppedIds)` (failure: `rewind persist failed`, messages unchanged), then undo the files of the dropped turn only (`fileHistory.undoTurn(droppedIds)`; same skip rule and notices as `/undo`). A turn without file changes restores nothing. If the files cannot be restored the notice adds `; files not restored: …`: the turn ran in an earlier process or was compacted away, or only a message steered into it was dropped (rewind again to drop the whole turn). After a successful drop, restore `session.todos` from the last remaining assistant `todoSnapshot` (persist-first upsert) and re-project `.ravenclaw/todo.json` under `session.cwd`. No remaining assistant → `[]`. Remaining assistants with no checkpoint (pre-horizon) leave todos and do not write the file. Projection I/O fail appends `; todo.json write failed: …` and stays `ok`. `/undo` does not restore todos.
+3. **No-job session:** if the last file-history generation is still open → `a turn is in progress`; else drop messages from the last user turn onward (`dropLastUserTurn`), persist via `store.recordCompact(..., 'rewind', droppedIds)` (failure: `rewind persist failed`, messages unchanged), then undo the files of the dropped turn only (`fileHistory.undoTurn(droppedIds)`; same skip rule and notices as `/undo`). A turn without file changes restores nothing. If the files cannot be restored the notice adds `; files not restored: …`: the turn ran in an earlier process or was compacted away, or an older version saved a steered message as a prompt and only that part was dropped (rewind again to drop the whole turn). After a successful drop, restore `session.todos` from the last remaining assistant `todoSnapshot` (persist-first upsert) and re-project `.ravenclaw/todo.json` under `session.cwd`. No remaining assistant → `[]`. Remaining assistants with no checkpoint (pre-horizon) leave todos and do not write the file. Projection I/O fail appends `; todo.json write failed: …` and stays `ok`. `/undo` does not restore todos.
 4. Notice (`formatRewindNotice`):
    - no file change and no drop: `nothing to rewind`
    - files only: same as `/undo`
@@ -497,13 +497,13 @@ Related: `/undo` (files only), `/retry` (rewind then composer or resubmit), `/jo
 - **Kind:** shared
 - **When:** a numberless `/branch` lists immediately and does not call `branchAt`. A numbered move calls `engine.branchAt` only when the slash accepts that number
 
-`/branch` lists `loadMessages` (the current leaf path). The leaf line starts with `* `. Other active tips follow a line whose text is `other`. That `other` line is omitted when the path is empty. Path and tips both empty: `nothing to branch`. Anything other than empty or a positive integer notices `usage: /branch [n]`. Missing store methods notice `branch unavailable`.
+`/branch` lists `loadMessages` (the current leaf path). The leaf line starts with `* `. Other active tips follow a line whose text is `other`. That `other` line is omitted when the path is empty. Path and tips both empty: `nothing to branch`. Anything other than empty or a positive integer notices `usage: /branch [n]`. Missing store methods notice `branch unavailable`. Rows added while a turn ran are labelled `hint` (written by RavenClaw) or `steer` (from `/steer`) instead of `user`.
 
 | Pick | Passed to `branchAt` |
 |---|---|
 | User number 1 | no call — notice `already at the start` |
 | Other current-path user number | the previous path id |
-| Assistant or tool on the path | that id |
+| Assistant, tool, `hint` or `steer` on the path | that id |
 | Other-tip number | that tip id, not its parent |
 | Past the list, or the chosen id is already the leaf | no call — `no message <n>` or `already at this point` |
 

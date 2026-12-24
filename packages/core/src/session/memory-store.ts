@@ -34,9 +34,8 @@ type MemoryLock = {
 
 function assertCompactSpliceInserted(inserted: Message[]): void {
   const oneUser = inserted.length === 1 && inserted[0]?.role === 'user'
-  const stubThenUser =
-    inserted.length === 2 && inserted[0]?.role === 'assistant' && inserted[1]?.role === 'user'
-  if (!oneUser && !stubThenUser) {
+  const roles = inserted.map((message) => message.role).sort().join()
+  if (!oneUser && roles !== 'assistant,user') {
     throw new PersistError('unknown', 'invalid compact splice')
   }
 }

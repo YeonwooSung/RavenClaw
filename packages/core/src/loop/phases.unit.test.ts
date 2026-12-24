@@ -238,7 +238,7 @@ describe('assembleRequest', () => {
       createdAt: 1,
     }
     const req = assembleRequest(state({ turn: turn({ messages: [asst] }) }))
-    const out = req.messages[0]
+    const out = req.messages.at(-1)
     expect(out?.role).toBe('assistant')
     if (out && out.role === 'assistant') {
       expect(out.blocks).toEqual([{ type: 'text', text: 'visible' }])

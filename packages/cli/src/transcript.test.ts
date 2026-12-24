@@ -196,3 +196,13 @@ describe('windowedRows', () => {
     expect(selected.rows[0]?.kind === 'user' && selected.rows[0].text).toBe('u5')
   })
 })
+
+test('a reloaded hint is a status row and steering is a user row', () => {
+  const row = (text: string, midTurn: 'hint' | 'steer'): Message => ({
+    id: midTurn, role: 'user', blocks: [{ type: 'text', text, midTurn }], createdAt: 1,
+  })
+  expect(rowsFromMessages([row('go on', 'hint'), row('use tabs', 'steer')])).toEqual([
+    { kind: 'status', message: 'go on' },
+    { kind: 'user', text: 'use tabs' },
+  ])
+})

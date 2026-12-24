@@ -118,13 +118,11 @@ describe('shouldEnterGrace', () => {
 })
 
 describe('suffixGraceNotice', () => {
-  test('appends the grace notice to the last assistant text', () => {
+  test('puts the grace notice after a final assistant message, as the user', () => {
     const messages: Message[] = [user('hi'), assistant('ok')]
     const next = suffixGraceNotice(messages)
-    const last = next[next.length - 1]
-    expect(last?.role).toBe('assistant')
-    const text = last && last.role === 'assistant' ? last.blocks.find((b) => b.type === 'text') : undefined
-    expect(text && text.type === 'text' ? text.text : '').toContain(GRACE_NOTICE)
+    expect(next.slice(0, 2)).toEqual(messages)
+    expect(next[2]).toMatchObject({ role: 'user', blocks: [{ type: 'text', text: GRACE_NOTICE }] })
     expect(messages).not.toBe(next)
   })
 })

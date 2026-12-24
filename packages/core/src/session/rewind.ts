@@ -1,3 +1,4 @@
+import { startsUserTurn } from '../loop/repair'
 import { getSessionWorktree, runGit } from '../tools/session-worktree'
 import { projectSessionTodos } from '../tools/todo'
 import type { JobCheckpoint, Message, SessionRecord, SessionStore } from '../types'
@@ -9,26 +10,15 @@ import { saveUncommitted } from './save-uncommitted'
 const FILE_TOOLS = new Set(['Edit', 'Write', 'ApplyPatch', 'NotebookEdit', 'Agent'])
 
 export function dropLastUserTurn(messages: Message[]): Message[] {
-  let lastUser = -1
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i]?.role === 'user') {
-      lastUser = i
-      break
-    }
-  }
+  const lastUser = messages.findLastIndex(startsUserTurn)
   if (lastUser < 0) return messages
   return messages.slice(0, lastUser)
 }
 
 export function lastUserText(messages: Message[]): string | undefined {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i]
-    if (msg?.role !== 'user') continue
-    const parts = msg.blocks.filter((b) => b.type === 'text').map((b) => b.text)
-    const text = parts.join('')
-    return text === '' ? undefined : text
-  }
-  return undefined
+  const last = messages.findLast(startsUserTurn)
+  const text = last?.blocks.map((block) => (block.type === 'text' ? block.text : '')).join('')
+  return text === '' ? undefined : text
 }
 
 export function formatRewindNotice(undo: UndoResult, dropped: number): string {
@@ -141,7 +131,7 @@ function unrestoredNotice(history: FileHistory, kept: Message[], dropped: Messag
       msg.blocks.some((block) => block.type === 'tool_use' && FILE_TOOLS.has(block.name) && succeeded.has(block.id)),
   )
   if (kept.some(started)) {
-    // The dropped user message was added while the turn ran, for example by /steer.
+    // An earlier version saved the dropped message while the turn ran, for example by /steer.
     return wrote ? 'files not restored: only the end of the turn was dropped, rewind again to restore them' : undefined
   }
   if (!wrote && history.pendingCount() === 0) return undefined

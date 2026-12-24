@@ -1,5 +1,5 @@
 import type { CompactPolicy, Message, ModelProfile, Turn } from '../types'
-import { injectMidTurn } from '../prompt/cache'
+import { injectMidTurnHint } from '../prompt/cache'
 
 export const GRACE_NOTICE =
   'This is the last round; answer the user now. Do not call tools.'
@@ -31,5 +31,5 @@ export function shouldEnterGrace(turn: Turn, lastHadToolUse: boolean): boolean {
 }
 
 export function suffixGraceNotice(messages: Message[], notice = GRACE_NOTICE): Message[] {
-  return injectMidTurn(messages, `\n${notice}`)
+  return injectMidTurnHint(messages, notice)
 }

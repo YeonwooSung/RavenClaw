@@ -307,7 +307,7 @@ Esc로 취소한다. OpenTUI에서는 `/theme`가 현재 테마와 선택지를 
   - 저장에 실패하면 `rewind reset failed: could not save the work it would drop, nothing was reset: …`이고 아무것도 drop하지 않는다. 대상에 파일이 있어야 할 자리에 중첩 git 저장소가 있을 때도 거부하므로 먼저 옮겨야 한다
   - 대상 체크포인트가 커밋되지 않은 편집이 있는 상태였다면 `; the checkpoint had uncommitted edits, which are not part of it`
   - 크래시로 중단된 reset을 마무리할 때도 같다. notice는 다음 턴의 status 줄로 나온다. reset이 계속 실패하는 동안에는 턴을 실행하지 않는다. 프롬프트는 원인과 worktree를 알리는 경고로 끝나고, 저장되지 않으며, composer로 돌아온다. 대기 중인 프롬프트와 mailbox는 기다린다. 원인(예: 남은 `index.lock`)을 고치고 다시 보내면 된다. 프롬프트마다 reset을 먼저 재시도한다
-- **job 없는 세션**: 열린 file-history generation이면 `a turn is in progress`. 아니면 마지막 user부터 drop + 드롭된 턴의 파일만 undo(`fileHistory.undoTurn`, skip 규칙은 `/undo`와 동일). 파일을 바꾸지 않은 턴은 아무것도 복원하지 않는다. 이전 프로세스의 턴이거나 compact로 사라졌거나 steer로 끼어든 메시지만 드롭된 경우 `; files not restored: …`. persist 실패: `rewind persist failed` (메시지는 그대로). drop 성공 후 남은 assistant `todoSnapshot`으로 `session.todos` 복원(persist-first)하고 `session.cwd`의 `.ravenclaw/todo.json`을 다시 씀. 남은 assistant가 없으면 `[]`. checkpoint 없는 예전 transcript는 todos를 그대로 두고 파일을 쓰지 않음. projection I/O 실패는 `; todo.json write failed: …`이고 `ok` 유지. `/undo`는 todos를 되돌리지 않음
+- **job 없는 세션**: 열린 file-history generation이면 `a turn is in progress`. 아니면 마지막 user부터 drop + 드롭된 턴의 파일만 undo(`fileHistory.undoTurn`, skip 규칙은 `/undo`와 동일). 파일을 바꾸지 않은 턴은 아무것도 복원하지 않는다. 이전 프로세스의 턴이거나 compact로 사라졌거나 예전 버전이 프롬프트로 저장한 steer 메시지부터만 드롭된 경우 `; files not restored: …`. persist 실패: `rewind persist failed` (메시지는 그대로). drop 성공 후 남은 assistant `todoSnapshot`으로 `session.todos` 복원(persist-first)하고 `session.cwd`의 `.ravenclaw/todo.json`을 다시 씀. 남은 assistant가 없으면 `[]`. checkpoint 없는 예전 transcript는 todos를 그대로 두고 파일을 쓰지 않음. projection I/O 실패는 `; todo.json write failed: …`이고 `ok` 유지. `/undo`는 todos를 되돌리지 않음
 - 성공 시 `droppedText`는 마지막 user text 블록 연결(이미지 무시). `/rewind` 슬래시는 notice만 출력
 - notice: `nothing to rewind` / `dropped 1 message` / `dropped N messages` / 파일 부분과 `; `로 결합
 - 매번 새 compact 세대에 `rewind`로 기록 (`compactGeneration++`)
@@ -319,7 +319,8 @@ Esc로 취소한다. OpenTUI에서는 `/theme`가 현재 테마와 선택지를 
 - 번호 없는 `/branch`는 `loadMessages`로 현재 잎 경로를 목록한다. `branchAt`을 부르지 않는다. 잎 줄은 `* `로 시작한다. 다른 active tip은 글자가 `other`인 줄 다음에 온다. 경로가 비면 `other` 줄은 없다. 경로와 tip이 둘 다 없으면 `nothing to branch`
 - 빈 값이 아니고 양의 정수가 아니면 `usage: /branch [n]`. store 메서드가 없으면 `branch unavailable`
 - 현재 경로의 user 번호는 이전 path id를 넘긴다. user 번호 1은 `already at the start`
-- 경로의 assistant 또는 tool은 그 id를 넘긴다. other tip 번호는 그 tip id를 넘기고, 부모는 넘기지 않는다
+- 턴 도중에 추가된 행은 `user` 대신 `hint`(RavenClaw가 씀) 또는 `steer`(`/steer`)로 표시한다
+- 경로의 assistant, tool, `hint`, `steer`는 그 id를 넘긴다. other tip 번호는 그 tip id를 넘기고, 부모는 넘기지 않는다
 - 범위를 넘으면 `no message <n>`. 고른 id가 이미 잎이면 `already at this point`
 - 성공 notice는 `branched at <k> <role>`. Ink는 돌아온 메시지로 transcript 행을 갈아끼운다. OpenTUI는 notice 아래에 그 경로의 `formatBranchList`를 찍고 스크롤백을 지우지 않는다
 - `branchAt` 거부는 그대로 출력한다. `a turn is in progress`와 `pending permission ask`를 포함한다 (`message is not on this session`, `branch persist failed`도 그대로). 이미 끝난 rewind reset도 그대로 찍고 transcript를 갈아끼우지 않는다 (`nothing to rewind` 또는 `rewind reset failed`)

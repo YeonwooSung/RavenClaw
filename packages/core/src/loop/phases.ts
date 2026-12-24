@@ -711,20 +711,11 @@ async function injectHintTexts(state: LoopState, texts: string[]): Promise<strin
   if (texts.length === 0) return []
   const injected: string[] = []
   for (const text of texts) {
-    const before = state.turn.messages
-    let after = injectMidTurnHint(before, text)
-    let mutation = hintMutation(before, after)
+    const after = injectMidTurnHint(state.turn.messages, text, 'steer')
     try {
-      await persistHintMutation(state, mutation)
+      await persistHintRow(state, after.at(-1))
     } catch {
-      if (mutation.kind !== 'assistant') continue
-      after = appendHintUser(before, text)
-      mutation = hintMutation(before, after)
-      try {
-        await persistHintMutation(state, mutation)
-      } catch {
-        continue
-      }
+      continue
     }
     state.turn.messages = after
     if (state.stalls && !state.stalls.finalRound) state.stalls.recentRounds.length = 0
@@ -817,84 +808,27 @@ async function* runStopHook(
   return undefined
 }
 
+/** Saves the reply, then the hint that asks the model to go on. */
 async function applyMidTurnHint(
   state: LoopState,
   asst: Extract<Message, { role: 'assistant' }>,
   hint: string,
 ): Promise<RoundEnd | undefined> {
-  pushAssistantIfNeeded(state, asst)
-  const before = state.turn.messages
-  const after = injectMidTurnHint(before, hint)
-  const mutation = hintMutation(before, after)
-  const hintedAsst =
-    mutation.kind === 'assistant' && mutation.row?.role === 'assistant' && mutation.row.id === asst.id
-      ? mutation.row
-      : asst
-  const persistable = assistantHasPersistableContent(hintedAsst)
-  const next = persistable ? after : dropAssistantRow(after, asst)
+  const fail = await persistAssistantOnce(state, asst)
+  if (fail) return fail
+  const after = injectMidTurnHint(state.turn.messages, hint)
   try {
-    if (mutation.kind === 'assistant' && mutation.row?.role === 'assistant') {
-      if (assistantHasPersistableContent(mutation.row)) {
-        await state.store.persistAssistant(state.turn.sessionId, mutation.row)
-      }
-      state.turn.messages = next
-      return undefined
-    }
-    if (persistable) {
-      await state.store.persistAssistant(state.turn.sessionId, asst)
-    }
-    await persistHintMutation(state, mutation)
-    state.turn.messages = next
-    return undefined
+    await persistHintRow(state, after.at(-1))
   } catch (error) {
     return { reason: 'persist_failed', error }
   }
+  state.turn.messages = after
+  return undefined
 }
 
-function hintMutation(
-  before: Message[],
-  after: Message[],
-): { kind: 'tool' | 'assistant' | 'user' | 'none'; row: Message | null } {
-  if (after.length === before.length) {
-    for (let i = after.length - 1; i >= 0; i--) {
-      const row = after[i]
-      if (!row || row === before[i]) continue
-      if (row.role === 'tool' || row.role === 'assistant' || row.role === 'user') {
-        return { kind: row.role, row }
-      }
-    }
-    return { kind: 'none', row: null }
-  }
-  const row = after[after.length - 1]
-  if (row?.role === 'user') return { kind: 'user', row }
-  return { kind: 'none', row: null }
-}
-
-function appendHintUser(messages: Message[], text: string): Message[] {
-  const user: Extract<Message, { role: 'user' }> = {
-    id: crypto.randomUUID(),
-    role: 'user',
-    blocks: [{ type: 'text', text }],
-    createdAt: Date.now(),
-  }
-  return [...messages, user]
-}
-
-async function persistHintMutation(
-  state: LoopState,
-  mutation: { kind: 'tool' | 'assistant' | 'user' | 'none'; row: Message | null },
-): Promise<void> {
-  if (mutation.kind === 'tool' && mutation.row?.role === 'tool') {
-    await state.store.persistToolResults(state.turn.sessionId, [mutation.row])
-    return
-  }
-  if (mutation.kind === 'assistant' && mutation.row?.role === 'assistant') {
-    await state.store.persistAssistant(state.turn.sessionId, mutation.row)
-    return
-  }
-  if (mutation.kind === 'user' && mutation.row?.role === 'user') {
-    await state.store.persistUser(state.turn.sessionId, mutation.row)
-  }
+async function persistHintRow(state: LoopState, row: Message | undefined): Promise<void> {
+  if (row?.role === 'tool') await state.store.persistToolResults(state.turn.sessionId, [row])
+  else if (row?.role === 'user') await state.store.persistUser(state.turn.sessionId, row)
 }
 
 function steerPreview(text: string): string {

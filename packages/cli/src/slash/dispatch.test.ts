@@ -814,6 +814,17 @@ describe('dispatchSharedSlash', () => {
     }
   })
 
+  test('/branch <n> on a hint row goes to that row, not to the message before it', async () => {
+    const path: Message[] = [
+      ...branchPath,
+      { id: 'hint', role: 'user', blocks: [{ type: 'text', text: 'go on', midTurn: 'hint' }], createdAt: 9 },
+      { id: 'after', role: 'assistant', blocks: [{ type: 'text', text: 'ok' }], createdAt: 10 },
+    ]
+    const { host, ids } = branchHarness({ path })
+    await dispatchSharedSlash(cmd('branch', String(path.length - 1)), host)
+    expect(ids).toEqual(['hint'])
+  })
+
   test('/branch with no number lists the path and stays handled', async () => {
     const { host, ids, branched, counts } = branchHarness()
     const notice = formatBranchNotice(branchPath, [branchOld])

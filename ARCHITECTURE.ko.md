@@ -304,7 +304,9 @@ SDK `createRootTools`에 없는 CLI 루트 툴: `NotebookEdit`, `TaskSteer`, `Ad
 7. `runToolRound` — **먼저** `persistToolCalls`한다. 실패면 `persist_failed`로 pair하고 실행하지 않는다. 그다음 `partitionToolCalls`로 배치를 나누고 `decidePermission` 후 실행한다.
 8. `finalizeRound`는 도구 결과를 저장한다. 일시적인 busy 또는 locked 오류가 나면 50ms 후 같은 메시지 ID로 결과 저장만 한 번 더 시도한다. 저장에 실패하면 incomplete 기록을 시도하고 `results_persist_failed`로 종료한다.
 
-`injectMidTurnHint` (`packages/core/src/prompt/cache.ts`)가 mid-turn 텍스트의 유일한 writer다. 마지막 tool 텍스트, 없으면 마지막 assistant 텍스트에 suffix한다. 둘 다 없으면 user 행을 추가한다. `/steer`, empty nudge, verify-on-stop, memory/learn nudge, queue 모두 이 함수를 탄다.
+`injectMidTurnHint` (`packages/core/src/prompt/cache.ts`)가 mid-turn 텍스트의 유일한 writer이고, 대화의 끝만 건드린다. 마지막 행이 tool 결과면 그 텍스트에 suffix하고, 아니면 user 행을 추가한다. 그래서 요청은 user role로 끝난다. 응답을 먼저 persist하고 그다음 힌트를 persist한다. 추가한 행은 텍스트 블록에 `midTurn: 'hint'`(`/steer` 텍스트는 `'steer'`)를 달아 저장한다. 표시된 행은 턴을 시작하지 않는다. `/rewind`와 `/retry`는 앞의 프롬프트와 함께 버리고, role repair는 프롬프트와 합치지 않으며, `/branch`는 `hint` 또는 `steer`로 표시한다. `/steer`, empty nudge, verify-on-stop, queue 모두 이 함수를 탄다.
+
+요청은 user role로 시작하고 끝난다. 기록이 응답 앞에서 잘렸으면 `(earlier conversation omitted)`를 먼저 보낸다. 이어진 user 행은 블록을 모두 유지한 채 한 메시지로 보낸다. 저장하지 않는 memory/learn nudge는 `assembleRequest`가 해당 프롬프트 바로 뒤에 붙이므로(`requestHints`) 이후 요청에서도 자리가 같다. Anthropic 어댑터는 assistant 메시지로 시작하거나 끝나는 요청에 재시도하지 않는 `ProviderError`를 던진다.
 
 empty-completion ladder (`normalizeResponse`):
 
@@ -550,7 +552,7 @@ TUI 트랜스크립트 창은 `TRANSCRIPT_WINDOW = 200`이다. compact의 `prote
 - config의 `compact.llmSummarize` 기본은 true. 코드 default policy의 `llmSummarize`는 false이고, CLI가 config로 덮어쓴다
 - cache expiry 1시간, 최소 2k 토큰이면 compact
 
-라운드 전 `maybeCompact`는 먼저 tool-result budget과 microcompact(`Read`/`Grep`/`Glob`/`Bash`/`Agent` 결과를 stub)를 한다. 그래도 임계를 넘으면 중간을 요약하고 `runAutocompact`가 옛 메시지를 `active=0`으로 내린다. `/compact`는 `compactNow`로 같은 경로를 탄다. `liveTurn !== null`이면 한 슬롯 플래그만 세우고, `liveTurn`이 null이 된 뒤에 돌린다 (라이브 transcript를 splice하지 않음).
+라운드 전 `maybeCompact`는 먼저 tool-result budget과 microcompact(`Read`/`Grep`/`Glob`/`Bash`/`Agent` 결과를 stub)를 한다. 그래도 임계를 넘으면 중간을 요약하고 `runAutocompact`가 옛 메시지를 `active=0`으로 내린다. 요약은 user 행으로 맨 앞에 들어가고, 남긴 꼬리가 user 행으로 시작하면 짧은 assistant 행이 뒤따른다. `/compact`는 `compactNow`로 같은 경로를 탄다. `liveTurn !== null`이면 한 슬롯 플래그만 세우고, `liveTurn`이 null이 된 뒤에 돌린다 (라이브 transcript를 splice하지 않음).
 
 같은 턴에서 압축 후에는 새 메시지를 기준으로 사용량을 판단한다. 한도에 근접하지 않았다면 새 메시지가 압축 기준의 20%(최소 1,024 추정 토큰)까지 쌓이기를 기다린다. 모델이 413을 반환하면 자동 압축 여부와 무관하게 해당 요청에서 한 번 압축 후 재시도한다.
 

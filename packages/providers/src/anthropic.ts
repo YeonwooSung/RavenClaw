@@ -49,11 +49,13 @@ export class AnthropicMessagesProvider implements Provider {
   async *stream(req: ProviderRequest, signal: AbortSignal): AsyncIterable<ProviderChunk> {
     const model = req.model || this.defaultModel || req.model
     const includeThinking = this.profile(model).supportsThinking
+    const messages = buildAnthropicMessages(req.messages, includeThinking)
+    assertUserEnds(messages)
     const payload: Record<string, unknown> = {
       model,
       max_tokens: req.maxTokens,
       stream: true,
-      messages: buildAnthropicMessages(req.messages, includeThinking),
+      messages,
     }
     if (req.system.length > 0) payload.system = mapAnthropicSystem(req.system)
     if (req.tools.length > 0) payload.tools = req.tools.map(toAnthropicTool)
@@ -290,8 +292,24 @@ function joinText(blocks: Array<{ type: string; text?: string }>): string {
   return out
 }
 
-function buildAnthropicMessages(messages: Message[], includeThinking: boolean): unknown[] {
-  const out: unknown[] = []
+interface WireMessage {
+  role: 'user' | 'assistant'
+  content: unknown
+}
+
+/** Current models answer either case with a 400. Fail before the call, and say why. */
+function assertUserEnds(messages: WireMessage[]): void {
+  const at =
+    messages[0]?.role === 'assistant' ? 'starts' : messages.at(-1)?.role === 'assistant' ? 'ends' : undefined
+  if (at === undefined) return
+  throw new ProviderError(
+    `anthropic request ${at} with an assistant message; the first and last messages must have the user role`,
+    { retryable: false },
+  )
+}
+
+function buildAnthropicMessages(messages: Message[], includeThinking: boolean): WireMessage[] {
+  const out: WireMessage[] = []
   let i = 0
   while (i < messages.length) {
     const msg = messages[i]

@@ -285,16 +285,16 @@ describe('runAutocompact', () => {
     expect(recorded[0]?.boundaryId).toBe('u1')
     expect(result.inactivatedIds).toEqual([])
     expect(result.generation).toBe(1)
-    expect(result.messages[0]?.role).toBe('assistant')
-    if (result.messages[0]?.role === 'assistant') {
-      expect(result.messages[0].blocks[0]).toEqual({
+    expect(result.messages[0]?.role).toBe('user')
+    if (result.messages[0]?.role === 'user') {
+      expect(textOf(result.messages[0])).toBe('SUMMARY')
+    }
+    expect(result.messages[1]?.role).toBe('assistant')
+    if (result.messages[1]?.role === 'assistant') {
+      expect(result.messages[1].blocks[0]).toEqual({
         type: 'text',
         text: ASSISTANT_STUB_TEXT,
       })
-    }
-    expect(result.messages[1]?.role).toBe('user')
-    if (result.messages[1]?.role === 'user') {
-      expect(textOf(result.messages[1])).toBe('SUMMARY')
     }
     expect(result.messages.slice(2).map((msg) => msg.id)).toEqual(['u1', 'a1'])
     expect(result.messages.some((msg) => msg.id === 'u0' || msg.id === 'a0')).toBe(false)
@@ -327,16 +327,16 @@ describe('runAutocompact', () => {
       summary: 'SUMMARY',
     })
 
-    expect(result.messages[0]?.role).toBe('assistant')
-    if (result.messages[0]?.role === 'assistant') {
-      expect(result.messages[0].blocks[0]).toEqual({
+    expect(result.messages[0]?.role).toBe('user')
+    if (result.messages[0]?.role === 'user') {
+      expect(textOf(result.messages[0])).toBe('SUMMARY')
+    }
+    expect(result.messages[1]?.role).toBe('assistant')
+    if (result.messages[1]?.role === 'assistant') {
+      expect(result.messages[1].blocks[0]).toEqual({
         type: 'text',
         text: ASSISTANT_STUB_TEXT,
       })
-    }
-    expect(result.messages[1]?.role).toBe('user')
-    if (result.messages[1]?.role === 'user') {
-      expect(textOf(result.messages[1])).toBe('SUMMARY')
     }
     expect(result.messages.slice(2).map((msg) => msg.id)).toEqual(['u1', 'a1'])
   })

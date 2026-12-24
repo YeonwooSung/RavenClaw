@@ -1,5 +1,5 @@
 import { Box, Text } from 'ink'
-import { DEFAULT_SYNTAX_THEME, type Message, type StreamEvent, type SyntaxTheme, type ToolResult } from '@ravenclaw/core'
+import { DEFAULT_SYNTAX_THEME, midTurnKind, type Message, type StreamEvent, type SyntaxTheme, type ToolResult } from '@ravenclaw/core'
 import { renderPlainTerminalMarkdown, type StyledLine } from './terminal-markdown'
 import { displayText } from './terminal-layout'
 
@@ -280,7 +280,8 @@ export function rowsFromMessages(messages: Message[]): TranscriptRow[] {
         .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
         .map((b) => b.text)
         .join('')
-      if (text) rows.push({ kind: 'user', text })
+      if (text && midTurnKind(msg) === 'hint') rows.push({ kind: 'status', message: text })
+      else if (text) rows.push({ kind: 'user', text })
       continue
     }
     if (msg.role === 'assistant') {

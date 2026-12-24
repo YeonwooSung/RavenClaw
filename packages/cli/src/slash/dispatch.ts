@@ -21,6 +21,7 @@ import {
   clearSessionJobError,
   enterSessionWorktree,
   getSessionWorktree,
+  midTurnKind,
   profileOverridesFor,
   setJobAutoCommit,
   setSessionJobError,
@@ -497,12 +498,13 @@ async function dispatchBranch(arg: string | undefined, host: SlashHost, runtime:
     return
   }
   const row = n <= path.length ? path[n - 1] : undefined
-  if (row !== undefined && row.role === 'user' && n === 1) {
+  const isPrompt = row?.role === 'user' && midTurnKind(row) === undefined
+  if (isPrompt && n === 1) {
     host.notice('already at the start')
     return
   }
   let target: string
-  if (row !== undefined && row.role === 'user') {
+  if (isPrompt) {
     const prev = path[n - 2]
     if (prev === undefined) {
       host.notice(`no message ${n}`)
