@@ -32,6 +32,8 @@ describe('delegateSessionEngine', () => {
     // Hosts wrap a wrapper (serve taps the CLI engine), so it must survive another pass.
     const twice = delegateSessionEngine(outer, {})
     session = 'third'
+    // Methods stay assignable, as on a plain engine object.
+    expect(Object.getOwnPropertyDescriptor(twice, 'addedLater')?.writable).toBe(true)
     expect(twice.session).toBe('third')
     expect({ ...twice }.addedLater(3)).toBe('third3')
   })

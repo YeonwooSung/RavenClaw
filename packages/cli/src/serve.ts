@@ -97,11 +97,19 @@ function isRoundEnd(value: unknown): value is RoundEnd {
   )
 }
 
+/** Cancel and clear requests per engine; one arriving after a turn ends stops its follow-up. */
+const serveCancels = new WeakMap<object, number>()
+
+function markServeCancel(engine: object): void {
+  serveCancels.set(engine, (serveCancels.get(engine) ?? 0) + 1)
+}
+
 async function runServeFollowup(
   engine: SessionEngine,
   store: SessionStore | undefined,
   sessionId: string,
   beforeLastEnd: RoundEnd | undefined,
+  cancels: number,
 ): Promise<void> {
   if (
     typeof engine.getFollowup !== 'function' ||
@@ -123,6 +131,7 @@ async function runServeFollowup(
     store,
     sessionId,
     beforeLastEnd,
+    shouldRun: () => ((serveCancels.get(engine) ?? 0) === cancels ? 'run' : 'cancelled'),
   })
 }
 
@@ -687,7 +696,9 @@ export async function handleServeRequest(req: Request, ctx: ServeRequestContext)
               lastSeq = event.seq
             }
           }
-          void publishParkedAsks(loaded.runtime, sessionId, ctx.hub)
+          void publishParkedAsks(loaded.runtime, sessionId, ctx.hub).catch(() => {
+            // best-effort republish; the snapshot still lists the parked asks
+          })
           const onAbort = () => {
             unsub()
             try {
@@ -731,6 +742,7 @@ export async function handleServeRequest(req: Request, ctx: ServeRequestContext)
       if (parsed.turnId !== undefined && live !== null && parsed.turnId !== live) {
         return Response.json({ ok: true, status: 'no_active_turn' })
       }
+      markServeCancel(loaded.runtime.engine)
       if (live !== null) {
         await abortCachedDescendants(ctx, loaded.runtime.store, sessionId)
         loaded.runtime.engine.abort('cancel')
@@ -772,6 +784,7 @@ export async function handleServeRequest(req: Request, ctx: ServeRequestContext)
           return Response.json({ error: 'invalid json' }, { status: 400 })
         }
       }
+      markServeCancel(loaded.runtime.engine)
       const result = await loaded.runtime.engine.clearKeepId()
       return Response.json({ ok: result.ok, notice: result.notice })
     }
@@ -808,11 +821,12 @@ export async function handleServeRequest(req: Request, ctx: ServeRequestContext)
         try {
           const engine = loaded.runtime.engine
           const beforeLastEnd = engine.session.lastEnd
+          const cancels = serveCancels.get(engine) ?? 0
           const end = await consumeSubmit(
             engine.submitMessage({ text: parsed.text, turnPolicy: 'queue' }),
           )
           if (!isRoundEnd(end)) return
-          await runServeFollowup(engine, loaded.runtime.store, sid, beforeLastEnd)
+          await runServeFollowup(engine, loaded.runtime.store, sid, beforeLastEnd, cancels)
         } catch {
           // session submit is fire-and-forget; the stream carries errors
         }
@@ -847,11 +861,12 @@ export async function handleServeRequest(req: Request, ctx: ServeRequestContext)
         try {
           const engine = loaded.runtime.engine
           const beforeLastEnd = engine.session.lastEnd
+          const cancels = serveCancels.get(engine) ?? 0
           const end = await consumeSubmit(
             engine.submitMessage({ text, turnPolicy: 'queue' }),
           )
           if (!isRoundEnd(end)) return
-          await runServeFollowup(engine, loaded.runtime.store, sid, beforeLastEnd)
+          await runServeFollowup(engine, loaded.runtime.store, sid, beforeLastEnd, cancels)
         } catch {
           // session edit is fire-and-forget; the stream carries errors
         }
@@ -1117,7 +1132,9 @@ export async function runServe(opts: { flags: ConfigFlags }): Promise<number> {
             await opened?.engine.close?.()
             await opened?.mcpCloser?.()
           }
-        })()
+        })().catch(() => {
+          // cleanup after an accepted webhook must not end the server
+        })
         return Response.json({ accepted: true }, { status: 202 })
       }
       return handleServeRequest(req, serveCtx)

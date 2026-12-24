@@ -5,6 +5,7 @@ import {
   lastEndWrittenThisTurn,
   listOwnedPendingAsks,
   maybeRunFollowup,
+  type FollowupGate,
   runFollowupAfterSubmit,
   writeFollowup,
 } from './followup'
@@ -141,6 +142,63 @@ describe('maybeRunFollowup', () => {
     })
     expect(result).toBe('skipped')
     expect(submitted).toEqual([])
+  })
+})
+
+describe('maybeRunFollowup host gate', () => {
+  function setup() {
+    const submitted: string[] = []
+    const session = { followup: 'slot' } as SessionRecord
+    const engine = {
+      getFollowup: () => session.followup ?? null,
+      setFollowup: async (text: string) => {
+        session.followup = text
+        return { ok: true as const }
+      },
+      clearFollowup: async () => {
+        delete session.followup
+      },
+      liveTurnId: () => null,
+      async *submitMessage(input: UserSubmitInput) {
+        submitted.push(typeof input === 'string' ? input : (input.text ?? ''))
+        return { reason: 'completed' as const }
+      },
+    }
+    return { submitted, session, engine }
+  }
+
+  async function run(gates: FollowupGate[], opts: ReturnType<typeof setup>, pending?: () => void) {
+    return maybeRunFollowup({
+      engine: opts.engine,
+      listPendingAsks: async () => {
+        pending?.()
+        return []
+      },
+      lastEnd: { reason: 'completed' },
+      shouldRun: () => gates.shift() ?? 'run',
+    })
+  }
+
+  test.each([
+    ['detached at once', ['detached'], 'skipped', 'slot'],
+    ['detached before the clear', ['run', 'detached'], 'skipped', 'slot'],
+    ['detached before the submit', ['run', 'run', 'detached'], 'skipped', 'slot'],
+    ['cancelled before the clear', ['run', 'cancelled'], 'cleared', undefined],
+    ['cancelled before the submit', ['run', 'run', 'cancelled'], 'cleared', undefined],
+  ] as Array<[string, FollowupGate[], string, string | undefined]>)('%s', async (_name, gates, result, left) => {
+    const state = setup()
+    expect(await run(gates, state)).toBe(result as 'skipped')
+    expect(state.submitted).toEqual([])
+    expect(state.session.followup).toBe(left)
+  })
+
+  test('submits the slot as it is after the awaits, not as it was', async () => {
+    const replaced = setup()
+    expect(await run([], replaced, () => { replaced.session.followup = 'newer' })).toBe('ran')
+    expect(replaced.submitted).toEqual(['newer'])
+    const wiped = setup()
+    expect(await run([], wiped, () => { delete wiped.session.followup })).toBe('skipped')
+    expect(wiped.submitted).toEqual([])
   })
 })
 

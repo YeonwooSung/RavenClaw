@@ -428,6 +428,10 @@ export function App(props: AppProps) {
     }
   }, [liveEvents])
 
+  // Cancels (Esc, /stop, /clear) and an in-flight resume stop a pending follow-up.
+  const cancelsRef = useRef(0)
+  const resumingRef = useRef(false)
+
   const takeQueued = useCallback(() => {
     const next = dequeue(queueRef.current)
     setQueuedCount(queueRef.current.items.length)
@@ -470,6 +474,7 @@ export function App(props: AppProps) {
             ? { text: payload, turnPolicy: 'queue' as const }
             : { ...payload, turnPolicy: 'queue' as const }
         const beforeLastEnd = engine.session.lastEnd
+        const cancels = cancelsRef.current
         const gen = engine.submitMessage(queued)
         const showEnd = (end: RoundEnd) => {
           if (ownsView()) {
@@ -493,6 +498,10 @@ export function App(props: AppProps) {
                 store: runtime.store,
                 sessionId: engine.session.id,
                 beforeLastEnd,
+                shouldRun: () => {
+                  if (!ownsView() || resumingRef.current) return 'detached'
+                  return cancelsRef.current === cancels ? 'run' : 'cancelled'
+                },
                 onStart: (followup) => {
                   if (!ownsView()) return
                   liveEvents.flush()
@@ -546,6 +555,7 @@ export function App(props: AppProps) {
 
   const applyResume = useCallback(
     async (id: string) => {
+      resumingRef.current = true
       try {
         const next = await resumeRuntime(runtimeRef.current, id)
         if (!activeRef.current || props.onRuntimeChanged?.(next) === false) {
@@ -556,6 +566,7 @@ export function App(props: AppProps) {
         closeTerminal()
         closeDiff()
         runtimeRef.current = next
+        resumingRef.current = false
         bindAsk()
         const { messages } = await next.store.loadSession(id)
         if (!activeRef.current || runtimeRef.current !== next) return
@@ -575,6 +586,8 @@ export function App(props: AppProps) {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         setNotice(message)
+      } finally {
+        resumingRef.current = false
       }
     },
     [bindAsk, closeDiff, closeTerminal, commitRows, followTranscript, liveEvents, replayPending, resetAgentView, syncSession, syncTasks, props.onRuntimeChanged],
@@ -660,6 +673,7 @@ export function App(props: AppProps) {
           case 'stop':
             void (async () => {
               const wasLive = runtimeRef.current.engine.liveTurnId() !== null
+              cancelsRef.current++
               runtimeRef.current.engine.abort('cancel')
               const tree = await runtimeRef.current.engine.whenTreeStop()
               setNotice(
@@ -671,6 +685,7 @@ export function App(props: AppProps) {
             return
           case 'clear':
             void (async () => {
+              cancelsRef.current++
               const result = await runtimeRef.current.engine.clearKeepId()
               if (!result.ok) {
                 setNotice(result.notice)
@@ -1282,6 +1297,7 @@ export function App(props: AppProps) {
       }
       const pending = askRef.current
       if (pending) pending.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+      cancelsRef.current++
       runtimeRef.current.engine.abort('cancel')
       if (abortGateRef.current.press() === 'kill_all') {
         const killed = runtimeRef.current.engine.tasks.killAll()

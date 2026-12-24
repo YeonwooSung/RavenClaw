@@ -165,6 +165,7 @@ export {
   listOwnedPendingAsks,
   maybeRunFollowup,
   runFollowupAfterSubmit,
+  type FollowupGate,
   writeFollowup,
 } from './session/followup'
 export { loadLifecycleHooks, LIFECYCLE_EVENTS } from './hooks/lifecycle'

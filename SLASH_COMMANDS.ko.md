@@ -470,7 +470,8 @@ Esc로 취소한다. OpenTUI에서는 `/theme`가 현재 테마와 선택지를 
 - `clear`: 슬롯 삭제, notice `no follow-up`
 - 그 외 텍스트: `setFollowup`. 빈/공백만이면 `follow-up text required`
 - 턴 종료 후 `runFollowupAfterSubmit`이 이번에 쓴 `lastEnd`의 성공 reason이면 자동 실행, cancel/abort/error면 clear (owned leftover-ask면 skip)
-- TUI는 follow-up 턴을 직접 입력한 턴처럼 표시한다. `/queue` 항목보다 먼저 실행되고, 대기 항목은 그 뒤에 실행된다
+- follow-up 시작 전에 cancel하면 clear, 턴 중에 resume하면 원래 세션에 남긴다
+- TUI는 follow-up 턴을 직접 입력한 턴처럼 표시한다. 남은 `/queue` 항목보다 먼저 실행되고, 남은 항목은 그 뒤에 실행된다
 - serve: `POST/DELETE /v1/session/:id/followup`, 스냅샷 `queued`
 - 관련: `/queue`, `/retry`
 

@@ -184,6 +184,9 @@ export async function runOpenTuiApp(
 
   const queue = createMessageQueue()
   let turnBusy = false
+  // Cancels (/stop, /clear) and an in-flight resume stop a pending follow-up.
+  let cancels = 0
+  let resuming = false
   let draft = ''
   let loopState: import('@ravenclaw/core').LoopState | null = null
 
@@ -215,6 +218,7 @@ export async function runOpenTuiApp(
           ? { text: payload, turnPolicy: 'queue' as const }
           : { ...payload, turnPolicy: 'queue' as const }
       const beforeLastEnd = engine.session.lastEnd
+      const cancelsAtStart = cancels
       const gen = engine.submitMessage(queued)
       while (true) {
         const next = await gen.next()
@@ -230,6 +234,10 @@ export async function runOpenTuiApp(
               store,
               sessionId: engine.session.id,
               beforeLastEnd,
+              shouldRun: () => {
+                if (interrupted || resuming || current.engine !== engine) return 'detached'
+                return cancels === cancelsAtStart ? 'run' : 'cancelled'
+              },
               onStart: (followup) => {
                 view.append(`you  ${followup}`)
                 flush()
@@ -379,6 +387,7 @@ export async function runOpenTuiApp(
       switch (parsed.name) {
         case 'stop': {
           const wasLive = current.engine.liveTurnId() !== null
+          cancels++
           current.engine.abort('cancel')
           if (abortGate.press() === 'kill_all') {
             const killed = current.engine.tasks.killAll()
@@ -395,6 +404,7 @@ export async function runOpenTuiApp(
         }
         case 'clear': {
           try {
+            cancels++
             const result = await current.engine.clearKeepId()
             if (!result.ok) {
               write(`${result.notice}\n`)
@@ -499,7 +509,10 @@ export async function runOpenTuiApp(
         case 'resume': {
           if (parsed.arg !== undefined) {
             try {
-              current = await resume(current, parsed.arg)
+              resuming = true
+              current = await resume(current, parsed.arg).finally(() => {
+                resuming = false
+              })
               bindHosts()
               write(`resumed ${shortSessionId(parsed.arg)}\n`)
               await writeIncludedAds(current)

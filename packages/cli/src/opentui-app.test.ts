@@ -203,6 +203,63 @@ describe('runOpenTuiApp', () => {
     expect(out).toContain('reply to slot text')
   })
 
+  test.each([
+    ['another', 'resumed'],
+    ['the same', 'resumed'],
+    ['another', 'still resuming'],
+  ])('a follow-up is left alone when %s session has %s during the turn', async (which, state) => {
+    const session = makeSession()
+    const submitted: string[] = []
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const engine = fakeEngine(session, async function* (text) {
+      submitted.push(text)
+      if (text === '[mailbox]') {
+        session.followup = 'slot text'
+        await gate
+      }
+      // The host only checks the mailbox after a turn that does not advance `/loop`.
+      const reason = text === 'first' ? ('max_rounds' as const) : ('completed' as const)
+      session.lastEnd = { reason }
+      return { reason }
+    })
+    engine.getFollowup = () => session.followup ?? null
+    engine.clearFollowup = async () => {
+      delete session.followup
+    }
+    const next = fakeEngine(makeSession(which === 'the same' ? {} : { id: 'sess_other' }), emptyTurn)
+    const store = fakeStore()
+    let mail = ['wake']
+    store.peekAgentMail = async () => mail.splice(0)
+    const written: string[] = []
+    const settle = () => Bun.sleep(20)
+    await runOpenTuiApp(fakeRuntime(engine, { store }), {
+      input: {
+        async *[Symbol.asyncIterator]() {
+          yield 'first'
+          await settle()
+          yield `/resume ${next.session.id}`
+          await settle()
+          yield '/quit'
+        },
+      },
+      write: (chunk) => {
+        written.push(chunk)
+        if (state === 'resumed' && chunk.startsWith('resumed ')) release()
+      },
+      resumeRuntime: async () => {
+        if (state === 'still resuming') {
+          release()
+          await settle()
+        }
+        return fakeRuntime(next, { store })
+      },
+    })
+    await settle()
+    expect(submitted).toEqual(['first', '[mailbox]'])
+    expect(session.followup).toBe('slot text')
+  })
+
   test('included funding writes house dock lines', async () => {
     const written: string[] = []
     const code = await runOpenTuiApp(

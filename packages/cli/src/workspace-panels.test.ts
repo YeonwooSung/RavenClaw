@@ -7,7 +7,7 @@ import { createElement } from 'react'
 import { render } from 'ink'
 import { createMemoryStore, loadConfig, type Message, type Provider } from '@ravenclaw/core'
 import { App, type AppProps } from './app'
-import { createAskBridge, openEngine, providerFromConfig } from './engine'
+import { createAskBridge, newSessionRecord, type CliRuntime, openEngine, providerFromConfig } from './engine'
 import { findTranscriptMatches } from './transcript-viewport'
 
 async function withApp(
@@ -18,9 +18,10 @@ async function withApp(
     press: (keys: string) => Promise<void>
     resize: (columns: number) => Promise<void>
     paint: () => Promise<void>
+    store: ReturnType<typeof createMemoryStore>
     permit: ReturnType<typeof createAskBridge>['ask']
   }) => Promise<void>,
-  opts?: Pick<AppProps, 'openTerminal'> & { stream?: Provider['stream'] },
+  opts?: Pick<AppProps, 'openTerminal' | 'onRuntimeChanged'> & { stream?: Provider['stream'] },
 ) {
   const home = mkdtempSync(join(tmpdir(), 'raven-workspace-panels-'))
   try {
@@ -58,7 +59,7 @@ async function withApp(
     try {
       await ready
       await run({
-        home, engine, paint, permit: ask.ask, frame: () => frame,
+        home, engine, store, paint, permit: ask.ask, frame: () => frame,
         async press(keys) {
           const consumed = new Promise<void>((resolve) => input.once('readable', resolve))
           input.write(keys)
@@ -176,6 +177,103 @@ test('renders a queued follow-up turn and then drains the queue typed during it'
       } else {
         yield { type: 'text_delta', text: `reply ${request}` }
       }
+      yield { type: 'stop', reason: 'end' }
+    },
+  })
+})
+
+async function userTexts(store: ReturnType<typeof createMemoryStore>, sessionId: string) {
+  return (await store.loadSession(sessionId)).messages.flatMap((message) =>
+    message.role === 'user' ? [message.blocks.map((block) => ('text' in block ? block.text : '')).join('')] : [])
+}
+
+async function waitFor(paint: () => Promise<void>, check: () => boolean) {
+  for (let i = 0; i < 200 && !check(); i++) {
+    await Bun.sleep(5)
+    await paint()
+  }
+  expect(check()).toBe(true)
+}
+
+test.each(['another', 'the same'])('resuming %s session during a turn leaves the follow-up for its owner', async (which) => {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  let started = false
+  let resumed: CliRuntime | undefined
+  const stream: Provider['stream'] = async function* () {
+    if (!started) {
+      started = true
+      await gate
+    }
+    yield { type: 'text_delta', text: 'reply' }
+    yield { type: 'stop', reason: 'end' }
+  }
+  await withApp(async ({ engine, store, home, frame, press, paint }) => {
+    const id = engine.session.id
+    const other = newSessionRecord({ cwd: home, model: engine.session.model, permissionMode: 'default' })
+    await store.createSession(other)
+    await engine.setFollowup('slot text')
+    await press('first')
+    await press('\r')
+    await waitFor(paint, () => started)
+    await press(`/resume ${which === 'the same' ? id : other.id}`)
+    await press('\r')
+    await waitFor(paint, () => resumed !== undefined && frame().includes('resumed '))
+    release()
+    await Bun.sleep(50)
+    await paint()
+    expect(await userTexts(store, id)).toEqual(['first'])
+    expect((await store.loadSession(id)).session.followup).toBe('slot text')
+    if (which === 'the same') {
+      await press('second')
+      await press('\r')
+      await waitFor(paint, () => resumed?.engine.getFollowup() === null && resumed.engine.liveTurnId() === null)
+      await Bun.sleep(20)
+      expect(await userTexts(store, id)).toEqual(['first', 'second', 'slot text'])
+    }
+    await resumed?.engine.close()
+  }, {
+    stream,
+    onRuntimeChanged(next) {
+      // The resumed engine gets its own provider client.
+      next.provider.stream = stream
+      resumed = next
+      return true
+    },
+  })
+})
+
+test('Esc between a turn and its follow-up cancels the follow-up', async () => {
+  let requests = 0
+  await withApp(async ({ engine, store, press, paint }) => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    let parked = false
+    const listPendingAsks = store.listPendingAsks.bind(store)
+    store.listPendingAsks = async (sessionId) => {
+      if (!parked && engine.liveTurnId() === null && engine.session.lastEnd !== undefined) {
+        parked = true
+        await gate
+      }
+      return listPendingAsks(sessionId)
+    }
+    await engine.setFollowup('slot text')
+    await press('first')
+    await press('\r')
+    await waitFor(paint, () => parked)
+    await press('\x1b')
+    await waitFor(paint, () => true)
+    await Bun.sleep(150)
+    release()
+    await Bun.sleep(50)
+    await paint()
+    expect(await userTexts(store, engine.session.id)).toEqual(['first'])
+    expect(engine.getFollowup()).toBeNull()
+    expect(requests).toBe(1)
+  }, {
+    async *stream() {
+      requests++
+      yield { type: 'text_delta', text: 'reply' }
       yield { type: 'stop', reason: 'end' }
     },
   })

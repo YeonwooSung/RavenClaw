@@ -140,6 +140,48 @@ describe('serve with the real engine wrapper', () => {
   })
 })
 
+describe('serve follow-up epilogue', () => {
+  test.each(['cancel', 'clear'])('/%s between a turn and its follow-up stops it', async (action) => {
+    const { call, id, live, store, userTexts, ctx } = await makeServe()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let parked = false
+    const listPendingAsks = store.listPendingAsks.bind(store)
+    store.listPendingAsks = async (sessionId) => {
+      const idle = live.engine.liveTurnId() === null
+      if (!parked && idle && live.engine.session.lastEnd !== undefined) {
+        parked = true
+        await gate
+      }
+      return listPendingAsks(sessionId)
+    }
+    await call('POST', `/v1/session/${id}/followup`, { text: 'never' })
+    await call('POST', `/v1/session/${id}/submit`, { text: 'first' })
+    await until(() => parked)
+    await call('POST', `/v1/session/${id}/${action}`)
+    release()
+    await ctx.turnFlights.get(id)
+    expect(await userTexts(id)).not.toContain('never')
+    expect(live.engine.getFollowup()).toBeNull()
+    await live.engine.close()
+  })
+
+  test('a store error while republishing parked asks is not unhandled', async () => {
+    const { call, id, live, store } = await makeServe()
+    store.listPendingAsks = async () => {
+      throw new Error('database is locked')
+    }
+    const res = await call('GET', `/v1/session/${id}/stream`)
+    expect(res.status).toBe(200)
+    await settle()
+    expect(unhandled).toEqual([])
+    await res.body?.cancel()
+    await live.engine.close()
+  })
+})
+
 describe('serve flight cleanup', () => {
   test('a failed flight rejects only its caller', async () => {
     const flights = new Map<string, Promise<unknown>>()
