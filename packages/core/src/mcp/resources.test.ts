@@ -43,4 +43,24 @@ describe('MCP resource tools', () => {
     )
     expect(body).toBe('hello resource')
   })
+
+  test('a server that fails gets its own line and does not hide the others', async () => {
+    const dead: McpTransport = {
+      async request() {
+        throw new Error('MCP server "gone" exited with code 7:\n  boom')
+      },
+      async close() {},
+    }
+    const [list] = createMcpResourceTools([
+      { name: 'gone', bridge: createMcpToolBridge(dead) },
+      { name: 'notes', bridge: createMcpToolBridge(fakeTransport()) },
+    ])
+    const ctx = { turn: {} as never, signal: new AbortController().signal, onProgress() {} }
+    expect(await list!.execute({}, ctx)).toBe(
+      'gone  failed: MCP server "gone" exited with code 7: boom\nnotes  notes  memo://notes  text/plain',
+    )
+    expect(await list!.execute({ server: 'gone' }, ctx)).toBe(
+      'gone  failed: MCP server "gone" exited with code 7: boom',
+    )
+  })
 })

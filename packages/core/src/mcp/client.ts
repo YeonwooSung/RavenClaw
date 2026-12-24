@@ -3,6 +3,7 @@ import {
   MCP_CLIENT_INFO,
   MCP_PROTOCOL_VERSION,
   MCP_STARTUP_TIMEOUT_MS,
+  McpRpcError,
   type McpElicitFn,
   type McpRequestHandler,
   type McpStdioStreams,
@@ -27,14 +28,15 @@ export function createMcpToolBridge(
   opts?: McpToolBridgeOpts,
 ): McpToolBridge {
   let initialized = false
+  let offersResources = false
   let closed = false
-  installElicitHandler(transport, opts)
+  installServerRequestHandler(transport, opts)
 
   async function ensureReady(): Promise<void> {
     if (closed) throw new Error('MCP client is closed')
     if (initialized) return
     await withTimeout('initialize', opts?.initializeTimeoutMs, async (signal) => {
-      await transport.request(
+      const result = await transport.request(
         'initialize',
         {
           protocolVersion: MCP_PROTOCOL_VERSION,
@@ -46,6 +48,7 @@ export function createMcpToolBridge(
         },
         { signal },
       )
+      offersResources = declaresResources(result)
       try {
         await transport.notify?.('notifications/initialized', {})
       } catch {
@@ -87,8 +90,10 @@ export function createMcpToolBridge(
       try {
         const raw = await transport.request('resources/list', {})
         return parseListResourcesResult(raw)
-      } catch {
-        return []
+      } catch (error) {
+        // Only a server without resources has none to list; any other failure must be seen.
+        if (error instanceof McpRpcError && (error.code === -32601 || !offersResources)) return []
+        throw error
       }
     },
     async readResource(uri) {
@@ -129,12 +134,13 @@ async function withTimeout<T>(
 
 /**
  * MCP stdio transport: newline-delimited JSON-RPC over a child's stdin and stdout.
- * `onInputError` receives stdin errors (EPIPE) so the owner can report why the server is gone and
- * call `fail`; without it the transport fails with the stdin error.
+ * `onBroken` receives why the server can no longer be used (a stdin error such as EPIPE, or a line
+ * over the limit), so the owner can name the server and call `fail`; without it the transport fails
+ * by itself.
  */
 export function createStdioMcpTransport(
   streams: McpStdioStreams,
-  opts?: { onInputError?: (error: Error) => void },
+  opts?: { onBroken?: (reason: string) => void; maxLineBytes?: number },
 ): McpStdioTransport {
   let nextId = 1
   let dead: Error | undefined
@@ -142,14 +148,19 @@ export function createStdioMcpTransport(
   let onRequest: McpRequestHandler | undefined
   const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>()
 
-  const onData = createMcpLineReader((message) => {
-    dispatchJsonRpcMessage(pending, message, (id, result, error) => {
-      const payload: Record<string, unknown> = { jsonrpc: '2.0', id }
-      if (error) payload.error = error
-      else payload.result = result
-      send(payload)
-    }, () => onRequest)
-  })
+  const maxLineBytes = opts?.maxLineBytes ?? MAX_LINE_BYTES
+  const onData = createMcpLineReader(
+    maxLineBytes,
+    (message) => {
+      dispatchJsonRpcMessage(pending, message, (id, result, error) => {
+        const payload: Record<string, unknown> = { jsonrpc: '2.0', id }
+        if (error) payload.error = error
+        else payload.result = result
+        send(payload)
+      }, () => onRequest)
+    },
+    () => broken(`sent a line over ${maxLineBytes} bytes`),
+  )
 
   function fail(error: Error): void {
     if (dead) return
@@ -160,11 +171,14 @@ export function createStdioMcpTransport(
     pending.clear()
   }
 
-  function inputError(cause: unknown): void {
+  function broken(reason: string): void {
     if (dead) return
-    const error = cause instanceof Error ? cause : new Error(String(cause))
-    if (opts?.onInputError) opts.onInputError(error)
-    else fail(new Error(`MCP server stdin failed: ${error.message}`))
+    if (opts?.onBroken) opts.onBroken(reason)
+    else fail(new Error(`MCP server ${reason}`))
+  }
+
+  function inputError(cause: unknown): void {
+    broken(`closed its input (${cause instanceof Error ? cause.message : String(cause)})`)
   }
 
   function send(payload: Record<string, unknown>): void {
@@ -239,18 +253,40 @@ function encodeMcpLine(message: unknown): string {
 }
 
 const LINE_FEED = 0x0a
+/** Far above any real message (images are base64 in the line), but a server cannot fill the memory. */
+const MAX_LINE_BYTES = 64 * 1024 * 1024
 
 /**
  * Splits stdout into lines and hands on each JSON value. Lines are cut as bytes, so a chunk may
  * end inside a multibyte character. A line that is not JSON (a stray log) is ignored.
+ * After a line over `maxBytes` the reader drops everything.
  */
-function createMcpLineReader(onMessage: (message: unknown) => void): (chunk: Buffer | string) => void {
+function createMcpLineReader(
+  maxBytes: number,
+  onMessage: (message: unknown) => void,
+  onTooLong: () => void,
+): (chunk: Buffer | string) => void {
   let partial: Buffer[] = []
+  let partialBytes = 0
+  let stopped = false
   return (chunk) => {
+    if (stopped) return
     let rest = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
-    for (let end = rest.indexOf(LINE_FEED); end >= 0; end = rest.indexOf(LINE_FEED)) {
-      const line = Buffer.concat([...partial, rest.subarray(0, end)]).toString('utf8').trim()
+    while (true) {
+      const end = rest.indexOf(LINE_FEED)
+      const piece = end < 0 ? rest : rest.subarray(0, end)
+      if (partialBytes + piece.length > maxBytes) {
+        stopped = true
+        partial = []
+        onTooLong()
+        return
+      }
+      if (piece.length > 0) partial.push(piece)
+      partialBytes += piece.length
+      if (end < 0) return
+      const line = Buffer.concat(partial).toString('utf8').trim()
       partial = []
+      partialBytes = 0
       rest = rest.subarray(end + 1)
       if (line === '') continue
       let message: unknown
@@ -262,7 +298,6 @@ function createMcpLineReader(onMessage: (message: unknown) => void): (chunk: Buf
       // Protocol 2025-03-26 requires receivers to accept JSON-RPC batches.
       for (const item of Array.isArray(message) ? message : [message]) onMessage(item)
     }
-    if (rest.length > 0) partial.push(rest)
   }
 }
 
@@ -327,9 +362,11 @@ function isJsonRpcId(id: unknown): id is number | string {
   return typeof id === 'number' || (typeof id === 'string' && id.length > 0)
 }
 
-function installElicitHandler(transport: McpTransport, opts?: McpToolBridgeOpts): void {
+/** Requests a server may send: `ping`, which every party must answer, and `elicitation/create`. */
+function installServerRequestHandler(transport: McpTransport, opts?: McpToolBridgeOpts): void {
   if (!transport.setRequestHandler) return
   transport.setRequestHandler(async (method, params) => {
+    if (method === 'ping') return {}
     if (method !== 'elicitation/create') {
       throw Object.assign(new Error('Method not found'), { code: -32601 })
     }
@@ -337,12 +374,20 @@ function installElicitHandler(transport: McpTransport, opts?: McpToolBridgeOpts)
   })
 }
 
-function jsonRpcError(error: unknown): Error {
-  if (error && typeof error === 'object' && 'message' in error) {
-    const message = (error as { message?: unknown }).message
-    if (typeof message === 'string' && message.length > 0) return new Error(message)
+export function jsonRpcError(error: unknown): McpRpcError {
+  const { message, code } = (error && typeof error === 'object' ? error : {}) as {
+    message?: unknown
+    code?: unknown
   }
-  return new Error('MCP JSON-RPC error')
+  return new McpRpcError(
+    typeof message === 'string' && message.length > 0 ? message : 'MCP JSON-RPC error',
+    typeof code === 'number' ? code : undefined,
+  )
+}
+
+function declaresResources(initializeResult: unknown): boolean {
+  const { capabilities } = (initializeResult ?? {}) as { capabilities?: { resources?: unknown } | null }
+  return capabilities?.resources !== undefined
 }
 
 function parseListToolsResult(raw: unknown): { tools: McpToolDescriptor[]; nextCursor?: string } {

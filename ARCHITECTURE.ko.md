@@ -655,10 +655,11 @@ Provider 포트는 `packages/core/src/types.ts`의 `Provider`다. `stream(req, s
 
 stdio, streamable HTTP, SSE. `config.yaml`의 `mcp.servers[]`다.
 
-- stdio 프레이밍은 MCP 표준이다. stdin/stdout 한 줄에 UTF-8 JSON-RPC 메시지 하나. JSON이 아닌 줄은 무시하고, stderr는 로그용이다. LSP식 `Content-Length` 헤더로 되돌아가는 폴백은 없다. 그것만 쓰는 서버는 표준 MCP 서버가 아니며 시간 초과된다. LSP 클라이언트는 자기 프레이밍(`packages/core/src/lsp/framing.ts`)을 유지한다.
+- stdio 프레이밍은 MCP 표준이다. stdin/stdout 한 줄에 UTF-8 JSON-RPC 메시지 하나. JSON이 아닌 줄은 무시하고, 64 MB가 넘는 줄을 보낸 서버는 끝낸다. stderr는 로그용이다. LSP식 `Content-Length` 헤더로 되돌아가는 폴백은 없다. 그것만 쓰는 서버는 표준 MCP 서버가 아니며 시간 초과된다. LSP 클라이언트는 자기 프레이밍(`packages/core/src/lsp/framing.ts`)을 유지한다.
 - 서버는 동시에 시작한다. 모든 transport에서 `initialize`(`notifications/initialized` 포함)와 `tools/list`(모든 페이지)에 각각 30초 제한이 있다. 브라우저 OAuth 로그인은 이 시간이 시작되기 전에 한다.
-- 시간 초과, 종료, 실패한 서버는 건너뛰고 프로세스를 끝낸다. 이유는 `mcpErrors`에 남고 부팅은 계속한다. `refresh()`는 dead/connecting 슬롯을 다시 시도하며 최대 2.5초 기다린다. 마지막 시도가 시간 초과된 서버는 기다리지 않는다.
-- stdio 서버는 각자 프로세스 그룹의 리더다(`packages/cli/src/mcp-process.ts`). 끝낼 때는 stdin을 닫고, 그룹 전체에 SIGTERM, SIGKILL 순으로 보낸다. 시작 후 서버가 종료되거나 출력을 닫으면 대기 중인 호출과 이후 호출은 `MCP server "<name>" exited with code N: <stderr>`로 바로 실패한다. 세션 안에서 다시 시작하지 않는다. 인용하는 서버 텍스트는 최대 500자이고, 설정의 `env`와 `headers` 값은 `[redacted]`로 바꾼다.
+- 시간 초과, 종료, 실패한 서버는 건너뛰고 프로세스를 끝낸다. 이유는 `mcpErrors`에 남고 부팅은 계속한다. `refresh()`는 시작하지 못한 서버를 모두 합쳐 3번까지 시도한다. 두 번째는 다음 refresh에서, 마지막은 60초 이상 지난 뒤다. 성공할 때까지 이유는 그대로 남는다. 최대 2.5초 기다리고, 마지막 시도가 시간 초과된 서버는 기다리지 않는다. `/resume`은 새 풀을 만들어 처음부터 다시 시작한다.
+- stdio 서버는 각자 프로세스 그룹의 리더다(`packages/cli/src/mcp-process.ts`). 끝낼 때는 stdin을 닫고, 그룹 전체에 SIGTERM, SIGKILL 순으로 보낸다. 시작 후 서버가 종료되거나 출력을 닫으면 대기 중인 호출과 이후 호출은 `MCP server "<name>" exited with code N: <stderr>`로 바로 실패한다. 슬롯은 `failed`가 된다. 모델이 의존하는 상태가 서버에 있었을 수 있으므로 자동으로 다시 시작하지 않는다. `/resume`이나 새 프로세스가 시작한다. `ListMcpResources`는 그런 서버를 `<server>  failed: <이유>` 한 줄로 보여 준다. 인용하는 서버 텍스트는 최대 500자이고, 6자 이상인 설정 비밀은 `[redacted]`로 바꾼다. `env`와 `headers` 값, `args`에서 비밀로 보이는 플래그의 값, URL 쿼리 값과 userinfo, 저장된 OAuth 토큰이다.
+- 서버가 보내는 요청 중 `ping`에는 `{}`로 답하고 `elicitation/create`는 호스트로 넘긴다. 나머지는 `Method not found`다.
 - 빌트인 이름이 충돌하면 빌트인이 이긴다.
 - `tools` / `excludeTools`로 서버 네이티브 이름을 거른다.
 - HTTP는 optional headers.

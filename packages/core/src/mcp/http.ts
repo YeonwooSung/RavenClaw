@@ -1,3 +1,4 @@
+import { jsonRpcError } from './client'
 import type { McpRequestHandler, McpTransport, McpTransportHealth } from './types'
 import { MCP_AUTH_REQUIRED } from './oauth'
 
@@ -92,7 +93,7 @@ export function createHttpMcpTransport(opts: HttpMcpTransportOpts): McpTransport
     if (parsed.id === undefined) return
     const error =
       parsed.error !== undefined
-        ? new Error(parsed.error.message || 'MCP JSON-RPC error')
+        ? jsonRpcError(parsed.error)
         : undefined
     const waiter = pending.get(parsed.id)
     if (waiter) {
@@ -223,11 +224,11 @@ export function createHttpMcpTransport(opts: HttpMcpTransportOpts): McpTransport
       const text = await res.text()
       if (!text.trim()) return waitForSse(body.id, signal)
       const json = JSON.parse(text) as JsonRpcMessage
-      if (json.error) throw new Error(json.error.message || 'MCP JSON-RPC error')
+      if (json.error) throw jsonRpcError(json.error)
       return json.result
     }
     const json = (await res.json()) as JsonRpcMessage
-    if (json.error) throw new Error(json.error.message || 'MCP JSON-RPC error')
+    if (json.error) throw jsonRpcError(json.error)
     if (health === 'connecting') health = 'ready'
     return json.result
   }
@@ -354,7 +355,7 @@ async function readSseResult(
         }
         if (parsed.id !== id && parsed.id !== undefined) return
         if (parsed.error) {
-          finish(() => reject(new Error(parsed.error?.message || 'MCP JSON-RPC error')))
+          finish(() => reject(jsonRpcError(parsed.error)))
           return
         }
         finish(() => resolve(parsed.result))

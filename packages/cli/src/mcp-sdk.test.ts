@@ -3,8 +3,15 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { McpServerConfig, Tool, ToolContext, Turn } from '@ravenclaw/core'
+import {
+  saveMcpOAuthTokens,
+  type McpServerConfig,
+  type Tool,
+  type ToolContext,
+  type Turn,
+} from '@ravenclaw/core'
 import { loadConfiguredMcpTools, type LoadedMcpTools } from './mcp'
+import { quoteForeignText } from './mcp-process'
 
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), 'fixtures')
 const sdkFixture = join(fixtures, 'mcp-sdk-server.ts')
@@ -109,6 +116,7 @@ describe('MCP stdio against the official SDK', () => {
     const big = '가'.repeat(200_000)
     expect(await call(loaded, 'sdk_echo', { text: big })).toBe(big)
 
+    expect(await call(loaded, 'sdk_ping')).toBe('pong {}')
     const pid = Number(await call(loaded, 'sdk_pid'))
     expect(alive(pid)).toBe(true)
     await loaded.close()
@@ -133,12 +141,26 @@ describe('MCP stdio against the official SDK', () => {
     const loaded = await load([sdkServer('crashy'), sdkServer('ok')])
     const pending = failure(call(loaded, 'sdk_hang'))
     const crash = failure(call(loaded, 'sdk_crash'))
-    const expected = 'MCP server "crashy" exited with code 7: crashed on purpose'
+    const expected =
+      'MCP server "crashy" exited with code 7: crashed on purpose. ' +
+      'It is not restarted automatically; /resume or starting RavenClaw again starts it.'
     expect(await crash).toBe(expected)
     expect(await pending).toBe(expected)
     const later = Date.now()
     expect(await failure(call(loaded, 'sdk_echo', { text: 'x' }))).toBe(expected)
     expect(Date.now() - later).toBeLessThan(500)
+
+    expect(loaded.slots()).toEqual([
+      { name: 'crashy', state: 'failed', error: expected },
+      { name: 'ok', state: 'ready' },
+    ])
+    expect(await call(loaded, 'ListMcpResources')).toBe(`crashy  failed: ${expected}`)
+    expect(await call(loaded, 'ListMcpResources', { server: 'ok' })).toBe('no MCP resources')
+    // Not started again, and its tools keep answering with the reason.
+    expect(await loaded.refresh()).toEqual([])
+    expect(loaded.slots()[0]?.state).toBe('failed')
+    expect(loaded.errors).toEqual([{ name: 'crashy', message: expected }])
+    expect(loaded.tools.map((row) => row.name)).toContain('sdk_crash')
   }, TIMEOUT)
 })
 
@@ -198,7 +220,7 @@ describe('MCP stdio process handling', () => {
       shServer('brief', `read a; echo '${init}'; read b; read c; echo '${list}'; exit 0`),
     ])
     expect(loaded.errors).toEqual([])
-    expect(await failure(call(loaded, 'last'))).toBe('MCP server "brief" exited with code 0')
+    expect(await failure(call(loaded, 'last'))).toStartWith('MCP server "brief" exited with code 0')
   }, TIMEOUT)
 
   test('a server that closes its output is ended instead of leaving calls pending', async () => {
@@ -224,14 +246,48 @@ describe('MCP stdio process handling', () => {
     expect(await loaded.refresh()).toEqual([])
   }, TIMEOUT)
 
-  test('refresh does not wait again for a server that timed out', async () => {
-    const loaded = await load([shServer('mute', 'exec sleep 60')], {
-      timeouts: { initializeMs: 200, stopMs: 200 },
+  test('a server that keeps timing out is tried 3 times, further apart, and keeps its error', async () => {
+    const dir = tempDir()
+    const loaded = await load([shServer('mute', `echo x >> ${dir}/starts; exec sleep 60`)], {
+      timeouts: { initializeMs: 200, stopMs: 200, retryMs: 600 },
     })
-    expect(loaded.errors).toHaveLength(1)
-    const started = Date.now()
+    const starts = () => readFileSync(`${dir}/starts`, 'utf8').trim().split('\n').length
+    const reason = [{ name: 'mute', message: 'MCP initialize timed out after 200 ms' }]
+    expect(loaded.errors).toEqual(reason)
+    const settled = () => until(() => loaded.slots()[0]?.state === 'dead')
+
+    const began = Date.now()
     await loaded.refresh()
-    expect(Date.now() - started).toBeLessThan(150)
+    expect(Date.now() - began).toBeLessThan(150)
+    expect(loaded.slots()[0]?.state).toBe('connecting')
+    expect(loaded.errors).toEqual(reason)
+    expect(await settled()).toBe(true)
+    expect(starts()).toBe(2)
+
+    await loaded.refresh()
+    expect(loaded.slots()[0]?.state).toBe('dead')
+    expect(starts()).toBe(2)
+    await Bun.sleep(650)
+    await loaded.refresh()
+    expect(await until(() => starts() === 3)).toBe(true)
+    expect(await settled()).toBe(true)
+
+    await Bun.sleep(1_300)
+    await loaded.refresh()
+    await Bun.sleep(100)
+    expect(starts()).toBe(3)
+    expect(loaded.errors).toEqual(reason)
+  }, TIMEOUT)
+
+  test('output without a newline is cut off at 64 MB and the server is ended', async () => {
+    const dir = tempDir()
+    const loaded = await load([
+      shServer('flood', `echo $$ > ${dir}/pid; head -c 70000000 /dev/zero | tr '\\0' x; exec sleep 60`),
+    ])
+    expect(loaded.errors).toEqual([
+      { name: 'flood', message: 'MCP server "flood" sent a line over 67108864 bytes' },
+    ])
+    expect(await until(() => !alive(readPid(`${dir}/pid`)))).toBe(true)
   }, TIMEOUT)
 })
 
@@ -243,6 +299,13 @@ describe('MCP over HTTP at startup', () => {
       async fetch(req) {
         if (new URL(req.url).pathname === '/mute') await new Promise((resolve) => setTimeout(resolve, 3_000))
         const token = req.headers.get('authorization') ?? ''
+        if (new URL(req.url).pathname === '/late') {
+          const body = (await req.json()) as { id?: number; method: string }
+          if (body.id === undefined) return new Response(null, { status: 202 })
+          if (body.method !== 'resources/list') {
+            return Response.json({ jsonrpc: '2.0', id: body.id, result: { tools: [], capabilities: { resources: {} } } })
+          }
+        }
         return new Response(`denied ${token} / ${token.split(' ')[1]}`, { status: 403 })
       },
     })
@@ -252,6 +315,7 @@ describe('MCP over HTTP at startup', () => {
       [
         { name: 'mute', type: 'http', url: `http://127.0.0.1:${http.port}/mute`, headers },
         { name: 'denied', type: 'http', url: `http://127.0.0.1:${http.port}/denied`, headers },
+        { name: 'late', type: 'http', url: `http://127.0.0.1:${http.port}/late`, headers },
       ],
       { timeouts: { initializeMs: 300 } },
     )
@@ -259,5 +323,49 @@ describe('MCP over HTTP at startup', () => {
       { name: 'mute', message: 'MCP initialize timed out after 300 ms' },
       { name: 'denied', message: 'denied [redacted] / [redacted]' },
     ])
+    expect(await call(loaded, 'ListMcpResources')).toBe('late  failed: denied [redacted] / [redacted]')
   }, TIMEOUT)
+})
+
+describe('quoteForeignText', () => {
+  const quote = (text: string, server: Partial<McpServerConfig>) =>
+    quoteForeignText(text, { name: 'x', ...server }, 'start')
+
+  test('removes secrets from flags, URLs and env, and leaves short and ordinary values', () => {
+    const args = [
+      '--token', 'flag-secret-1',
+      '--api-key=flag-secret-2',
+      '--apiKey', 'flag-secret-3',
+      '--header', 'Authorization: Bearer flag-secret-4',
+      '-e', 'GITHUB_TOKEN=flag-secret-5',
+      'https://user-one:pass%2Fword@host.test/mcp?key=query%2Fsecret&n=1',
+      '--root', '/srv/project',
+      '--verbose', '--no-auth', '--port=80800000',
+    ]
+    for (const secret of [1, 2, 3, 4, 5].map((n) => `flag-secret-${n}`)) {
+      expect(quote(`got ${secret}!`, { args })).toBe('got [redacted]!')
+    }
+    expect(quote('user-one pass/word pass%2Fword query/secret query%2Fsecret', { args })).toBe(
+      Array(5).fill('[redacted]').join(' '),
+    )
+    const plain = 'cannot open /srv/project on host.test port 80800000 --verbose n=1'
+    expect(quote(plain, { args, env: { A: '1', B: 'on' } })).toBe(plain)
+    expect(quote('url-secret', { url: 'https://h.test/mcp?x=url-secret' })).toBe('[redacted]')
+    expect(quote('v=secret', { env: { V: 'secret' } })).toBe('v=[redacted]')
+  })
+
+  test('removes stored OAuth tokens', () => {
+    const home = tempDir()
+    const before = process.env.RAVENCLAW_HOME
+    process.env.RAVENCLAW_HOME = home
+    try {
+      saveMcpOAuthTokens('x', { accessToken: 'access-secret', refreshToken: 'refresh-secret' }, home)
+      expect(quote('a access-secret r refresh-secret', { oauth: { clientId: 'c' } })).toBe(
+        'a [redacted] r [redacted]',
+      )
+    } finally {
+      if (before === undefined) delete process.env.RAVENCLAW_HOME
+      else process.env.RAVENCLAW_HOME = before
+    }
+  })
 })

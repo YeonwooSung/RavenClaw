@@ -52,6 +52,8 @@ export interface McpTimeouts {
   listToolsMs?: number
   /** Wait after SIGTERM before SIGKILL. */
   stopMs?: number
+  /** Wait before the last retry of a server that did not start; 60 s by default. */
+  retryMs?: number
 }
 
 export interface McpLoadOptions {
@@ -76,11 +78,14 @@ export interface McpLoadError {
   message: string
 }
 
-export type McpSlotState = 'connecting' | 'ready' | 'dead'
+/** `dead`: did not start, may be retried. `failed`: ended after it was ready, not started again. */
+export type McpSlotState = 'connecting' | 'ready' | 'dead' | 'failed'
 
 export interface McpServerSlot {
   name: string
   state: McpSlotState
+  /** Why a `failed` server ended. */
+  error?: string
 }
 
 export interface LoadedMcpTools {
@@ -101,6 +106,8 @@ interface InternalMcpSlot {
   error?: string
   /** The last attempt ran into a startup timeout: refresh retries, but does not wait for it. */
   timedOut?: boolean
+  tries: number
+  retryAt: number
   inflight?: Promise<void>
 }
 
@@ -119,6 +126,11 @@ export function spawnMcpServer(
 }
 
 const MCP_REFRESH_WAIT_MS = 2_500
+/** First start included. The second try comes with the next refresh, the last one after MCP_RETRY_MS. */
+const MCP_MAX_TRIES = 3
+const MCP_RETRY_MS = 60_000
+/** `/resume` and a new process both build a new engine, which starts every configured server. */
+const RESTART_HINT = 'It is not restarted automatically; /resume or starting RavenClaw again starts it.'
 
 function boundConnect(work: Promise<void>, ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -153,6 +165,8 @@ export async function loadConfiguredMcpTools(
     server,
     state: 'connecting',
     tools: [],
+    tries: 0,
+    retryAt: 0,
   }))
   await Promise.all(slots.map((slot) => connectSlot(slot, context)))
   const snapshot = collectMcpSnapshot(slots)
@@ -161,12 +175,20 @@ export async function loadConfiguredMcpTools(
     errors: snapshot.errors,
     bridge: snapshot.bridge,
     slots() {
-      return slots.map((slot) => ({ name: slot.server.name, state: slot.state }))
+      return slots.map((slot) => ({
+        name: slot.server.name,
+        state: slot.state,
+        ...(slot.state === 'failed' && slot.error !== undefined ? { error: slot.error } : {}),
+      }))
     },
     async refresh() {
       if (closing.signal.aborted) return []
       const before = new Set(pool.tools.map((tool) => tool.name))
-      const retry = slots.filter((slot) => slot.state === 'dead' || slot.state === 'connecting')
+      const retry = slots.filter(
+        (slot) =>
+          slot.state === 'connecting' ||
+          (slot.state === 'dead' && slot.tries < MCP_MAX_TRIES && Date.now() >= slot.retryAt),
+      )
       if (retry.length > 0) {
         try {
           await Promise.all(
@@ -212,6 +234,7 @@ async function connectSlot(
 ): Promise<void> {
   if (slot.inflight) return slot.inflight
   slot.state = 'connecting'
+  slot.tries += 1
   slot.inflight = (async () => {
     const previousClose = slot.close
     try {
@@ -229,10 +252,15 @@ async function connectSlot(
       slot.error = undefined
       slot.timedOut = false
       slot.state = 'ready'
+      loaded.onLost?.((error) => {
+        slot.state = 'failed'
+        slot.error = loadErrorMessage(error, slot.server)
+      })
     } catch (error) {
       slot.state = 'dead'
       slot.error = loadErrorMessage(error, slot.server)
       slot.timedOut = error instanceof McpTimeoutError
+      slot.retryAt = slot.tries === 1 ? 0 : Date.now() + (context.timeouts.retryMs ?? MCP_RETRY_MS)
       slot.tools = []
       slot.bridge = undefined
       slot.close = previousClose
@@ -252,10 +280,12 @@ function collectMcpSnapshot(slots: InternalMcpSlot[]): {
   const errors: McpLoadError[] = []
   const hosts: Array<{ name: string; bridge: McpToolBridge }> = []
   for (const slot of slots) {
-    if (slot.state === 'ready') {
+    // A failed server keeps its tools: calling them gives the reason.
+    if (slot.state === 'ready' || slot.state === 'failed') {
       tools.push(...slot.tools)
-      if (slot.bridge) hosts.push({ name: slot.server.name, bridge: slot.bridge })
-    } else if (slot.state === 'dead' && slot.error !== undefined) {
+      if (slot.bridge) hosts.push({ name: slot.server.name, bridge: resourceBridge(slot.bridge, slot.server) })
+    }
+    if (slot.state !== 'ready' && slot.error !== undefined) {
       errors.push({ name: slot.server.name, message: slot.error })
     }
   }
@@ -267,10 +297,28 @@ function collectMcpSnapshot(slots: InternalMcpSlot[]): {
   }
 }
 
+/** The resource tools print errors as text, so they get the same redaction as load errors. */
+function resourceBridge(bridge: McpToolBridge, server: McpServerConfig): McpToolBridge {
+  const quoted = async <T>(work: Promise<T>): Promise<T> => {
+    try {
+      return await work
+    } catch (error) {
+      throw new Error(loadErrorMessage(error, server))
+    }
+  }
+  return {
+    ...bridge,
+    listResources: () => quoted(bridge.listResources()),
+    readResource: (uri) => quoted(bridge.readResource(uri)),
+  }
+}
+
 interface ConnectedMcpServer {
   tools: Tool[]
   close: () => Promise<void>
   bridge?: McpToolBridge
+  /** Calls the listener once if the server ends without being closed, also if it already has. */
+  onLost?: (listener: (error: Error) => void) => void
 }
 
 async function loadOneMcpServer(
@@ -367,13 +415,23 @@ async function loadStdioMcpServer(
   if (pgid !== undefined) context.reaper.register(pgid)
   const transport = createStdioMcpTransport(
     { stdin: child.stdin, stdout: child.stdout },
-    { onInputError: (error) => running.inputFailed(error) },
+    { onBroken: (why) => running.broken(why) },
   )
+  let started = false
+  let closed = false
+  let lost: Error | undefined
+  let lostListener: ((error: Error) => void) | undefined
   const running = watchMcpProcess(server, child, {
     // An injected spawn may return any pid, so only a child spawned here is signalled as a group.
     ownsGroup: context.spawnFn === defaultSpawn,
     ...(context.timeouts.stopMs !== undefined ? { stopMs: context.timeouts.stopMs } : {}),
-    onGone: (error) => transport.fail(error),
+    onGone: (error) => {
+      const reason = started ? new McpServerGoneError(`${error.message}. ${RESTART_HINT}`) : error
+      transport.fail(reason)
+      if (closed) return
+      lost = reason
+      lostListener?.(reason)
+    },
     // Until then the reaper still covers a host that exits during the shutdown.
     onStopped: () => {
       if (pgid !== undefined) context.reaper.unregister(pgid)
@@ -381,6 +439,7 @@ async function loadStdioMcpServer(
   })
   const bridge = createMcpToolBridge(transport, bridgeOptions(context))
   const close = async (opts?: { now?: boolean }) => {
+    closed = true
     try {
       await bridge.close()
     } catch {
@@ -391,7 +450,16 @@ async function loadStdioMcpServer(
 
   try {
     const tools = await untilClosed(loadMcpTools(bridge, mcpToolFilter(server)), context.closing)
-    return { tools, close: () => close(), bridge }
+    started = true
+    return {
+      tools,
+      close: () => close(),
+      bridge,
+      onLost(listener) {
+        if (lost) listener(lost)
+        else lostListener = listener
+      },
+    }
   } catch (error) {
     await close({ now: true })
     throw error
@@ -429,7 +497,7 @@ function mcpToolFilter(server: McpServerConfig): { tools?: string[]; excludeTool
   return filter
 }
 
-/** Shown to the user and logged. The server may have written it, so it is bounded and redacted. */
+/** Shown to the user or the model, and logged. The server may have written it, so it is bounded and redacted. */
 function loadErrorMessage(error: unknown, server: McpServerConfig): string {
   const message = error instanceof Error ? error.message : String(error)
   if (error instanceof McpServerGoneError || error instanceof McpTimeoutError) return message

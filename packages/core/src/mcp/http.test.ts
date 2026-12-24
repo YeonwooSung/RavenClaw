@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { createMcpToolBridge } from './client'
 import { createHttpMcpTransport } from './http'
 import { MCP_AUTH_REQUIRED } from './oauth'
 
@@ -28,6 +29,54 @@ describe('createHttpMcpTransport', () => {
 
     await transport.request('tools/list', {})
     expect(calls[1]?.headers['mcp-session-id']).toBe('sess-1')
+  })
+
+  for (const mode of ['http', 'sse'] as const) {
+    test(`${mode} mode answers a server ping with a string id`, async () => {
+      const enc = new TextEncoder()
+      const ping = enc.encode('data: {"jsonrpc":"2.0","id":"p-1","method":"ping"}\n\n')
+      let answer: unknown
+      let answered: () => void = () => undefined
+      const done = new Promise<void>((resolve) => {
+        answered = resolve
+      })
+      const events = () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              controller.enqueue(ping)
+              await Promise.race([done, Bun.sleep(500)])
+              controller.enqueue(enc.encode('data: {"jsonrpc":"2.0","id":1,"result":{}}\n\n'))
+              controller.close()
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } },
+        )
+      const fetchImpl = (async (_input: unknown, init?: RequestInit) => {
+        if (init?.method === 'GET') return events()
+        const body = JSON.parse(String(init?.body)) as { id?: unknown; method?: string }
+        if (body.method === undefined) {
+          answer = body
+          answered()
+          return new Response(null, { status: 202 })
+        }
+        return mode === 'sse' ? new Response(null, { status: 202 }) : events()
+      }) as typeof fetch
+      const transport = createHttpMcpTransport({ url: 'https://example.com/mcp', fetchImpl, mode })
+      createMcpToolBridge(transport)
+      await transport.request('initialize', {})
+      expect(answer).toEqual({ jsonrpc: '2.0', id: 'p-1', result: {} })
+      await transport.close()
+    })
+  }
+
+  test('a JSON-RPC error keeps its code', async () => {
+    const transport = createHttpMcpTransport({
+      url: 'https://example.com/mcp',
+      fetchImpl: (async () =>
+        Response.json({ jsonrpc: '2.0', id: 1, error: { code: -32601, message: 'nope' } })) as unknown as typeof fetch,
+    })
+    await expect(transport.request('resources/list', {})).rejects.toMatchObject({ code: -32601, message: 'nope' })
   })
 
   test('POST SSE answers elicitation/create before the request result', async () => {

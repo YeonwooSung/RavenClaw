@@ -44,6 +44,13 @@ export interface McpTransport {
   setRequestHandler?(handler: McpRequestHandler | undefined): void
 }
 
+/** A JSON-RPC error reply: the server is reachable and refused the request. */
+export class McpRpcError extends Error {
+  constructor(message: string, readonly code?: number) {
+    super(message)
+  }
+}
+
 export interface McpStdioTransport extends McpTransport {
   /** Rejects pending and later requests with `error`, for example when the server process exits. */
   fail(error: Error): void

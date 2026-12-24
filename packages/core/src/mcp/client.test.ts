@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
 import { createMcpToolBridge, createStdioMcpTransport } from './client'
-import { MCP_CLIENT_INFO, MCP_PROTOCOL_VERSION, type McpTransport } from './types'
+import { MCP_CLIENT_INFO, MCP_PROTOCOL_VERSION, McpRpcError, type McpTransport } from './types'
 
 type Handler = (params: unknown) => unknown | Promise<unknown>
 
@@ -209,6 +209,31 @@ describe('createMcpToolBridge', () => {
     ]
     for (const [transport, message] of cases) {
       await expect(within(createMcpToolBridge(transport, opts).listTools())).rejects.toThrow(message)
+    }
+  })
+
+  test('listResources is empty only for a server that does not offer resources', async () => {
+    const rpcError = (code: number, message: string) => () => {
+      throw new McpRpcError(message, code)
+    }
+    const offering = () => ({ capabilities: { resources: {} } })
+    const cases: Array<[Record<string, Handler>, unknown[] | RegExp]> = [
+      [{ 'resources/list': rpcError(-32601, 'Method not found') }, []],
+      [{ 'resources/list': rpcError(-32603, 'no such method') }, []],
+      [{ initialize: offering, 'resources/list': rpcError(-32603, 'db down') }, /db down/],
+      [
+        {
+          'resources/list': () => {
+            throw new Error('MCP server "x" exited')
+          },
+        },
+        /MCP server "x" exited/,
+      ],
+    ]
+    for (const [handlers, expected] of cases) {
+      const listing = within(createMcpToolBridge(fakeTransport(defaultHandlers(handlers))).listResources())
+      if (expected instanceof RegExp) await expect(listing).rejects.toThrow(expected)
+      else expect(await listing).toEqual(expected as never)
     }
   })
 
@@ -470,6 +495,36 @@ describe('createStdioMcpTransport', () => {
       result: { action: 'accept', content: { ok: true } },
     })
     await transport.close()
+  })
+
+  test('answers ping with an empty result, for number and string ids', async () => {
+    const child = mockChild()
+    const transport = createStdioMcpTransport(child)
+    createMcpToolBridge(transport)
+    child.emit(line({ jsonrpc: '2.0', id: 'ping-1', method: 'ping' }))
+    child.emit(line({ jsonrpc: '2.0', id: 0, method: 'ping' }))
+    child.emit(line({ jsonrpc: '2.0', id: 5, method: 'sampling/createMessage' }))
+    expect(await waitForReply(child, 'ping-1')).toEqual({ jsonrpc: '2.0', id: 'ping-1', result: {} })
+    expect(await waitForReply(child, 0)).toEqual({ jsonrpc: '2.0', id: 0, result: {} })
+    expect(await waitForReply(child, 5)).toMatchObject({ error: { code: -32601 } })
+    await transport.close()
+  })
+
+  test('a line over the limit fails the transport, a long line under it does not', async () => {
+    const child = mockChild()
+    const transport = createStdioMcpTransport(child, { maxLineBytes: 1_000 })
+    const small = transport.request('tools/call', {})
+    const frame = line({ jsonrpc: '2.0', id: child.lastRequest().id, result: 'x'.repeat(900) })
+    child.emit(frame.slice(0, 500))
+    child.emit(frame.slice(500))
+    await expect(within(small)).resolves.toBe('x'.repeat(900))
+
+    const pending = transport.request('tools/call', {})
+    child.emit('y'.repeat(600))
+    expect(transport.health?.()).toBe('ready')
+    child.emit('y'.repeat(600))
+    await expect(within(pending)).rejects.toThrow('MCP server sent a line over 1000 bytes')
+    expect(transport.health?.()).toBe('dead')
   })
 
   test('elicitation/create without a host cancels', async () => {

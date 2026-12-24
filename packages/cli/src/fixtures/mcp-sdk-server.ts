@@ -35,6 +35,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       { name: 'sdk_pid', description: 'Process id', inputSchema: noInput },
       { name: 'sdk_hang', description: 'Never answers', inputSchema: noInput },
+      { name: 'sdk_ping', description: 'Pings the client', inputSchema: noInput },
       { name: 'sdk_crash', description: 'Ends the process', inputSchema: noInput },
     ],
   }
@@ -45,6 +46,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   if (request.params.name === 'sdk_crash') {
     console.error('crashed on purpose')
     process.exit(7)
+  }
+  if (request.params.name === 'sdk_ping') {
+    return { content: [{ type: 'text', text: `pong ${JSON.stringify(await server.ping())}` }] }
   }
   const text =
     request.params.name === 'sdk_pid' ? String(process.pid) : String(request.params.arguments?.text)

@@ -47,9 +47,13 @@ function listMcpResourcesTool(hosts: NamedMcpBridge[]): Tool<{ server?: string }
       if (selected.length === 0) return 'no matching MCP servers'
       const rows: string[] = []
       for (const host of selected) {
-        const resources = await host.bridge.listResources()
-        for (const resource of resources) {
-          rows.push(formatResourceLine(host.name, resource))
+        try {
+          for (const resource of await host.bridge.listResources()) {
+            rows.push(formatResourceLine(host.name, resource))
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          rows.push(`${host.name}  failed: ${message.replace(/\s+/g, ' ').trim()}`)
         }
       }
       return rows.length === 0 ? 'no MCP resources' : rows.join('\n')

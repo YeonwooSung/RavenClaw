@@ -1,4 +1,4 @@
-import type { McpServerConfig } from '@ravenclaw/core'
+import { loadMcpOAuthTokens, ravenclawHome, type McpServerConfig } from '@ravenclaw/core'
 import type { McpChild } from './mcp'
 import { signalProcessGroup } from './mcp-reaper'
 
@@ -10,13 +10,17 @@ const STOP_WAIT_MS = 2_000
 const STDERR_KEEP_BYTES = 8 * 1024
 const MAX_QUOTE_CHARS = 500
 const REDACTED = '[redacted]'
+/** Shorter values (`1`, `on`, `true`) are not secrets, and replacing them would garble the text. */
+const MIN_SECRET_CHARS = 6
+const SECRET_NAME =
+  /(^|[-_.])(token|secret|password|passwd|pwd|pass|passphrase|auth|authorization|credential|cookie|bearer|header|pat|(api|access|private)?[-_]?key)s?($|[-_.])/
 
 /** The message was built here from redacted parts, so it is not redacted again. */
 export class McpServerGoneError extends Error {}
 
 export interface McpProcess {
-  /** Report a stdin failure: the server can no longer be reached. */
-  inputFailed(error: Error): void
+  /** Report that the server can no longer be used, for example after a stdin error. */
+  broken(why: string): void
   /**
    * MCP stdio shutdown: close stdin, then SIGTERM, then SIGKILL, for the whole process tree.
    * `now` skips the wait between closing stdin and SIGTERM.
@@ -137,8 +141,8 @@ export function watchMcpProcess(
   child.stderr?.on('error', () => undefined)
 
   return {
-    inputFailed(error) {
-      reason ??= `closed its input (${error.message})`
+    broken(why) {
+      reason ??= why
       settleSoon()
     },
     stop,
@@ -164,17 +168,54 @@ function collectTail(limit: number): { push(chunk: Buffer | string): void; text(
   }
 }
 
-/** Server-written text for an error: configured env and header values removed, one line, bounded. */
-export function quoteForeignText(text: string, server: McpServerConfig, keep: 'start' | 'end'): string {
+/** Values from the configuration that must not appear in an error. */
+function configuredSecrets(server: McpServerConfig): string[] {
   const values = Object.values(server.env ?? {})
-  for (const header of Object.values(server.headers ?? {})) {
-    // "Bearer <token>": servers often repeat only the token.
-    values.push(header, header.trim().split(/\s+/).slice(1).join(' '))
+  // "Bearer <token>": servers often repeat only the token.
+  const addHeader = (value: string) => values.push(value, value.trim().split(/\s+/).slice(1).join(' '))
+  const addUrl = (text: string) => {
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(text) || !URL.canParse(text)) return
+    const url = new URL(text)
+    const query = url.search.slice(1).split('&').map((pair) => pair.slice(pair.indexOf('=') + 1))
+    for (const raw of [url.username, url.password, ...query]) {
+      values.push(raw)
+      try {
+        values.push(decodeURIComponent(raw.replaceAll('+', ' ')))
+      } catch {
+        // not percent-encoded
+      }
+    }
+  }
+
+  for (const header of Object.values(server.headers ?? {})) addHeader(header)
+  if (server.url !== undefined) addUrl(server.url)
+  const args = server.args ?? []
+  args.forEach((arg, index) => {
+    addUrl(arg)
+    const [, flag, inline] = /^(-{0,2}[\w.-]+)(?:=([\s\S]*))?$/.exec(arg) ?? []
+    if (flag === undefined || !isSecretName(flag)) return
+    // `--token x`, `--token=x`, `TOKEN=x`; a bare word is a name only when it starts with a dash.
+    const value = inline ?? (flag.startsWith('-') ? args[index + 1] : undefined)
+    if (value === undefined || (inline === undefined && value.startsWith('-'))) return
+    values.push(value)
+    addHeader(value.replace(/^[\w-]+:\s*/, ''))
+  })
+  if (server.oauth !== undefined) {
+    const tokens = loadMcpOAuthTokens(server.name, ravenclawHome())
+    values.push(tokens?.accessToken ?? '', tokens?.refreshToken ?? '')
   }
   // A key with several lines is also matched line by line, because output may be cut or escaped.
-  const parts = values.flatMap((value) => [value, ...value.split(/\r?\n/).filter((row) => row.length >= 8)])
-  const secrets = [...new Set(parts.map((value) => value.trim()))]
-    .filter((value) => value !== '')
+  return values.flatMap((value) => [value, ...value.split(/\r?\n/)])
+}
+
+function isSecretName(flag: string): boolean {
+  return SECRET_NAME.test(flag.replace(/^-+/, '').replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase())
+}
+
+/** Server-written text for an error: configured secrets removed, one line, bounded. */
+export function quoteForeignText(text: string, server: McpServerConfig, keep: 'start' | 'end'): string {
+  const secrets = [...new Set(configuredSecrets(server).map((value) => value.trim()))]
+    .filter((value) => value.length >= MIN_SECRET_CHARS)
     .sort((a, b) => b.length - a.length)
     .map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
   const clean = secrets.length === 0 ? text : text.replace(new RegExp(secrets.join('|'), 'g'), REDACTED)
