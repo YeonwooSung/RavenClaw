@@ -265,11 +265,50 @@ describe('the name of the output limit', () => {
 
   test('a server that refuses both names is asked twice, and the first error is reported', async () => {
     const payloads = serve(
-      rejected('max_tokens is too large: 128. The context length is 100 tokens'),
+      rejected('unknown field max_tokens, first'),
       rejected('unknown field max_completion_tokens'),
     )
-    expect(String(await failure(other()))).toContain('context length')
+    expect(String(await failure(other()))).toContain('first')
     expect(payloads).toHaveLength(2)
+  })
+
+  for (const message of [
+    'max_tokens is too large: 128. The context length is 100 tokens',
+    'max_tokens is too large: 128. This model supports at most 100 completion tokens',
+    "'max_tokens' or 'max_completion_tokens' is too large: 128. This model's maximum context length is 100 tokens",
+    'Invalid max_tokens value, the valid range of max_tokens is [1, 100]',
+    'max_tokens must be less than or equal to 100',
+    'invalid request, body: {"max_tokens":128}',
+  ]) {
+    test(`a value that is refused is not a refused name: ${message}`, async () => {
+      const payloads = serve(rejected(message), ok)
+      expect(String(await failure(other()))).toContain(message.slice(0, 20))
+      expect(payloads).toHaveLength(1)
+    })
+  }
+
+  for (const message of [
+    'Unrecognized request argument supplied: max_tokens',
+    'max_tokens: Extra inputs are not permitted',
+    '{"detail":[{"type":"extra_forbidden","loc":["body","max_tokens"],"msg":"Extra inputs are not permitted"}]}',
+    'Unknown parameter: max_tokens',
+    "Please use 'max_completion_tokens'",
+  ]) {
+    test(`the other name is tried after: ${message}`, async () => {
+      const payloads = serve(rejected(message, 422), ok)
+      await collect(other())
+      expect(names(payloads)).toEqual(['max_tokens stream_options', 'max_completion_tokens stream_options'])
+    })
+  }
+
+  test('any second refusal reports the first one', async () => {
+    const payloads = serve(rejected('Unknown parameter: max_tokens'), rejected('something else is wrong', 422), ok)
+    const provider = other()
+    expect(String(await failure(provider))).toContain('Unknown parameter: max_tokens')
+    await collect(provider)
+    expect(names(payloads)).toEqual([
+      'max_tokens stream_options', 'max_completion_tokens stream_options', 'max_tokens stream_options',
+    ])
   })
 
   test('works together with the retry without stream_options, in either order', async () => {

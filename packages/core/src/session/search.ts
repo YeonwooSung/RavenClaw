@@ -177,16 +177,18 @@ function preparedFts(db: Database): FtsStatements {
   return stmts
 }
 
+/** `isNew`: the message has no entry yet. Removing one reads the whole index, since `message_id` is not indexed. */
 export function indexMessageFts(
   db: Database,
   sessionId: string,
   message: Message,
-  blocksJson?: string,
+  blocksJson: string,
+  isNew: boolean,
 ): void {
   try {
-    const body = extractSearchText(blocksJson ?? JSON.stringify(message.blocks))
+    const body = extractSearchText(blocksJson)
     const stmts = preparedFts(db)
-    stmts.del.run(message.id)
+    if (!isNew) stmts.del.run(message.id)
     if (!body) return
     stmts.ins.run(sessionId, message.id, body)
   } catch {

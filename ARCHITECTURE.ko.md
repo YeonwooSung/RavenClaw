@@ -322,6 +322,8 @@ empty-completion ladder (`normalizeResponse`):
 | `--json-schema`인데 `StructuredOutput`이 없음 | `STRUCTURED_OUTPUT_NUDGE` | 2 |
 | verify-on-stop이고 파일이 바뀌었는데 test/lint가 없음 | `VERIFY_ON_STOP_NUDGE` | 2 |
 
+응답이 보류되면(stop reason이 `refusal` 또는 `content_filter`) 위 nudge를 하지 않는다. stop reason을 알리는 경고를 내고 평소처럼 턴을 끝낸다.
+
 같은 fingerprint의 빈 응답을 반복하면 nudge하지 않고 종료한다. persist할 내용이 없는 빈 assistant 행은 저장하지 않는다.
 
 prefix freeze: `wireToolsForTurn`이 `frozenToolNames`를 한 번 찍고 그 이름만 와이어에 올린다. `ToolCall`로 frozen 이름이나 `ToolCall`/`ToolSearch` 자신을 다시 부르는 것은 거절한다. 스킬 `allowed-tools`는 턴 스코프 allow-list다. `Skill` / `EnterPlanMode` / `ExitPlanMode` / `Agent` / `ToolCall` / `ToolSearch`는 항상 남는다.
@@ -627,7 +629,7 @@ Provider 포트는 `packages/core/src/types.ts`의 `Provider`다. `stream(req, s
 | `openai_responses` | `OpenAIResponsesProvider` | Responses API. `createProvider`가 테스트/내부용으로 만들 수 있다. `--provider` / `config.yaml` `provider:` 값은 아니다. |
 | `included` | included gateway | `included.gatewayUrl`. CLI만 |
 
-`TokenUsage.input`은 모든 provider에서 캐시된 토큰을 뺀 값이다. 프롬프트 전체 크기는 `input + cacheRead + cacheWrite`(`promptTokens`)이다. Chat Completions 요청은 `stream_options: { include_usage: true }`를 보낸다. 서버가 이 필드를 400이나 422로 거부하면 필드를 빼고 한 번 다시 보내며, 그 provider 인스턴스는 이후 이 필드를 보내지 않는다. 출력 한도는 `api.openai.com`에는 `max_completion_tokens`로, 다른 서버에는 `max_tokens`로 보낸다. 400이나 422 오류가 그 필드를 언급하면 다른 이름으로 한 번 다시 보내고, 성공하면 그 인스턴스는 그 이름을 계속 쓴다.
+`TokenUsage.input`은 모든 provider에서 캐시된 토큰을 뺀 값이다. 프롬프트 전체 크기는 `input + cacheRead + cacheWrite`(`promptTokens`)이다. Chat Completions 요청은 `stream_options: { include_usage: true }`를 보낸다. 서버가 이 필드를 400이나 422로 거부하면 필드를 빼고 한 번 다시 보내며, 그 provider 인스턴스는 이후 이 필드를 보내지 않는다. 출력 한도는 `api.openai.com`에는 `max_completion_tokens`로, 다른 서버에는 `max_tokens`로 보낸다. 400이나 422 오류가 그 필드를 모르거나 지원하지 않는다고 하거나 다른 이름을 언급하면 다른 이름으로 한 번 다시 보내고, 성공하면 그 인스턴스는 그 이름을 계속 쓴다. 값이 너무 크다는 오류에는 다시 보내지 않는다. 다시 보낸 요청도 400이나 422면 첫 오류를 알린다.
 
 `--model`과 `config.yaml`의 `model:`은 provider에 그대로 간다. 원격 카탈로그로 rewrite하지 않는다. 역할 `default` / `strong` / `fast`는 코드의 `defaultModelId`에만 있다. config 키가 아니다.
 

@@ -150,9 +150,7 @@ export async function titleCliSession(
   try {
     const resolved = await resolveSessionId(store, parsed.id)
     if (typeof resolved !== 'string') return resolved
-    const loaded = await store.loadSession(resolved)
-    const next = { ...loaded.session, title: parsed.title, updatedAt: Date.now() }
-    await store.upsertSession(next)
+    await store.updateSessionTitle(resolved, parsed.title)
     return { id: resolved, title: parsed.title }
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) }

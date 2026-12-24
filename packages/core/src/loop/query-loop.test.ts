@@ -2695,6 +2695,76 @@ describe('queryLoop via SessionEngine', () => {
     expect(assistantNudges).toHaveLength(0)
   })
 
+  test.each([['refusal', ''], ['content_filter', ''], ['content_filter', 'half an ans'], ['refusal', 'I cannot help with that.']])(
+    'a withheld reply is not asked for again: %s %p', async (reason, text) => {
+      const store = createMemoryStore()
+      const session = makeSession({ id: `sess_withheld_${reason}_${text.length}` })
+      await store.createSession(session)
+      const provider = createFakeProvider([
+        [...(text ? [{ type: 'text_delta' as const, text }] : []), { type: 'stop', reason }],
+        textThenStop('should not run'),
+      ])
+      const engine = await createSessionEngine({
+        ...engineOpts({ provider, store, session }), jsonSchema: { type: 'object' },
+      })
+      const { result, events } = await collect(engine.submitMessage('hi'))
+      expect(result).toEqual({ reason: 'completed' })
+      expect(provider.streamCount).toBe(1)
+      expect(events.filter((event) => event.type === 'status')).toEqual([
+        { type: 'status', message: `the model withheld its reply (stop reason: ${reason})`, level: 'warning' },
+      ])
+      const { messages } = await store.loadSession(session.id)
+      expect(messages.map((msg) => msg.role)).toEqual(text ? ['user', 'assistant'] : ['user'])
+    },
+  )
+
+  test('a call that throws does not stop the timeout of the calls that still run', async () => {
+    const store = createMemoryStore()
+    const session = makeSession({ id: 'sess_batch_timer' })
+    await store.createSession(session)
+    let finish = () => {}
+    const slow = { ...stubNamedTool('Slow'), execute: () => new Promise<string>((resolve) => (finish = () => resolve('ok'))) }
+    let parses = 0
+    const broken: Tool = {
+      ...stubNamedTool('Broken'),
+      // The first call is the one that puts it into a batch with the other tool.
+      parse(input) {
+        parses += 1
+        if (parses > 1) throw new Error('broken parser')
+        return { ok: true, value: input }
+      },
+    }
+    const provider = createFakeProvider([[
+      { type: 'tool_call', id: 'c1', name: 'Slow', input: {} },
+      { type: 'tool_call', id: 'c2', name: 'Broken', input: {} },
+      { type: 'stop', reason: 'tool_use' },
+    ]])
+    const engine = await createSessionEngine({ ...engineOpts({ provider, store, session }), tools: [slow, broken] })
+    const batch = new Set<unknown>()
+    const real = { set: globalThis.setTimeout, clear: globalThis.clearTimeout }
+    globalThis.setTimeout = Object.assign((...args: Parameters<typeof setTimeout>) => {
+      const timer = real.set(...args)
+      if (args[1] === 300_000) batch.add(timer)
+      return timer
+    }, real.set)
+    globalThis.clearTimeout = (timer) => {
+      batch.delete(timer)
+      real.clear(timer)
+    }
+    try {
+      const turn = collect(engine.submitMessage('go')).catch(() => undefined)
+      await Bun.sleep(30)
+      expect(batch.size).toBe(1)
+      finish()
+      await turn
+      await Bun.sleep(5)
+      expect(batch.size).toBe(0)
+    } finally {
+      globalThis.setTimeout = real.set
+      globalThis.clearTimeout = real.clear
+    }
+  })
+
   test('empty ladder allows three nudges when consecutive empties differ', async () => {
     const store = createMemoryStore()
     const session = makeSession({ id: 'sess_empty_three_diff' })

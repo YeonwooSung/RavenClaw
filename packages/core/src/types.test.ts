@@ -192,6 +192,7 @@ describe('port shapes', () => {
       async createSession() {},
       async upsertSession() {},
       async updateSessionTodos() {},
+      async updateSessionTitle() {},
       async appendStreamEvent() {
         return 0
       },

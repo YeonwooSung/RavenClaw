@@ -182,7 +182,8 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
 
   async function finishRewind(): Promise<RewindResetResult> {
     const finished = await maybeFinishRewindReset({ session, store: opts.store, messages, trust: projectTrust })
-    if (finished.ran && (!finished.ok || finished.savedRef !== undefined)) unseenRewindNotice = finished.notice
+    // Each run replaces the notice of the one before, which may have failed where this one worked.
+    if (finished.ran) unseenRewindNotice = !finished.ok || finished.savedRef !== undefined ? finished.notice : undefined
     return finished
   }
 

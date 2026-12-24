@@ -34,6 +34,11 @@ export function isTruncatedStop(reason: string | null): boolean {
   return n.includes('max_token') || n.includes('length') || n === 'max_output_tokens'
 }
 
+/** The provider or the model declined to answer. */
+export function isWithheldStop(reason: string | null): boolean {
+  return reason === 'refusal' || reason === 'content_filter'
+}
+
 const ESCALATED_OUTPUT_TOKENS = 64_000
 const ESCALATE_CONTEXT_GUARD = 1_000
 

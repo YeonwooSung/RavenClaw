@@ -810,6 +810,20 @@ describe('job rewind saves uncommitted work', () => {
       expect(git(t.wt, 'show', 'HEAD:work.txt')).toBe('precious')
     }, SLOW)
 
+    test(`${name}: a reset that failed at the start and then worked leaves no old warning`, async () => {
+      const t = jobSession()
+      t.session.job = { ...t.session.job!, pendingResetSha: t.session.job!.baseCommitSha }
+      const store = open()
+      await store.createSession(t.session)
+      const lock = lockOf(t.wt)
+      writeFileSync(lock, '')
+      const engine = await engineOf(store, t.session, [say('hi')])
+      expect(engine.session.job?.pendingResetSha).toBeDefined()
+      unlinkSync(lock)
+      expect(await submit(engine, 'go')).toEqual({ status: [], end: { reason: 'completed' } })
+      expect(engine.session.job?.pendingResetSha).toBeUndefined()
+    }, SLOW)
+
     test(`${name}: commits made between a crash and the resume are saved and named`, async () => {
       const t = jobSession()
       const store = open()

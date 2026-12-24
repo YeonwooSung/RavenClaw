@@ -141,13 +141,15 @@ export class OpenAICompatProvider implements Provider {
         return response
       }
       const refusal = await fieldRefusal(response)
+      const other = limitField === 'max_tokens' ? 'max_completion_tokens' : 'max_tokens'
       if (!omitStreamOptions && refusal.includes('stream_options')) {
         omitStreamOptions = true
-      } else if (refusal.includes(limitField)) {
-        // With both names refused, the name was not the problem and the first answer says what is.
-        if (firstRefusal) return firstRefusal
+      } else if (firstRefusal && refusal !== '') {
+        // The other name did not help, so the first answer says what the problem is.
+        return firstRefusal
+      } else if (!firstRefusal && refusesName(refusal, limitField, other)) {
         firstRefusal = response
-        limitField = limitField === 'max_tokens' ? 'max_completion_tokens' : 'max_tokens'
+        limitField = other
       } else {
         return response
       }
@@ -218,6 +220,16 @@ async function fieldRefusal(response: Response): Promise<string> {
   if (response.status !== 400 && response.status !== 422) return ''
   // A copy, since the caller reads the body for its error message.
   return response.clone().text().catch(() => '')
+}
+
+const VALUE_REFUSED =
+  /too (large|high|big|many|long)|at most|less than|no more than|exceed|above|out of range|valid range|maximum (value|context|allowed)|context length|unsupported value/i
+const NAME_REFUSED = /unsupported|not supported|unknown|unrecogni[sz]ed|not permitted|not allowed|extra_forbidden/i
+
+/** Whether the server does not know the field. A value that it finds too high would be too high under any name. */
+function refusesName(refusal: string, field: LimitField, other: LimitField): boolean {
+  if (VALUE_REFUSED.test(refusal)) return false
+  return refusal.includes(other) || (refusal.includes(field) && NAME_REFUSED.test(refusal))
 }
 
 function orcaAttributionHeaders(id: string, baseUrl: string): Record<string, string> {

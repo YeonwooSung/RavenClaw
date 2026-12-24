@@ -360,6 +360,8 @@ Builds the assistant message from pending text / thinking / tool_calls.
 | Stop hook `preventContinuation` | — | `hook_stopped` | — |
 | Stop hook message on `completed` | 1 | `stop hook; continuing` | hook message |
 
+If the reply was withheld (stop reason `refusal` or `content_filter`), none of the nudges for a truncated, empty, unstructured or unverified reply runs. A warning names the stop reason, and the turn ends as it would otherwise.
+
 Identical-fingerprint empty replies do not burn another nudge. Empty assistant rows with no persistable content are dropped (`persistAssistantOnce`).
 
 `injectMidTurnHint` (`packages/core/src/prompt/cache.ts`) only touches the end of the conversation. If the last row is a tool result it suffixes that text, unless the result would then be over the 100k budget; otherwise it appends a user row, so the request ends with the user role. It is for notices of the harness added before the next request (blocked calls, last round). Steering and queued prompts are always rows of their own after all results of the batch, so they stay when old results are cleared. The nudges in the table above go through `applyMidTurnHint`, which always appends a row, because the last tool result may have been sent already. The reply is persisted first, then the hint. The appended row is saved with `midTurn: 'hint'` on its text block (`'steer'` for `/steer` text). Marked rows do not start a turn: `/rewind` and `/retry` drop them with the prompt before them, role repair never joins them to a prompt, and `/branch` labels them `hint` or `steer`.
@@ -714,7 +716,7 @@ File history copies pre-images under `$RAVENCLAW_HOME/file-history/<sessionId>/0
 | `openai_responses` | `OpenAIResponsesProvider` | OpenAI Responses | used internally / tests |
 | `included` | `createIncludedGatewayProvider` | `included.gatewayUrl` | `RAVENCLAW_INCLUDED_TOKEN` |
 
-`TokenUsage.input` leaves out cached tokens on every provider, so the prompt size is `input + cacheRead + cacheWrite` (`promptTokens`). Chat Completions requests send `stream_options: { include_usage: true }`. If a server rejects that field with 400 or 422, the request is sent once more without it, and the provider instance stops sending it. The output limit goes out as `max_completion_tokens` to `api.openai.com` and as `max_tokens` to other servers. A 400 or 422 that names the field is retried once with the other name, which the instance keeps if the retry succeeds.
+`TokenUsage.input` leaves out cached tokens on every provider, so the prompt size is `input + cacheRead + cacheWrite` (`promptTokens`). Chat Completions requests send `stream_options: { include_usage: true }`. If a server rejects that field with 400 or 422, the request is sent once more without it, and the provider instance stops sending it. The output limit goes out as `max_completion_tokens` to `api.openai.com` and as `max_tokens` to other servers. A 400 or 422 that says the field is unknown or unsupported, or names the other field, is retried once with the other name, which the instance keeps if the retry succeeds. A value that is too high is not retried. If the retry gets a 400 or 422 too, the first error is reported.
 
 Model ids are **opaque pass-through**. RavenClaw does not rewrite them to a remote catalog and does not fetch vendor `/models` at runtime.
 

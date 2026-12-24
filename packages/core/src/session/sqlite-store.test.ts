@@ -206,6 +206,18 @@ describe('createSqliteStore', () => {
     expect(listed?.todos).toEqual([{ text: 'alpha', status: 'pending' }])
   })
 
+  test('updateSessionTitle leaves the rest of the row as another process wrote it', async () => {
+    for (const store of [openStore(), createMemoryStore()]) {
+      await store.createSession(session())
+      await store.upsertSession(session({ title: 'Old', compactGeneration: 4, todos: [{ text: 'alpha', status: 'pending' }] }))
+      await store.updateSessionTitle('s1', 'New')
+      const loaded = (await store.loadSession('s1')).session
+      expect(loaded).toMatchObject({ title: 'New', compactGeneration: 4, todos: [{ text: 'alpha', status: 'pending' }] })
+      expect(loaded.updatedAt).toBeGreaterThan(session().updatedAt)
+      await expect(store.updateSessionTitle('nope', 'New')).rejects.toThrow('session not found')
+    }
+  })
+
   test('session todos_json round-trips through create, upsert, and load', async () => {
     const store = openStore()
     await store.createSession(

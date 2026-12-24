@@ -467,6 +467,8 @@ export interface SessionStore {
   upsertSession(session: SessionRecord): Promise<void>
   /** Non-repairing session-row write. Must not load or pair messages. */
   updateSessionTodos(sessionId: string, todos: TodoItem[]): Promise<void>
+  /** Writes the title alone, since another process can have the session open. */
+  updateSessionTitle(sessionId: string, title: string): Promise<void>
   appendStreamEvent(sessionId: string, event: StreamEvent): Promise<number>
   listStreamEventsAfter(sessionId: string, afterSeq: number): Promise<SequencedStreamEvent[]>
   lastStreamSeq(sessionId: string): Promise<number>

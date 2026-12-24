@@ -1,7 +1,7 @@
 import { saveToolResults } from './save-tool-results'
 import type { Verification } from './verification'
 import { classifyToolOutcome } from './tool-outcome'
-import { isTruncatedStop, snapshotFrozenNames } from './model-executor'
+import { isTruncatedStop, isWithheldStop, snapshotFrozenNames } from './model-executor'
 export { assembleRequest, escalatedOutputTokens, streamModel } from './model-executor'
 import { resolve } from 'node:path'
 import type {
@@ -500,14 +500,22 @@ export async function* normalizeResponse(
   }
 
   if (!hasTools) {
-    if (!state.stalls?.finalRound && isTruncatedStop(state.lastStopReason) && state.outputNudges < 3) {
+    const withheld = isWithheldStop(state.lastStopReason)
+    // The same request would be withheld again.
+    const mayNudge = !withheld && !state.stalls?.finalRound
+    if (withheld) {
+      yield {
+        type: 'status', level: 'warning', message: `the model withheld its reply (stop reason: ${state.lastStopReason})`,
+      }
+    }
+    if (mayNudge && isTruncatedStop(state.lastStopReason) && state.outputNudges < 3) {
       state.outputNudges += 1
       const fail = await applyMidTurnHint(state, asst, TRUNCATION_NUDGE)
       if (fail) return { action: 'return', end: fail }
       yield { type: 'status', message: 'output truncated; continuing' }
       return { action: 'continue' }
     }
-    if (!state.stalls?.finalRound && isEmptyCompletion(state)) {
+    if (mayNudge && isEmptyCompletion(state)) {
       if (state.pendingThinking.trim() !== '' && state.thinkingNudges < 2) {
         state.thinkingNudges += 1
         const fail = await applyMidTurnHint(state, asst, THINKING_ONLY_NUDGE)
@@ -537,6 +545,7 @@ export async function* normalizeResponse(
       return { action: 'return', end }
     }
     if (
+      !withheld &&
       state.jsonSchema !== undefined &&
       takeChildOutput(state.turn.sessionId) === undefined &&
       state.schemaNudges < 2
@@ -547,7 +556,7 @@ export async function* normalizeResponse(
       yield { type: 'status', message: 'structured output required' }
       return { action: 'continue' }
     }
-    const hint = state.verifyOnStop ? state.verification.nextHint() : undefined
+    const hint = state.verifyOnStop && !withheld ? state.verification.nextHint() : undefined
     if (hint) {
       const fail = await applyMidTurnHint(state, asst, hint)
       if (fail) return { action: 'return', end: fail }
@@ -636,10 +645,9 @@ export async function* runToolRound(
     const limited = batch.length > 1 ? mergeAbortSignals(state.turn.abort.signal, BATCH_TIMEOUT_MS) : undefined
     const signal = limited?.signal ?? state.turn.abort.signal
     const live = createLiveEvents()
-    const work = Promise.all(
-      batch.map((call) => executeOneCall(state, call, box, serializedAsk, signal, live.emit)),
-    )
-    if (limited) void work.then(limited.release, limited.release)
+    const running = batch.map((call) => executeOneCall(state, call, box, serializedAsk, signal, live.emit))
+    const work = Promise.all(running)
+    if (limited) void Promise.allSettled(running).then(limited.release)
     yield* live.drain(work.then(() => undefined))
     const settled = await work
     for (const item of settled) {

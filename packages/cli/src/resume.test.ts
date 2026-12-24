@@ -324,6 +324,23 @@ describe('titleCliSession', () => {
     expect(shown.text).toContain('New name')
     expect(shown.text).not.toContain('Old')
   })
+
+  test('writes nothing but the title, since another process may have the session open', async () => {
+    const home = join(tmpdir(), `raven-title-only-${Date.now()}`)
+    mkdirSync(home, { recursive: true })
+    const store = createSqliteStore(join(home, 'state.db')) as ReturnType<typeof createSqliteStore> & { close(): void }
+    try {
+      await store.createSession(session({ id: 'titleid01234', cwd: home, title: 'Old' }))
+      const db = new Database(join(home, 'state.db'))
+      db.run(`CREATE TRIGGER only_title BEFORE UPDATE OF model, cwd, usage_json, todos_json, pending_reset_sha ON sessions
+        BEGIN SELECT RAISE(ABORT, 'wrote more than the title'); END`)
+      db.close()
+      expect(await titleCliSession('titleid01234 New', { home })).toEqual({ id: 'titleid01234', title: 'New' })
+      expect((await store.loadSession('titleid01234')).session).toMatchObject({ title: 'New', cwd: home })
+    } finally {
+      store.close()
+    }
+  })
 })
 
 describe('resolveCliSessionId', () => {

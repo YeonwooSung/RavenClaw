@@ -14,6 +14,7 @@
 - `raven rm` refuses a session that another process has open.
 - **SDK and `@ravenclaw/core` users:** `loadPermissionRules`, `persistAllowAlways`, `loadLifecycleHooks`, `loadFileHooks`, `loadLocalPlugins` and `scanTeamOnboarding` need a `trust` value, and a session without `projectTrust` counts as not trusted. Use `resolveProjectTrust(cwd)`.
 - The `raven-exec` action passes `--trust-project` and keeps `RAVENCLAW_HOME` in the runner's temporary directory instead of the checkout. It needs a `raven` newer than 0.1.33.
+- A custom `SessionStore` needs two more methods: `listBoundaries` and `updateSessionTitle`.
 
 ### Security
 - Read-only Bash commands that run without a question are checked more strictly: line breaks, `git` options that are not known to be harmless (abbreviated ones too), branch changes, and paths outside the workspace now ask.
@@ -66,10 +67,13 @@
 
 ### Fixed
 - **Your work:** `/rewind` saves uncommitted job changes and later commits under `refs/raven/rewind`, and `/undo` skips files that changed after the agent wrote them. Commits in a removed worktree are kept on a branch or under `refs/raven/saved`. No turn runs while a rewind reset is unfinished.
-- **Sessions:** reading a session no longer writes repairs to it, so a second process cannot hide the result of a running tool. A failed resume leaves the open session usable. A queued follow-up no longer runs after a cancel or in a session that was replaced.
-- **Requests:** a turn no longer fails because the last message is from the assistant. Blank text blocks and thinking blocks without a signature are not sent to Anthropic, the plan mode tools have a valid schema, and OpenAI gets `max_completion_tokens`, with a fallback for servers that know only `max_tokens`.
+- **`/rewind` after a compaction or `/clear`:** it refuses and changes nothing when the start of the last turn was summarized, when a job has commits but none is known to belong to the conversation that stays, or when the target commit is gone. Before, a job could be reset to its base commit and the whole conversation dropped. An older RavenClaw does not know the new marks: if you open the session there again, `/rewind` may pick an older target.
+- **Sessions:** reading a session no longer writes repairs to it, so a second process cannot hide the result of a running tool. A failed resume leaves the open session usable. A queued follow-up no longer runs after a cancel or in a session that was replaced. `raven title` writes only the title, so it cannot undo what another process saved. Long sessions store new messages faster.
+- **Requests:** a turn no longer fails because the last message is from the assistant. Blank text blocks and thinking blocks without a signature are not sent to Anthropic, the plan mode tools have a valid schema, and OpenAI gets `max_completion_tokens`, with a fallback for servers that know only `max_tokens`. A limit that a server finds too high is reported as such and not sent again under the other name.
 - **Tool calls:** a call with malformed arguments gets an error the model can correct. Streamed calls no longer mix names or arguments with each other.
 - **Compaction:** token usage is reported for OpenAI-style servers and decides when to compact. More "prompt is too long" errors are recognized. A prompt that the provider accepts is sent even if compaction cannot shrink it. Notes about files and skills survive a resume and a second compaction, and `/compact` does nothing when there is nothing to store.
+- **Your words in long turns:** the current request stays word for word through every compaction (up to 20,000 characters, less for small context windows), steering and queued prompts are no longer lost when old tool results are cleared, and an earlier summary is no longer cut to 800 characters. A few large tool results no longer end every turn with "prompt is too long" or `context_full`.
+- **Withheld replies:** when the model or provider refuses (`refusal`, `content_filter`), a warning names the reason and the request is not repeated.
 - **Search:** `Glob` no longer misses matches in large repositories, `Grep` globs mean the same with and without ripgrep, and partial results survive a timeout.
 - **MCP:** servers start at the same time with 30 seconds for each step. One that fails or exits is skipped or reported by name, and its processes are ended. The first start of an `npx` server can take longer than that while it downloads: run its command once by hand, or start the session again.
 - **Bash:** output that arrives after the command exits is kept.

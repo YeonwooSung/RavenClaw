@@ -353,6 +353,17 @@ export function createMemoryStore(): SessionStore {
       })
     },
 
+    async updateSessionTitle(sessionId, title) {
+      await withWrite(async () => {
+        const sess = sessions.get(sessionId)
+        if (!sess) {
+          throw new PersistError('unknown', `session not found: ${sessionId}`)
+        }
+        sess.title = title
+        sess.updatedAt = Date.now()
+      })
+    },
+
     async appendStreamEvent(sessionId, event) {
       return withWrite(async () => {
         const rows = streamEvents.get(sessionId) ?? []

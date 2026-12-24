@@ -506,6 +506,9 @@ export function createSqliteStore(dbPath: string): SessionStore {
   const updateSessionTodosSql = db.query(
     `UPDATE sessions SET todos_json = ?, updated_at = ? WHERE id = ?`,
   )
+  const updateSessionTitleSql = db.query(
+    `UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?`,
+  )
   const selectSession = db.query(`SELECT * FROM sessions WHERE id = ?`)
   const selectLatestCompactGeneration = db.query<{ generation: number | null }, [string]>(
     `SELECT MAX(generation) AS generation FROM compact_boundaries WHERE session_id = ?`,
@@ -696,7 +699,7 @@ export function createSqliteStore(dbPath: string): SessionStore {
         throw error
       }
       updateLeaf.run(message.id, sessionId)
-      indexMessageFts(db, sessionId, message, bind.$blocks_json)
+      indexMessageFts(db, sessionId, message, bind.$blocks_json, true)
     })
   }
 
@@ -800,7 +803,7 @@ export function createSqliteStore(dbPath: string): SessionStore {
       }
       const bind = messageBind(sessionId, message)
       updateMessage.run(bind)
-      indexMessageFts(db, sessionId, message, bind.$blocks_json)
+      indexMessageFts(db, sessionId, message, bind.$blocks_json, false)
       return
     }
     insertMessageRow(sessionId, message)
@@ -848,7 +851,7 @@ export function createSqliteStore(dbPath: string): SessionStore {
           insertMessage.run({ ...bind, $parent_id: parentId })
           updateLeaf.run(msg.id, sessionId)
         }
-        indexMessageFts(db, sessionId, msg, bind.$blocks_json)
+        indexMessageFts(db, sessionId, msg, bind.$blocks_json, !existing)
       }
     },
   )
@@ -931,7 +934,7 @@ export function createSqliteStore(dbPath: string): SessionStore {
           }
           throw error
         }
-        indexMessageFts(db, sessionId, message, bind.$blocks_json)
+        indexMessageFts(db, sessionId, message, bind.$blocks_json, true)
         parentId = message.id
       }
       const last = opts.inserted[opts.inserted.length - 1]
@@ -1019,6 +1022,15 @@ export function createSqliteStore(dbPath: string): SessionStore {
     async updateSessionTodos(sessionId, todos) {
       await withWrite(async () => {
         const result = updateSessionTodosSql.run(JSON.stringify(todos), Date.now(), sessionId)
+        if (result.changes === 0) {
+          throw new PersistError('unknown', `session not found: ${sessionId}`)
+        }
+      })
+    },
+
+    async updateSessionTitle(sessionId, title) {
+      await withWrite(async () => {
+        const result = updateSessionTitleSql.run(title, Date.now(), sessionId)
         if (result.changes === 0) {
           throw new PersistError('unknown', `session not found: ${sessionId}`)
         }
