@@ -307,16 +307,17 @@ async function runToolResultWriterContention(spec: EvalCase): Promise<void> {
       if (next.done) throw new Error('tool-result-writer-contention: expected a tool result')
 
       // SQLite waits synchronously, so the competing writer must be able to commit in another process.
+      // The path goes in the environment: Bun 1.1.29 drops arguments after an --eval script.
       const writer = Bun.spawn([process.execPath, '--eval', `
         import { Database } from 'bun:sqlite'
-        const db = new Database(process.argv[1])
+        const db = new Database(process.env.RAVEN_EVAL_DB, { readwrite: true, create: false })
         db.exec('BEGIN IMMEDIATE')
         db.run("UPDATE sessions SET updated_at = 2 WHERE id = 'other-session'")
         console.log('locked')
         await Bun.sleep(750)
         db.exec('COMMIT')
         db.close()
-      `, path], { stdout: 'pipe', stderr: 'inherit' })
+      `], { env: { ...process.env, RAVEN_EVAL_DB: path }, stdout: 'pipe', stderr: 'inherit' })
       try {
         const ready = await writer.stdout.getReader().read()
         if (ready.done) throw new Error('tool-result-writer-contention: competing writer did not start')
