@@ -2,16 +2,37 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { SessionJob } from '../types'
-import { shadowBranchName } from '../tools/session-worktree'
+import {
+  independentCommits,
+  shadowBranchName,
+  unreachableTips,
+  WORKTREE_ADD,
+  worktreeTips,
+  type WorktreeTips,
+} from '../tools/session-worktree'
 
 export type IsolationMode = 'none' | 'worktree'
+
+export interface ChildCommits {
+  /** Branch that holds the commits. Absent when only the kept worktree does. */
+  branch?: string
+  /** Commits since the worktree was created. */
+  count: number
+  head: string
+  /** Command that brings the commits into the caller's branch. */
+  merge: string
+}
 
 export interface WorktreeCleanupReport {
   path: string
   dirty: boolean
   pruned: boolean
-  /** Shadow branch left behind when a dirty worktree was kept. */
+  /** Shadow branch left behind: the worktree was kept, or the branch has commits. */
   leftoverBranch?: string
+  /** Committed work, one entry per line of history. */
+  commits?: ChildCommits[]
+  /** Why a clean worktree was kept. */
+  note?: string
 }
 
 export interface ChildWorktree {
@@ -49,10 +70,12 @@ export function prepareChildWorktree(
   let job: SessionJob | undefined
   let shadow: string | undefined
   let added: { ok: boolean; stdout: string }
+  const base = runGit(parentJob ? parentJob.worktreePath : toplevel, ['rev-parse', '--verify', 'HEAD^{commit}'])
+  const baseSha = base.stdout.trim()
+  if (!base.ok || baseSha === '') return fallback
   if (parentJob) {
-    const baseSha = runGit(parentJob.worktreePath, ['rev-parse', 'HEAD']).stdout.trim()
     shadow = shadowBranchName(childSessionId)
-    added = runGit(toplevel, ['worktree', 'add', '-b', shadow, worktreePath, baseSha])
+    added = runGit(toplevel, [...WORKTREE_ADD, '-b', shadow, worktreePath, baseSha])
     if (added.ok) {
       job = {
         baseBranch: parentJob.shadowBranch,
@@ -64,7 +87,7 @@ export function prepareChildWorktree(
       shadow = undefined
     }
   } else {
-    added = runGit(toplevel, ['worktree', 'add', '--detach', worktreePath])
+    added = runGit(toplevel, [...WORKTREE_ADD, '--detach', worktreePath, baseSha])
   }
   if (!added.ok) return fallback
 
@@ -72,34 +95,103 @@ export function prepareChildWorktree(
     cwd: worktreePath,
     created: true,
     ...(job !== undefined ? { job } : {}),
-    cleanup: () => {
-      if (isWorktreeDirty(worktreePath)) {
-        return {
-          path: worktreePath,
-          dirty: true,
-          pruned: false,
-          ...(shadow !== undefined ? { leftoverBranch: shadow } : {}),
-        }
-      }
-      const removed = runGit(toplevel, ['worktree', 'remove', worktreePath])
-      if (!removed.ok && !isWorktreeDirty(worktreePath)) {
-        runGit(toplevel, ['worktree', 'remove', '--force', worktreePath])
-      }
-      // Path gone after prune: status fails and must not look dirty.
-      if (existsSync(worktreePath) && isWorktreeDirty(worktreePath)) {
-        return {
-          path: worktreePath,
-          dirty: true,
-          pruned: false,
-          ...(shadow !== undefined ? { leftoverBranch: shadow } : {}),
-        }
-      }
-      if (shadow !== undefined) {
-        runGit(toplevel, ['branch', '-D', shadow])
-      }
-      return { path: worktreePath, dirty: false, pruned: true }
-    },
+    cleanup: () => cleanupChildWorktree({ toplevel, worktreePath, childSessionId, baseSha, shadow }),
   }
+}
+
+function cleanupChildWorktree(child: {
+  toplevel: string
+  worktreePath: string
+  childSessionId: string
+  baseSha: string
+  shadow: string | undefined
+}): WorktreeCleanupReport {
+  const { toplevel, worktreePath, baseSha, shadow } = child
+  const kept = (dirty: boolean, commits: ChildCommits[], note?: string): WorktreeCleanupReport => ({
+    path: worktreePath,
+    dirty,
+    pruned: false,
+    ...(shadow !== undefined ? { leftoverBranch: shadow } : {}),
+    ...(commits.length > 0 ? { commits } : {}),
+    ...(note !== undefined ? { note } : {}),
+  })
+  const uncheckable = 'could not check the worktree for commits; worktree kept'
+
+  const dirty = isWorktreeDirty(worktreePath)
+  const found = worktreeTips(worktreePath, shadow)
+  if (!found) return dirty ? kept(true, []) : kept(false, [], uncheckable)
+  if (dirty) return kept(true, describeCommits(worktreePath, found, [found.head], baseSha) ?? [])
+
+  const { ownTip } = found
+  const onlyOnShadow = ownTip === undefined ? [] : unreachableTips(worktreePath, [ownTip], baseSha, shadow)
+  if (!onlyOnShadow) return kept(false, [], uncheckable)
+  const keepShadow = ownTip !== undefined && ownTip !== baseSha && (onlyOnShadow.length > 0 || found.made.has(ownTip))
+  const lost = unreachableTips(worktreePath, found.tips, baseSha, keepShadow ? undefined : shadow)
+  if (!lost) return kept(false, [], uncheckable)
+
+  let failure: string | undefined
+  lost.forEach((sha, i) => {
+    const branch = childBranchName(child.childSessionId, i)
+    if (!runGit(toplevel, ['branch', '--no-track', branch, sha]).ok) {
+      failure ??= `could not create branch ${branch} at ${sha}; worktree kept`
+    }
+  })
+  const commits = describeCommits(worktreePath, found, lost, baseSha, keepShadow ? undefined : shadow)
+  if (failure !== undefined) return kept(false, commits ?? [], failure)
+  if (!commits) return kept(false, [], uncheckable)
+
+  // No --force: when git refuses, something is there that it would not throw away.
+  const removed = runGit(toplevel, ['worktree', 'remove', worktreePath])
+  if (!removed.ok && existsSync(worktreePath)) {
+    return kept(isWorktreeDirty(worktreePath), commits, 'git worktree remove failed; worktree kept')
+  }
+  if (shadow !== undefined && !keepShadow) runGit(toplevel, ['branch', '-D', shadow])
+  return {
+    path: worktreePath,
+    dirty: false,
+    pruned: true,
+    ...(shadow !== undefined && keepShadow ? { leftoverBranch: shadow } : {}),
+    ...(commits.length > 0 ? { commits } : {}),
+  }
+}
+
+function childBranchName(childSessionId: string, index: number): string {
+  const short = shadowBranchName(childSessionId).slice('raven/'.length)
+  return `raven/child-${short}${index === 0 ? '' : `-${index + 1}`}`
+}
+
+/** Rows for `always` plus every tip the child committed itself. Never names `doomedBranch`. Undefined on a git error. */
+function describeCommits(
+  cwd: string,
+  found: WorktreeTips,
+  always: string[],
+  baseSha: string,
+  doomedBranch?: string,
+): ChildCommits[] | undefined {
+  const own = found.tips.filter((sha) => always.includes(sha) || found.made.has(sha))
+  const tips = independentCommits(cwd, own)
+  if (!tips) return undefined
+  const current = runGit(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout.trim()
+  const rows: ChildCommits[] = []
+  for (const head of tips) {
+    const counted = runGit(cwd, ['rev-list', '--count', head, '--not', baseSha, '--'])
+    const refs = runGit(cwd, [
+      'for-each-ref', `--contains=${head}`, '--format=%(objectname)%09%(refname:short)', 'refs/heads', 'refs/remotes', 'refs/tags',
+    ])
+    if (!counted.ok || !refs.ok) return undefined
+    const count = Number(counted.stdout.trim())
+    if (count === 0) continue
+    const holders = refs.stdout.split('\n').filter((line) => line !== '').map((line) => line.split('\t'))
+      .filter((row) => row[1] !== doomedBranch)
+    const names = holders.map((row) => row[1])
+    const branch = names.find((name) => name === current)
+      ?? holders.find((row) => row[0] === head)?.[1]
+      ?? names[0]
+    // Branch names may hold shell characters; the SHA never does.
+    const target = branch !== undefined && /^\w[\w./-]*$/.test(branch) ? branch : head
+    rows.push({ ...(branch !== undefined ? { branch } : {}), count, head, merge: `git merge ${target}` })
+  }
+  return rows
 }
 
 export function isWorktreeDirty(cwd: string): boolean {

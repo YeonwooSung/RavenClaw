@@ -419,7 +419,7 @@ CLI `createRootTools` (`packages/cli/src/engine.ts`)가 실제로 조립하는 �
 | `SessionSearch` | FTS5 |
 | `Memory` | leftover-ask. SDK에 있다. docker(+image)이고 파일이 `turn.cwd` 안이면 WorkspaceFs exec (`stat`/`readFile`, `mkdir`, `tee`+stdin); 실패는 `Memory failed:`(호스트 `writeFileSync` 없음). `projectCwd`가 cwd 밖인 docker는 `Memory failed: outside workspace`, exec 없음. omit/local/이미지 없는 docker는 호스트 `node:fs`(`projectCwd` 사이드카 포함). 턴 abort는 `AbortError` / `ABORTED_TEXT`. FileHistory snapshot 없음 |
 | `LSP` | hover/definition/references/implementation/typeDefinition/diagnostic. `.ravenclaw/lsp.json`이 있을 때만 `isEnabled` |
-| `EnterWorktree` `ExitWorktree` | 세션 git worktree. cwd는 persist. dirty worktree는 **report-only**. `remove`는 dirty면 `discard_changes` 없이는 실패하고, 강제 삭제하지 않는다 |
+| `EnterWorktree` `ExitWorktree` | 세션 git worktree. cwd는 persist. dirty worktree는 **report-only**. `remove`는 dirty이거나, 다른 브랜치·원격 브랜치·태그에 없는 커밋이 있거나(job auto-commit 포함, 메시지에 커밋을 표시), 그 확인이 실패하면 `discard_changes` 없이는 실패하고, 강제 삭제하지 않는다 |
 | `CronCreate` `CronList` `CronDelete` `CronSetEnabled` | 루트만. 자식에게는 nesting deny |
 | `EnterPlanMode` `ExitPlanMode` | `.ravenclaw/plan.md` |
 | `Agent` | `createSessionTools`가 루트 뒤에 붙인다 |
@@ -456,7 +456,7 @@ CLI `createRootTools` (`packages/cli/src/engine.ts`)가 실제로 조립하는 �
 
 디스크 에이전트는 `<project>/.ravenclaw/agents/*.md`와 `~/.ravenclaw/agents`다(`packages/core/src/agent/load.ts`). frontmatter `name`이 id이고, `allowed-tools`(없으면 `Read, Grep, Glob`), 본문이 `systemPrompt`다. 선택 frontmatter `model`과 `maxRounds`(양의 정수)를 받으며, `maxRounds`가 없으면 자식은 `childMaxRounds` 상한까지 돈다. 같은 id면 빌트인이 이긴다. `--agent <id>`는 세션을 그 정의의 툴로 시작한다.
 
-`Agent` 입력은 `prompt`가 필수다. `agents[]`로 병렬, `run_in_background`, `isolation: worktree`를 지원한다. `createAgentTool`은 `packages/core/src/orchestration/agent-tool.ts`에 있고 `tools/agent.ts`는 re-export shim이다. `agents[]`는 공유 동시성 예산(아래 Spawn graph) 안에서 자식을 병렬로 돌리며 백그라운드로 보낼 수 없다. worktree(`prepareChildWorktree`, `packages/core/src/orchestration/worktree.ts`)는 `.ravenclaw/worktrees/<childSessionId>`에 detached로 만든다. cleanup이 dirty를 보면 경로를 남기고 `dirty: true`만 보고한다. 자식 결과는 32k자로 자른다. 자식 라운드 수는 `min(childMaxRounds, definition.maxRounds)`다. config `childMaxRounds`(기본 30)가 상한이고, 카탈로그나 디스크 정의의 `maxRounds`가 더 낮으면 그 값을 쓴다.
+`Agent` 입력은 `prompt`가 필수다. `agents[]`로 병렬, `run_in_background`, `isolation: worktree`를 지원한다. `createAgentTool`은 `packages/core/src/orchestration/agent-tool.ts`에 있고 `tools/agent.ts`는 re-export shim이다. `agents[]`는 공유 동시성 예산(아래 Spawn graph) 안에서 자식을 병렬로 돌리며 백그라운드로 보낼 수 없다. worktree(`prepareChildWorktree`, `packages/core/src/orchestration/worktree.ts`)는 `.ravenclaw/worktrees/<childSessionId>`에 detached로 만든다. cleanup이 dirty를 보면 경로를 남기고 `dirty: true`로 보고한다. clean이면 제거하되 커밋을 먼저 보존한다. 생성 시 기록한 base 커밋 이후의 커밋 중 어떤 브랜치·원격 브랜치·태그에도 없는 것(detached HEAD에 두고 떠난 커밋 포함)은 `raven/child-<짧은 세션 id>` 브랜치(추가 갈래는 `-2`, `-3`)로 남기고, 쌓인 자식의 shadow 브랜치는 자체 커밋이 없을 때만 삭제한다. 보고의 `commits`에 `branch`, `count`, `head`, `merge` 명령을 담는다. git 확인이 실패하거나 브랜치를 만들 수 없으면 worktree를 남기고 `note`에 이유를 적는다. 자식 결과는 32k자로 자른다. 자식 라운드 수는 `min(childMaxRounds, definition.maxRounds)`다. config `childMaxRounds`(기본 30)가 상한이고, 카탈로그나 디스크 정의의 `maxRounds`가 더 낮으면 그 값을 쓴다.
 
 자식 모델: `resolveChildModel` = `definition.model ?? turn.specialistModel ?? opts.specialistModel ?? turn.model` (included는 부모 모델로 고정). `specialistModel`은 `config.specialistModel`에서 `createAgentTool` opts로 들어온다(`CompactPolicy`가 아니다). `opts.modelResolver`가 있으면 자식의 provider와 profile은 모두 `resolve(childModel)`에서 온다. `ok:false`면 자식 세션을 만들기 전에 `Agent failed: <error>`를 반환한다. 없으면 자식은 부모 provider를 유지하고 `resolveProfile`을 쓴다.
 

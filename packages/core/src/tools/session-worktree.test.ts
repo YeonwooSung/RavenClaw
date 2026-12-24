@@ -4,13 +4,18 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createMemoryStore } from '../session/memory-store'
-import type { SessionRecord } from '../types'
+import { maybeCommitJob } from '../session/job'
+import type { SessionJob, SessionRecord } from '../types'
 import {
   enterSessionWorktree,
   exitSessionWorktree,
   getSessionWorktree,
 } from './session-worktree'
-import { GIT_WORKTREE_TEST_TIMEOUT_MS, initWorktreeTestRepo } from './worktree.test-helper'
+import {
+  GIT_WORKTREE_TEST_TIMEOUT_MS,
+  initWorktreeTestRepo,
+  worktreeTestCommitArgs,
+} from './worktree.test-helper'
 
 const tempDirs: string[] = []
 const sessionIds: string[] = []
@@ -62,6 +67,26 @@ function sessionRecord(id: string, cwd: string): SessionRecord {
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     funding: 'byok',
   }
+}
+
+function run(cwd: string, ...args: string[]): string {
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8' })
+  expect(result.status).toBe(0)
+  return result.stdout.trim()
+}
+
+function commit(cwd: string, subject: string): string {
+  run(cwd, ...worktreeTestCommitArgs('--allow-empty', '-m', subject))
+  return run(cwd, 'rev-parse', 'HEAD')
+}
+
+function enterRepo(): { cwd: string; sessionId: string; worktree: string; shadow: string; job?: SessionJob } {
+  const cwd = tempDir('ravenclaw-swt-commits-')
+  initWorktreeTestRepo(cwd)
+  const sessionId = nextSession()
+  const entered = enterSessionWorktree(sessionId, cwd, 'work')
+  expect(entered.ok).toBe(true)
+  return { cwd, sessionId, worktree: entered.cwd, shadow: entered.job?.shadowBranch ?? '', job: entered.job }
 }
 
 describe('session worktree map', () => {
@@ -189,5 +214,92 @@ describe('session worktree map', () => {
     const forced = exitSessionWorktree(sessionId, 'remove', true)
     expect(forced.ok).toBe(true)
     expect(existsSync(entered.cwd)).toBe(false)
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('remove refuses commits only the shadow branch holds, names them, and discard removes', () => {
+    const { cwd, sessionId, worktree, shadow } = enterRepo()
+    commit(worktree, 'first change')
+    const head = commit(worktree, 'second change')
+    const blocked = exitSessionWorktree(sessionId, 'remove')
+    expect(blocked.ok).toBe(false)
+    expect(blocked.cwd).toBe(worktree)
+    expect(blocked.error).toContain('2 commits')
+    expect(blocked.error).toContain(`${head.slice(0, 7)}`)
+    expect(blocked.error).toContain('first change')
+    expect(blocked.error).toContain('second change')
+    expect(blocked.error).toContain('discard_changes')
+    expect(existsSync(worktree)).toBe(true)
+    expect(run(cwd, 'rev-parse', shadow)).toBe(head)
+    expect(getSessionWorktree(sessionId)).toBeDefined()
+
+    expect(exitSessionWorktree(sessionId, 'remove', true).ok).toBe(true)
+    expect(existsSync(worktree)).toBe(false)
+    expect(run(cwd, 'branch', '--list', shadow)).toBe('')
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('remove proceeds once the commits are merged into the base branch', () => {
+    const { cwd, sessionId, worktree, shadow } = enterRepo()
+    commit(worktree, 'merged change')
+    run(cwd, 'merge', '--ff-only', shadow)
+    expect(exitSessionWorktree(sessionId, 'remove').ok).toBe(true)
+    expect(existsSync(worktree)).toBe(false)
+    expect(run(cwd, 'branch', '--list', shadow)).toBe('')
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('remove refuses commits left behind on a detached HEAD', () => {
+    const { sessionId, worktree, shadow } = enterRepo()
+    run(worktree, 'checkout', '-q', '--detach')
+    commit(worktree, 'stray change')
+    run(worktree, 'checkout', '-q', shadow)
+    const blocked = exitSessionWorktree(sessionId, 'remove')
+    expect(blocked.ok).toBe(false)
+    expect(blocked.error).toContain('stray change')
+    expect(existsSync(worktree)).toBe(true)
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('remove refuses shadow commits after switching to another branch', () => {
+    const { cwd, sessionId, worktree, shadow } = enterRepo()
+    const head = commit(worktree, 'on shadow')
+    run(worktree, 'checkout', '-q', '-b', 'other', 'HEAD~1')
+    const blocked = exitSessionWorktree(sessionId, 'remove')
+    expect(blocked.ok).toBe(false)
+    expect(blocked.error).toContain('on shadow')
+    expect(run(cwd, 'rev-parse', shadow)).toBe(head)
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('remove allows an amend or rebase whose result is merged', () => {
+    const { cwd, sessionId, worktree, shadow } = enterRepo()
+    commit(worktree, 'draft one')
+    commit(worktree, 'draft two')
+    run(worktree, ...worktreeTestCommitArgs('--amend', '--allow-empty', '-m', 'final two'))
+    commit(cwd, 'base moved')
+    const base = run(cwd, 'rev-parse', 'HEAD')
+    run(worktree, '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+      '-c', 'commit.gpgsign=false', 'rebase', '-q', base)
+    run(cwd, 'merge', '--ff-only', shadow)
+    expect(exitSessionWorktree(sessionId, 'remove')).toEqual({ ok: true, cwd })
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('remove refuses when the commit check fails', () => {
+    const { sessionId, worktree } = enterRepo()
+    rmSync(run(worktree, 'rev-parse', '--path-format=absolute', '--git-path', 'logs/HEAD'))
+    const blocked = exitSessionWorktree(sessionId, 'remove')
+    expect(blocked.ok).toBe(false)
+    expect(blocked.error).toContain('could not check')
+    expect(existsSync(worktree)).toBe(true)
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('remove refuses jobAutoCommit commits', () => {
+    const entry = enterRepo()
+    const { sessionId, worktree } = entry
+    writeFileSync(join(worktree, 'auto.txt'), 'x\n')
+    run(worktree, 'config', 'user.email', 'test@example.com')
+    run(worktree, 'config', 'user.name', 'Test')
+    run(worktree, 'config', 'commit.gpgsign', 'false')
+    expect(entry.job && maybeCommitJob({ job: entry.job, turnId: 'turn_auto' }).committed).toBe(true)
+    const blocked = exitSessionWorktree(sessionId, 'remove')
+    expect(blocked.ok).toBe(false)
+    expect(blocked.error).toContain('1 commit ')
+    expect(existsSync(worktree)).toBe(true)
   }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 })

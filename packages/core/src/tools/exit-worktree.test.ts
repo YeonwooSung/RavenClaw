@@ -9,7 +9,11 @@ import { decidePermission } from '../permissions/pipeline'
 import { enterWorktreeTool } from './enter-worktree'
 import { exitWorktreeTool } from './exit-worktree'
 import { exitSessionWorktree } from './session-worktree'
-import { GIT_WORKTREE_TEST_TIMEOUT_MS, initWorktreeTestRepo } from './worktree.test-helper'
+import {
+  GIT_WORKTREE_TEST_TIMEOUT_MS,
+  initWorktreeTestRepo,
+  worktreeTestCommitArgs,
+} from './worktree.test-helper'
 
 const emptyRules = { session: [], user: [], project: [] }
 const tempDirs: string[] = []
@@ -170,6 +174,25 @@ describe('ExitWorktree', () => {
     )
     expect(forced.toLowerCase()).not.toMatch(/fail|error|deny/)
     expect(ctx.turn.cwd).toBe(root)
+    expect(existsSync(worktree)).toBe(false)
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
+  test('remove of a worktree with unmerged commits fails unless discard_changes is set', async () => {
+    const root = fixtureRoot()
+    initWorktreeTestRepo(root)
+    const ctx = makeCtx(root)
+    await enterWorktreeTool.execute({ name: 'committed' }, ctx)
+    const worktree = ctx.turn.cwd
+    const made = spawnSync('git', worktreeTestCommitArgs('--allow-empty', '-m', 'keep me'), { cwd: worktree })
+    expect(made.status).toBe(0)
+    const blocked = await exitWorktreeTool.execute({ action: 'remove' }, ctx)
+    expect(blocked).toMatch(/^ExitWorktree failed: worktree has 1 commit .*keep me/)
+    expect(blocked).toContain('discard_changes')
+    expect(ctx.turn.cwd).toBe(worktree)
+    expect(existsSync(worktree)).toBe(true)
+
+    const forced = await exitWorktreeTool.execute({ action: 'remove', discard_changes: true }, ctx)
+    expect(forced).toBe('Left worktree (removed)')
     expect(existsSync(worktree)).toBe(false)
   }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 

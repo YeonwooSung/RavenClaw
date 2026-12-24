@@ -2301,6 +2301,44 @@ describe('createAgentTool', () => {
     expect(existsSync(join(parsed.worktree.path, 'scratch.txt'))).toBe(true)
   }, GIT_WORKTREE_TEST_TIMEOUT_MS)
 
+  test('isolation worktree reports commits with branch, count, head and merge command', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'ravenclaw-agent-wt-commit-'))
+    tempDirs.push(cwd)
+    initWorktreeTestRepo(cwd)
+    const store = createMemoryStore()
+    const session = makeSession({ cwd })
+    await store.createSession(session)
+    let head = ''
+    const writer: Tool = {
+      ...stubTool('Write'),
+      async execute(_input, ctx) {
+        const at = { cwd: ctx.turn.cwd, encoding: 'utf8' as const }
+        spawnSync('git', worktreeTestCommitArgs('--allow-empty', '-m', 'child work'), at)
+        head = spawnSync('git', ['rev-parse', 'HEAD'], at).stdout.trim()
+        return 'committed'
+      },
+    }
+    const { tool } = createTestAgent({
+      store,
+      provider: createFakeProvider([
+        toolThenStop('w1', 'Write', { path: 'x', content: 'x' }),
+        textThenStop('commit-ok'),
+      ]),
+      tools: parentPool().map((item) => (item.name === 'Write' ? writer : item)),
+    })
+    const result = await tool.execute(
+      { prompt: 'commit', isolation: 'worktree' },
+      makeCtx(makeTurn(session, { cwd })),
+    )
+    const child = (await store.listSessions({ parentSessionId: session.id }))[0]
+    const branch = `raven/child-${child!.id.slice(0, 8)}`
+    const parsed = JSON.parse(result.trim().split('\n').at(-1) ?? '')
+    expect(parsed.worktree.pruned).toBe(true)
+    expect(parsed.worktree.commits).toEqual([{ branch, count: 1, head, merge: `git merge ${branch}` }])
+    const tip = spawnSync('git', ['rev-parse', branch], { cwd, encoding: 'utf8' }).stdout.trim()
+    expect(tip).toBe(head)
+  }, GIT_WORKTREE_TEST_TIMEOUT_MS)
+
   test('isolation none does not append a worktree line', async () => {
     const store = createMemoryStore()
     const session = makeSession()

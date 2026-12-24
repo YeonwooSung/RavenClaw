@@ -20,7 +20,7 @@ const inputSchema = {
 export const exitWorktreeTool: Tool<ExitWorktreeInput, string> = {
   name: 'ExitWorktree',
   description:
-    'Leave the session git worktree and restore the original cwd. action keep leaves the worktree on disk; remove deletes it. remove of a dirty worktree fails unless discard_changes is true. No-op if this session is not in a worktree.',
+    'Leave the session git worktree and restore the original cwd. action keep leaves the worktree on disk; remove deletes it. remove fails unless discard_changes is true when the worktree is dirty or has commits that no other branch holds. No-op if this session is not in a worktree.',
   inputSchema,
   parse(input: unknown) {
     return parseWithSchema<ExitWorktreeInput>(inputSchema, input)
