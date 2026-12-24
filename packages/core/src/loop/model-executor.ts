@@ -360,6 +360,7 @@ async function* reactiveCompact(
       generation: state.turn.compactGeneration,
       summary,
       cwd: state.turn.projectCwd ?? state.turn.cwd,
+      readCwd: state.turn.cwd,
       ...(state.todos !== undefined ? { todos: state.todos } : {}),
     })
     state.turn.messages = result.messages

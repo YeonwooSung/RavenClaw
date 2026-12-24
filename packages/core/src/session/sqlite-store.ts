@@ -20,7 +20,8 @@ import type {
 } from '../types'
 import { clipAgentMailBody } from '../tasks/mailbox'
 import { isIncompleteResult } from '../loop/pairing'
-import { addedTailResults, repairRoleAlternation } from '../loop/repair'
+import { addedTailResults, isRestoredNotes, repairRoleAlternation } from '../loop/repair'
+import { withoutNotesNodes } from './branch-nodes'
 import { parseTodoItems, type TodoItem } from '../tools/todo'
 import { applyMigrations } from './schema'
 import {
@@ -177,7 +178,8 @@ function throwIfCompactMovesBranch(
 ): void {
   const byId = new Map(rows.map((row) => [row.id, row]))
   for (const row of rows) {
-    if (row.active !== 1 || pathIds.has(row.id)) continue
+    // Notes left aside by /branch are not a branch; what someone wrote after them is.
+    if (row.active !== 1 || pathIds.has(row.id) || isRestoredNotes(messageFromRow(row))) continue
     const seen = new Set<string>()
     let id: string | null = row.id
     while (id !== null) {
@@ -1118,10 +1120,9 @@ export function createSqliteStore(dbPath: string): SessionStore {
           if (a.id > b.id) return 1
           return 0
         })
-        return rows.map((item) => ({
-          message: messageFromRow(item),
-          parentId: item.parent_id,
-        }))
+        return withoutNotesNodes(
+          rows.map((item) => ({ message: messageFromRow(item), parentId: item.parent_id })),
+        )
       } catch (error) {
         throw toPersistError(error)
       }

@@ -64,6 +64,11 @@ export async function consumeSubmitDeltas(
   text: string,
   onDelta: (text: string) => Promise<void>,
 ): Promise<void> {
+  let shown = ''
+  const forward = async (delta: string) => {
+    shown = `${shown}${delta}`.slice(-2)
+    await onDelta(delta)
+  }
   const gen = session.submitMessage({ text, turnPolicy: 'queue' })
   while (true) {
     const next = await gen.next()
@@ -71,12 +76,12 @@ export async function consumeSubmitDeltas(
     const event = next.value
     if (!isRecord(event)) continue
     if (event.type === 'status' && event.level === 'warning' && typeof event.message === 'string') {
-      await onDelta(`${event.message}\n\n`)
+      await forward(`${shown === '' || shown === '\n\n' ? '' : '\n\n'}${event.message}\n\n`)
       continue
     }
     if (event.type !== 'text_delta') continue
     if (typeof event.text !== 'string' || event.text === '') continue
-    await onDelta(event.text)
+    await forward(event.text)
   }
 }
 

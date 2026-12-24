@@ -1,9 +1,9 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { buildPostCompactMessages, isRestoredNotes, selectProtectedTail } from '../loop/repair'
-import { midTurnRow } from '../prompt/cache'
 import { planFilePath } from '../tools/plan-file'
 import { loadTodos, type TodoItem } from '../tools/todo'
-import type { CompactPolicy, Message, ModelProfile, Provider, SessionStore } from '../types'
+import type { CompactPolicy, Message, ModelProfile, NoteSource, Provider, SessionStore, UserOrToolBlock } from '../types'
 import { compactSummary, mechanicalSummary } from './summarize'
 
 const DEFAULT_TOOL_RESULT_CAP = 100_000
@@ -77,8 +77,9 @@ export function applyToolResultBudget(
 }
 
 export function microcompact(messages: Message[], protectN: number): Message[] {
-  const tail = selectProtectedTail(messages, protectN)
-  const cut = messages.length - tail.length
+  // As in a compaction, the notes row takes no place in the tail.
+  const [first] = selectProtectedTail(messages.filter((msg) => !isRestoredNotes(msg)), protectN)
+  const cut = first ? messages.indexOf(first) : messages.length
   return messages.map((msg, index) => {
     if (index >= cut || msg.role !== 'tool') return msg
     const name = toolNameOf(messages, msg.toolUseId)
@@ -87,81 +88,115 @@ export function microcompact(messages: Message[], protectN: number): Message[] {
   })
 }
 
+interface RestoredNote {
+  text: string
+  source?: NoteSource
+}
+
+const NOTE_SEPARATOR = '\n\n'
+
+function unchangedSinceRead(source: Extract<NoteSource, { kind: 'file' }>): boolean {
+  try {
+    return source.mtimeMs !== undefined && statSync(source.path).mtimeMs === source.mtimeMs
+  } catch {
+    return false
+  }
+}
+
+/** The file and skill notes of an earlier compaction, without files that changed since they were read. */
+function carriedNotes(messages: Message[]): RestoredNote[] {
+  const row = messages.findLast(isRestoredNotes)
+  if (row?.role !== 'user') return []
+  return row.blocks.flatMap((block, index) => {
+    if (block.type !== 'text' || !block.source) return []
+    const { source } = block
+    if (source.kind === 'file' && !unchangedSinceRead(source)) return []
+    return [{ text: index === 0 ? block.text : block.text.slice(NOTE_SEPARATOR.length), source }]
+  })
+}
+
+function capNotes(notes: RestoredNote[], maxCharsPerItem: number, maxCharsTotal: number): RestoredNote[] {
+  // The caps only shorten texts and cut the list at its end.
+  return applyRestoreCaps(notes.map((note) => note.text), maxCharsPerItem, maxCharsTotal)
+    .map((text, index) => ({ ...notes[index], text }))
+}
+
+function skillKey(input: unknown): string {
+  const name = stringField(input, 'name') ?? 'skill'
+  const path = stringField(input, 'path')
+  return path ? `${name}/${path}` : name
+}
+
 function collectRestoredNotes(
   messages: Message[],
   tailIds: Set<string>,
   compact: CompactPolicy,
   cwd?: string,
   todos?: TodoItem[],
-): string[] {
-  const tailPaths = new Set<string>()
-  const tailSkills = new Set<string>()
+  readCwd = cwd,
+): RestoredNote[] {
+  const absolute = (path: string) => (readCwd ? resolve(readCwd, path) : path)
+  const results = new Map(messages.flatMap((msg) => (msg.role === 'tool' ? [[msg.toolUseId, msg] as const] : [])))
+  const seenFiles = new Set<string>()
+  const seenSkills = new Set<string>()
+  // Anything the tail still shows needs no note.
   for (const msg of messages) {
     if (!tailIds.has(msg.id) || msg.role !== 'assistant') continue
     for (const block of msg.blocks) {
       if (block.type !== 'tool_use') continue
       if (block.name === 'Read') {
         const path = stringField(block.input, 'path')
-        if (path) tailPaths.add(path)
+        if (path) seenFiles.add(results.get(block.id)?.externalReadPath ?? absolute(path))
       }
-      if (block.name === 'Skill') {
-        const name = stringField(block.input, 'name')
-        if (name) tailSkills.add(name)
-      }
+      if (block.name === 'Skill') seenSkills.add(skillKey(block.input))
     }
   }
 
-  const files: string[] = []
-  const seenFiles = new Set<string>()
-  const skills: string[] = []
-  const seenSkills = new Set<string>()
+  const files: RestoredNote[] = []
+  const skills: RestoredNote[] = []
 
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]
     if (msg?.role !== 'assistant') continue
     for (const block of msg.blocks) {
       if (block.type !== 'tool_use') continue
+      const result = results.get(block.id)
       if (block.name === 'Read') {
         const path = stringField(block.input, 'path')
-        if (!path || seenFiles.has(path) || tailPaths.has(path)) continue
-        const result = messages.find(
-          (row) => row.role === 'tool' && row.toolUseId === block.id,
-        )
-        if (!result) continue
+        if (!path || !result) continue
+        const target = result.externalReadPath ?? absolute(path)
+        if (seenFiles.has(target)) continue
         const body = textOf(result)
         if (!body || body.startsWith('[cleared ')) continue
-        seenFiles.add(path)
-        files.push(`File ${path}:\n${body}`)
+        seenFiles.add(target)
+        files.push({
+          text: `File ${path}:\n${body}`,
+          source: { kind: 'file', path: target, ...(result.readMtimeMs !== undefined ? { mtimeMs: result.readMtimeMs } : {}) },
+        })
       } else if (block.name === 'Skill') {
-        const name = stringField(block.input, 'name') ?? 'skill'
-        if (seenSkills.has(name) || tailSkills.has(name)) continue
-        const body = stringField(block.input, 'body')
-        const result = messages.find(
-          (row) => row.role === 'tool' && row.toolUseId === block.id,
-        )
-        const text = body ?? (result ? textOf(result) : '')
+        const name = skillKey(block.input)
+        if (seenSkills.has(name)) continue
+        const text = stringField(block.input, 'body') ?? (result ? textOf(result) : '')
         if (!text || text.startsWith('[cleared ')) continue
         seenSkills.add(name)
-        skills.push(`Skill ${name}:\n${text}`)
+        skills.push({ text: `Skill ${name}:\n${text}`, source: { kind: 'skill', name } })
       }
     }
   }
 
-  const restoredFiles = applyRestoreCaps(
-    files.slice(0, compact.keepRecentFiles),
-    compact.maxCharsPerRestoredFile,
-    compact.maxCharsRestoredFilesTotal,
-  )
-  const restoredSkills = applyRestoreCaps(
-    skills,
-    compact.maxCharsPerRestoredSkill,
-    compact.maxCharsRestoredSkillsTotal,
-  )
+  for (const note of carriedNotes(messages)) {
+    if (note.source?.kind === 'file' && !seenFiles.has(note.source.path)) {
+      seenFiles.add(note.source.path)
+      files.push(note)
+    }
+    if (note.source?.kind === 'skill' && !seenSkills.has(note.source.name)) skills.push(note)
+  }
+
   return [
-    ...restoredFiles,
-    ...restoredSkills,
-    ...collectPlanNote(cwd, compact, seenFiles, tailPaths),
-    ...collectTodoNote(todos, cwd),
+    ...capNotes(files.slice(0, compact.keepRecentFiles), compact.maxCharsPerRestoredFile, compact.maxCharsRestoredFilesTotal),
+    ...capNotes(skills, compact.maxCharsPerRestoredSkill, compact.maxCharsRestoredSkillsTotal),
+    ...collectPlanNote(cwd, compact, seenFiles).map((text) => ({ text })),
+    ...collectTodoNote(todos, cwd).map((text) => ({ text })),
   ]
 }
 
@@ -176,14 +211,11 @@ function collectPlanNote(
   cwd: string | undefined,
   compact: CompactPolicy,
   seenFiles: Set<string>,
-  tailPaths: Set<string>,
 ): string[] {
   if (!cwd) return []
   const relative = '.ravenclaw/plan.md'
   const path = planFilePath(cwd)
-  if (seenFiles.has(relative) || seenFiles.has(path) || tailPaths.has(relative) || tailPaths.has(path)) {
-    return []
-  }
+  if (seenFiles.has(path)) return []
   try {
     if (!existsSync(path)) return []
     const body = readFileSync(path, 'utf8')
@@ -204,9 +236,25 @@ export function compactFailureNotice(error: unknown): string {
   return `compaction failed: ${(text.trim().split('\n')[0] || 'unknown error').slice(0, 300)}`
 }
 
-function restoredNotesRow(notes: string[]): Extract<Message, { role: 'user' }> {
-  const text = notes.join('\n\n')
-  return { ...midTurnRow(text, 'hint'), blocks: [{ type: 'text', text, midTurn: 'hint', restored: true }] }
+/** One block per note, so that the next compaction can keep some of them. */
+function restoredNotesRow(notes: RestoredNote[]): Extract<Message, { role: 'user' }> {
+  const blocks = notes.map((note, index): UserOrToolBlock => ({
+    type: 'text',
+    text: index === 0 ? note.text : `${NOTE_SEPARATOR}${note.text}`,
+    midTurn: 'hint',
+    restored: true,
+    ...(note.source ? { source: note.source } : {}),
+  }))
+  return { id: crypto.randomUUID(), role: 'user', blocks, createdAt: Date.now() }
+}
+
+/** Leaves out todos and plan, which every compaction only writes again. */
+export function withoutRewrittenNotes(messages: Message[]): Message[] {
+  return messages.flatMap((msg) => {
+    if (msg.role !== 'user' || !isRestoredNotes(msg)) return [msg]
+    const blocks = msg.blocks.filter((block) => block.type === 'text' && block.source !== undefined)
+    return blocks.length > 0 ? [{ ...msg, blocks }] : []
+  })
 }
 
 /** True when the last tool calls still wait for a result, which has to be stored right after them. */
@@ -265,6 +313,8 @@ export async function runAutocompact(opts: {
   provider?: Provider
   signal?: AbortSignal
   cwd?: string
+  /** What the paths of Read calls are relative to. Defaults to `cwd`. */
+  readCwd?: string
   todos?: TodoItem[]
 }): Promise<{ messages: Message[]; generation: number; inactivatedIds: string[] }> {
   const { middle, tail, staleNotes } = await selectCompactSpan({
@@ -281,6 +331,7 @@ export async function runAutocompact(opts: {
     opts.compact,
     opts.cwd,
     opts.todos,
+    opts.readCwd,
   )
   const built = buildPostCompactMessages(summary, tail)
   const generation = opts.generation + 1

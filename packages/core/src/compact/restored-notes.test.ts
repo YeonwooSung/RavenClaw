@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { maybeCompact, type LoopState } from '../loop/phases'
@@ -7,7 +7,8 @@ import { midTurnKind } from '../loop/repair'
 import { createSessionEngine } from '../loop/session-engine'
 import { Verification } from '../loop/verification'
 import { createMemoryStore } from '../session/memory-store'
-import { createSqliteStore } from '../session/sqlite-store'
+import { rebuildMessagesFts } from '../session/search'
+import { createSqliteStore, sqliteStoreDatabase } from '../session/sqlite-store'
 import type {
   CompactPolicy,
   Message,
@@ -160,9 +161,89 @@ for (const [name, open] of stores) {
         'user: ask 2', 'assistant: reply 2', 'user: ask 3', 'assistant: reply 3', `hint: ${NOTES}`,
       ])
       expect(await t.stored()).toEqual(live)
-      expect(noteCount((await t.store.listBranchNodes('s1')).map((node) => node.message))).toBe(1)
       live = await t.compact(live, 4, [])
       expect(noteCount(live)).toBe(0)
+      expect(await t.stored()).toEqual(live)
+    })
+
+    test('file and skill text survives compactions that follow each other', async () => {
+      const cwd = temp()
+      const read = (n: number, path: string): Message[] => {
+        const callId = `r${n}`
+        return [
+          { id: `ra${n}`, role: 'assistant', blocks: [{ type: 'tool_use', id: callId, name: 'Read', input: { path } }], createdAt: 1 },
+          {
+            id: `rt${n}`, role: 'tool', toolUseId: callId, ok: true, createdAt: 1,
+            blocks: [{ type: 'text', text: `${path} v${n}` }], readMtimeMs: statSync(join(cwd, path)).mtimeMs,
+          },
+        ]
+      }
+      const skill = (n: number, name: string): Message[] => [
+        { id: `sa${n}`, role: 'assistant', blocks: [{ type: 'tool_use', id: `s${n}`, name: 'Skill', input: { name } }], createdAt: 1 },
+        { id: `st${n}`, role: 'tool', toolUseId: `s${n}`, ok: true, blocks: [{ type: 'text', text: `${name} body ${n}` }], createdAt: 1 },
+      ]
+      for (const path of ['a.ts', 'b.ts', 'c.ts']) writeFileSync(join(cwd, path), path)
+      const first = [
+        say('u0', 'user', 'go'), ...read(1, 'a.ts'), ...read(2, 'b.ts'), ...read(3, 'c.ts'), ...skill(1, 'deploy'),
+        ...skill(2, 'lint'), ...chat(1),
+      ]
+      const store = open()
+      await store.createSession(sessionOf())
+      await save(store, first)
+      let generation = 0
+      const compact = async (messages: Message[], over: Partial<CompactPolicy> = {}) => {
+        const out = await runAutocompact({
+          messages, compact: { ...policy(2), ...over }, model, store, sessionId: 's1', generation, summary: 'SUMMARY', cwd, todos,
+        })
+        generation = out.generation
+        expect(await store.loadMessages!('s1')).toEqual(out.messages)
+        return out.messages
+      }
+      const all = 'File c.ts:\nc.ts v3\n\nFile b.ts:\nb.ts v2\n\nFile a.ts:\na.ts v1\n\nSkill lint:\nlint body 2\n\nSkill deploy:\ndeploy body 1'
+      let live = await compact(first)
+      expect(textOf(live.at(-1))).toBe(`${all}\n\n${NOTES}`)
+      for (let i = 0; i < 3; i++) live = await compact(live)
+      expect(textOf(live.at(-1))).toBe(`${all}\n\n${NOTES}`)
+
+      // a.ts was edited, by whatever means; b.ts was read again and is still in the conversation.
+      utimesSync(join(cwd, 'a.ts'), 1, 1)
+      const again = [say('u5', 'user', 'again'), ...read(4, 'b.ts'), ...skill(3, 'lint')]
+      await save(store, again)
+      live = await compact([...live, ...again], { protectLastMessages: 5 })
+      expect(textOf(live.at(-1))).toBe(`File c.ts:\nc.ts v3\n\nSkill deploy:\ndeploy body 1\n\n${NOTES}`)
+      // The new Read leaves the conversation and comes before the older text.
+      await save(store, chat(6))
+      live = await compact([...live, ...chat(6)], { keepRecentFiles: 1 })
+      expect(textOf(live.at(-1))).toBe(
+        `File b.ts:\nb.ts v4\n\nSkill lint:\nlint body 3\n\nSkill deploy:\ndeploy body 1\n\n${NOTES}`,
+      )
+      live = await compact(live, { maxCharsPerRestoredFile: 8, maxCharsRestoredSkillsTotal: 13 })
+      expect(textOf(live.at(-1))).toBe(`File b.t\n\nSkill lint:\nl\n\n${NOTES}`)
+    })
+
+    test('notes stay out of search and of the branch tree, and do not block a compaction', async () => {
+      const t = await start([...chat(1), ...chat(2)])
+      let live = [...chat(1), ...chat(2)]
+      for (let n = 3; n < 7; n++) {
+        live = await t.compact(live, 2)
+        await save(t.store, chat(n))
+        live = [...live, ...chat(n)]
+      }
+      const nodes = await t.store.listBranchNodes('s1')
+      expect(noteCount(nodes.map((node) => node.message))).toBe(0)
+      const shown = new Set(nodes.map((node) => node.message.id))
+      expect(nodes.filter((node) => node.parentId !== null && !shown.has(node.parentId))).toEqual([])
+      const db = sqliteStoreDatabase(t.store)
+      if (db) {
+        expect(t.store.search?.('ship')).toEqual([])
+        rebuildMessagesFts(db)
+        expect(t.store.search?.('ship')).toEqual([])
+        expect(t.store.search?.('reply')?.length).toBeGreaterThan(0)
+      }
+      // Going back to the reply before the notes leaves them aside, which is not a branch.
+      live = await t.compact(live, 4)
+      live = await t.store.branchAt('s1', 'a6')
+      live = await t.compact(live, 2)
       expect(await t.stored()).toEqual(live)
     })
 

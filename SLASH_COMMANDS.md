@@ -497,7 +497,7 @@ Related: `/undo` (files only), `/retry` (rewind then composer or resubmit), `/jo
 - **Kind:** shared
 - **When:** a numberless `/branch` lists immediately and does not call `branchAt`. A numbered move calls `engine.branchAt` only when the slash accepts that number
 
-`/branch` lists `loadMessages` (the current leaf path). The leaf line starts with `* `. Other active tips follow a line whose text is `other`. That `other` line is omitted when the path is empty. Path and tips both empty: `nothing to branch`. Anything other than empty or a positive integer notices `usage: /branch [n]`. Missing store methods notice `branch unavailable`. Rows added while a turn ran are labelled `hint` (written by RavenClaw) or `steer` (from `/steer`) instead of `user`.
+`/branch` lists `loadMessages` (the current leaf path) without the notes a compaction restored. The leaf line starts with `* `. Other active tips follow a line whose text is `other`. That `other` line is omitted when the path is empty. Path and tips both empty: `nothing to branch`. Anything other than empty or a positive integer notices `usage: /branch [n]`. Missing store methods notice `branch unavailable`. Rows added while a turn ran are labelled `hint` (written by RavenClaw) or `steer` (from `/steer`) instead of `user`.
 
 | Pick | Passed to `branchAt` |
 |---|---|

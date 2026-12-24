@@ -396,6 +396,24 @@ describe('maybeCompact', () => {
     expect(results).toEqual([[1, 'continue'], [1, 'continue'], [1, 'continue'], [0, 'continue']])
   })
 
+  test('without usage, a compaction that frees less than its notes take still lets the turn go on', async () => {
+    const note = `Todos:\n- [pending] ${'n'.repeat(800)}`
+    const notes: Message = {
+      id: 'n0', role: 'user', createdAt: 3, blocks: [{ type: 'text', text: note, midTurn: 'hint', restored: true }],
+    }
+    const state = await makeState({
+      messages: [user('u0', 'old', 1), asstText('a0', 'y'.repeat(400), 2), notes, user('u1', over, 4), asstText('a1', 'ok', 5)],
+    })
+    state.todos = [{ id: 't', status: 'pending', text: 'n'.repeat(800) }]
+    const before = estimateTokens(state.turn.messages)
+    const { events, result } = await drain(state)
+    expect(events.map((event) => event.type)).toEqual(['compact'])
+    expect(estimateTokens(state.turn.messages)).toBeLessThan(before)
+    expect(result).toEqual({ action: 'continue' })
+    // It still counts as a failure, or one would run every round.
+    expect(state.compactFailures).toBe(1)
+  })
+
   const usageOf = (input: number) => ({ input, output: 0, cacheRead: 0, cacheWrite: 0 })
 
   test('a prompt measured at the hard limit is still sent when it cannot shrink', async () => {

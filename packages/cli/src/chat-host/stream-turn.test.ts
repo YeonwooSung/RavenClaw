@@ -101,6 +101,21 @@ describe('streamChatTurn', () => {
     expect(transport.edits.at(-1)?.text).toContain('not run')
   })
 
+  test('a warning after the answer starts a paragraph of its own', async () => {
+    const warning = { type: 'status', message: 'compaction failed: disk full', level: 'warning' }
+    const cases: Array<[unknown[], string]> = [
+      [[{ type: 'text_delta', text: 'reply' }, warning, warning], 'reply\n\ncompaction failed: disk full\n\ncompaction failed: disk full\n\n'],
+      [[warning, { type: 'text_delta', text: 'reply' }], 'compaction failed: disk full\n\nreply'],
+    ]
+    for (const [events, expected] of cases) {
+      const seen: string[] = []
+      await consumeSubmitDeltas(
+        { async *submitMessage() { yield* events; return { reason: 'completed' } } }, 'q', async (delta) => { seen.push(delta) },
+      )
+      expect(seen.join('')).toBe(expected)
+    }
+  })
+
   test('ignores non-text_delta events', async () => {
     const transport = recordingTransport()
     await streamChatTurn({

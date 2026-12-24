@@ -224,6 +224,7 @@ export function createAcpServer(opts: AcpServerOptions): AcpServer {
     }
     const gen = engine.submitMessage(input)
     let end: unknown
+    let shown = ''
     while (true) {
       let next: IteratorResult<unknown, unknown>
       try {
@@ -258,7 +259,8 @@ export function createAcpServer(opts: AcpServerOptions): AcpServer {
         }
         continue
       }
-      const update = toSessionUpdate(event)
+      const update = toSessionUpdate(event, shown)
+      if (update?.sessionUpdate === 'agent_message_chunk') shown = `${shown}${update.content.text}`.slice(-2)
       if (update) emit(parsed.sessionId, update)
     }
     if (expiredSessions.has(parsed.sessionId)) {

@@ -550,13 +550,13 @@ TUI 트랜스크립트 창은 `TRANSCRIPT_WINDOW = 200`이다. compact의 `prote
 - `protectLastMessages: 20`
 - 복원 파일 5개 / 파일당 5k / 합 50k
 - 복원 스킬 파일당 5k / 합 25k
-- 연속 실패 3회면 compact를 멈추고, hard limit에 이르면 한 번만 더 시도한다. 대화를 줄이지 못한 압축도 실패로 센다(교체한 노트는 줄어든 양에 넣지 않는다)
+- 연속 실패 3회면 compact를 멈추고, hard limit에 이르면 한 번만 더 시도한다. 대화를 줄이지 못한 압축도 실패로 센다(다시 쓰기만 하는 할 일·계획 노트는 줄어든 양에 넣지 않는다. 턴을 계속할지는 전체 크기로 판단한다)
 - config의 `compact.llmSummarize` 기본은 true. 코드 default policy의 `llmSummarize`는 false이고, CLI가 config로 덮어쓴다
 - cache expiry 1시간, 최소 2k 토큰이면 compact
 
 라운드 전 `maybeCompact`는 먼저 tool-result budget과 microcompact(`Read`/`Grep`/`Glob`/`Bash`/`Agent` 결과를 stub)를 한다. 그래도 임계를 넘으면 중간을 요약하고 `runAutocompact`가 요약을 남긴 꼬리 앞에 잇는다. 옛 행은 active로 남지만 현재 경로에서 빠진다. 요약은 user 행으로 맨 앞에 들어가고, 남긴 꼬리가 user 행으로 시작하면 짧은 assistant 행이 뒤따른다. `/compact`는 `compactNow`로 같은 경로를 탄다. `liveTurn !== null`이면 한 슬롯 플래그만 세우고, `liveTurn`이 null이 된 뒤에 돌린다 (라이브 transcript를 splice하지 않음).
 
-할 일, 계획, 최근 파일, 스킬은 맨 끝에 user 행 하나로 복원한다(`midTurn: 'hint'`, `restored: true`). 이 행은 splice 다음에 따로 저장한다. 저장에 실패하거나 결과를 기다리는 tool 호출이 있으면 노트 없이 압축만 유지한다. 다음 압축은 옛 노트 행을 경로에서 빼고(`dropIds`) 새로 쓴다. 꼬리는 `selectCompactSpan`이 고르며, 스토어의 현재 경로에 있는 행에서 시작한다. 그래서 저장된 적 없는 행 때문에 splice가 실패하지 않는다.
+할 일, 계획, 최근 파일, 스킬은 맨 끝에 user 행 하나로 복원한다(`midTurn: 'hint'`, `restored: true`). 이 행은 splice 다음에 따로 저장한다. 저장에 실패하거나 결과를 기다리는 tool 호출이 있으면 노트 없이 압축만 유지한다. 다음 압축은 옛 노트 행을 경로에서 빼고(`dropIds`) 새로 쓴다. 파일과 스킬 노트는 같은 한도 안에서 이어 간다. 단, 남은 대화에 같은 대상의 더 새로운 Read나 Skill이 있거나, 파일의 mtime이 Read 때와 다르면(기록이 없어도) 버린다. 검색과 `listBranchNodes`는 이 행을 제외한다. 꼬리는 `selectCompactSpan`이 고르며, 스토어의 현재 경로에 있는 행에서 시작한다. 그래서 저장된 적 없는 행 때문에 splice가 실패하지 않는다.
 
 `maybeCompact`를 멈춘 오류는 `level: 'warning'`인 `status` 이벤트로 알린다. 같은 메시지는 턴마다 한 번만 낸다. 턴 도중 큐에 넣은 `/compact`가 실패하면 턴이 끝난 뒤 같은 방식으로 알리고, 턴의 종료 이유는 바뀌지 않는다.
 

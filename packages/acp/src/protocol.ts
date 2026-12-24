@@ -459,7 +459,8 @@ function toolResultId(event: Record<string, unknown>): string | undefined {
   return undefined
 }
 
-export function toSessionUpdate(event: unknown): SessionUpdate | undefined {
+/** `shown` is the end of the text already sent for this prompt, which a warning is set apart from. */
+export function toSessionUpdate(event: unknown, shown = ''): SessionUpdate | undefined {
   if (!event || typeof event !== 'object') return undefined
   const e = event as Record<string, unknown> & Partial<StreamEvent>
   switch (e.type) {
@@ -474,7 +475,7 @@ export function toSessionUpdate(event: unknown): SessionUpdate | undefined {
       if (e.level !== 'warning' || typeof e.message !== 'string') return undefined
       return {
         sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: `${e.message}\n\n` },
+        content: { type: 'text', text: `${shown === '' || shown.endsWith('\n\n') ? '' : '\n\n'}${e.message}\n\n` },
       }
     }
     case 'tool_call': {

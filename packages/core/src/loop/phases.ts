@@ -21,7 +21,7 @@ import { getLastRequestAt } from '../compact/last-request'
 import { promptTokens } from '../cost/tracker'
 import { compactThreshold, hardLimit, shouldAutocompact } from '../compact/policy'
 import { takeChildOutput } from '../tools/set-output'
-import { applyToolResultBudget, compactFailureNotice, microcompact, runAutocompact, selectCompactSpan } from '../compact/prune'
+import { applyToolResultBudget, compactFailureNotice, microcompact, runAutocompact, selectCompactSpan, withoutRewrittenNotes } from '../compact/prune'
 import { compactSummary } from '../compact/summarize'
 import { decidePermission, verifyExternalFileApproval } from '../permissions/pipeline'
 import { isMutatingTool } from '../permissions/modes'
@@ -52,7 +52,7 @@ import {
   resolveToolAlias,
   unknownToolText,
 } from './pairing'
-import { isRestoredNotes, repairRoleAlternation } from './repair'
+import { repairRoleAlternation } from './repair'
 import { loadNearestSubdirAgents } from '../prompt/subdir-agents'
 import { injectMidTurnHint } from '../prompt/cache'
 import type { ResearchToolResult } from '../research/types'
@@ -303,9 +303,10 @@ export async function* maybeCompact(
   const afterCheap = compactDecision(state)
   if (afterCheap === 'skip') return { action: 'continue' }
 
-  // Old notes do not count as freed: they are only exchanged for new ones. Counting them would make every
-  // compaction look useful, and one would run each round.
-  const before = estimateTokens(state.turn.messages.filter((msg) => !isRestoredNotes(msg)))
+  const before = estimateTokens(state.turn.messages)
+  // Whether a compaction was useful is judged without the notes it only writes again. Counting those as freed
+  // would make every compaction look useful, and one would run each round.
+  const usefulBelow = estimateTokens(withoutRewrittenNotes(state.turn.messages))
   const measured = freshAnchor(state) !== undefined
   // Called when compaction cannot make the transcript smaller. A provider that reports usage can still accept a
   // request at the hard limit, and if it refuses, the overflow recovery can cut more. An estimate has to decide here.
@@ -343,16 +344,17 @@ export async function* maybeCompact(
       generation: state.turn.compactGeneration,
       summary,
       cwd: state.turn.projectCwd ?? state.turn.cwd,
+      readCwd: state.turn.cwd,
       ...(state.todos !== undefined ? { todos: state.todos } : {}),
     })
     state.turn.messages = result.messages
     forgetReadsNotInTail(state.turn, result.messages)
     state.turn.compactGeneration = result.generation
-    const smaller = estimateTokens(result.messages) < before
-    state.compactFailures = smaller ? 0 : state.compactFailures + 1
+    const after = estimateTokens(result.messages)
+    state.compactFailures = after < usefulBelow ? 0 : state.compactFailures + 1
     state.compactBoundaryId = result.messages.at(-1)?.id
     yield { type: 'compact', summary, generation: result.generation }
-    return smaller ? { action: 'continue' } : withoutReduction()
+    return after < before ? { action: 'continue' } : withoutReduction()
   } catch (error) {
     state.compactFailures += 1
     const message = compactFailureNotice(error)

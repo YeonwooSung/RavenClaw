@@ -95,6 +95,8 @@ export function extractSearchText(blocksJson: string): string {
     return ''
   }
   if (!Array.isArray(blocks)) return ''
+  // Notes a compaction restored repeat text that is indexed where it came from.
+  if ((blocks[0] as { restored?: unknown } | undefined)?.restored === true) return ''
   const parts: string[] = []
   for (const block of blocks) {
     if (!block || typeof block !== 'object') continue

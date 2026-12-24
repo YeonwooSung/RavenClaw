@@ -825,6 +825,18 @@ describe('dispatchSharedSlash', () => {
     expect(ids).toEqual(['hint'])
   })
 
+  test('/branch leaves out the notes a compaction restored', async () => {
+    const path: Message[] = [
+      ...branchPath,
+      { id: 'notes', role: 'user', blocks: [{ type: 'text', text: 'Todos', midTurn: 'hint', restored: true }], createdAt: 9 },
+    ]
+    const { host, ids } = branchHarness({ path, nodes: branchNodes })
+    await dispatchSharedSlash(cmd('branch'), host)
+    expect(host.notices.join()).not.toContain('Todos')
+    expect(host.notices.join()).toContain('* 3 user  three')
+    expect(ids).toEqual([])
+  })
+
   test('/branch with no number lists the path and stays handled', async () => {
     const { host, ids, branched, counts } = branchHarness()
     const notice = formatBranchNotice(branchPath, [branchOld])

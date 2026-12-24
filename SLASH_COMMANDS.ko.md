@@ -319,6 +319,7 @@ Esc로 취소한다. OpenTUI에서는 `/theme`가 현재 테마와 선택지를 
 - 번호 없는 `/branch`는 `loadMessages`로 현재 잎 경로를 목록한다. `branchAt`을 부르지 않는다. 잎 줄은 `* `로 시작한다. 다른 active tip은 글자가 `other`인 줄 다음에 온다. 경로가 비면 `other` 줄은 없다. 경로와 tip이 둘 다 없으면 `nothing to branch`
 - 빈 값이 아니고 양의 정수가 아니면 `usage: /branch [n]`. store 메서드가 없으면 `branch unavailable`
 - 현재 경로의 user 번호는 이전 path id를 넘긴다. user 번호 1은 `already at the start`
+- 압축이 복원한 노트 행은 목록에서 뺀다
 - 턴 도중에 추가된 행은 `user` 대신 `hint`(RavenClaw가 씀) 또는 `steer`(`/steer`)로 표시한다
 - 경로의 assistant, tool, `hint`, `steer`는 그 id를 넘긴다. other tip 번호는 그 tip id를 넘기고, 부모는 넘기지 않는다
 - 범위를 넘으면 `no message <n>`. 고른 id가 이미 잎이면 `already at this point`

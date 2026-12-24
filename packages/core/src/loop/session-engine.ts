@@ -675,6 +675,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
       sessionId: session.id,
       generation: liveTurn?.compactGeneration ?? session.compactGeneration,
       cwd: liveTurn?.projectCwd ?? liveTurn?.cwd ?? session.cwd,
+      readCwd: liveTurn?.cwd ?? session.cwd,
       ...(todos !== undefined ? { todos } : {}),
       ...(opts.compact.llmSummarize
         ? {

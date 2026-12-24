@@ -112,9 +112,14 @@ export type ContentBlock =
  */
 export type MidTurnKind = 'hint' | 'steer'
 
+/** Where a restored note came from. `mtimeMs` is the file's at the time of the Read. */
+export type NoteSource =
+  | { kind: 'file'; path: string; mtimeMs?: number }
+  | { kind: 'skill'; name: string }
+
 export type UserOrToolBlock =
-  /** `restored`: the notes a compaction added. The next compaction replaces them. */
-  | { type: 'text'; text: string; midTurn?: MidTurnKind; restored?: true }
+  /** `restored`: a note a compaction added. The next compaction replaces the row, and keeps what `source` allows. */
+  | { type: 'text'; text: string; midTurn?: MidTurnKind; restored?: true; source?: NoteSource }
   | { type: 'image'; mediaType: string; data: string }
 
 export type Message =
@@ -465,7 +470,8 @@ export interface SessionStore {
   /** Every active message id in the session. Order is not significant. */
   listActiveMessageIds(sessionId: string): Promise<string[]>
   /**
-   * Active messages and their parents, ordered by createdAt then id.
+   * Active messages and their parents, ordered by createdAt then id. Leaves out the notes
+   * compactions restored; a row after one names the row before it as its parent.
    * Does not attach parentId to the message, and does not write the leaf or active.
    */
   listBranchNodes(sessionId: string): Promise<SessionBranchNode[]>

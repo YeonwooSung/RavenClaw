@@ -14,7 +14,8 @@ import type {
 } from '../types'
 import type { PendingAsk } from './pending-asks'
 import { isIncompleteResult } from '../loop/pairing'
-import { addedTailResults, repairRoleAlternation } from '../loop/repair'
+import { addedTailResults, isRestoredNotes, repairRoleAlternation } from '../loop/repair'
+import { withoutNotesNodes } from './branch-nodes'
 import { clipAgentMailBody } from '../tasks/mailbox'
 import { streamEventAskCallId, toSequencedStreamEvent } from './stream-events'
 
@@ -432,7 +433,7 @@ export function createMemoryStore(): SessionStore {
         if (a.message.id > b.message.id) return 1
         return 0
       })
-      return rows.map((row) => ({ message: row.message, parentId: row.parentId }))
+      return withoutNotesNodes(rows.map((row) => ({ message: row.message, parentId: row.parentId })))
     },
 
     async branchAt(sessionId, messageId) {
@@ -585,7 +586,8 @@ export function createMemoryStore(): SessionStore {
         if (opts.boundaryId !== null) {
           const byId = new Map(rowsOf(sessionId).map((row) => [row.message.id, row]))
           for (const row of byId.values()) {
-            if (!row.active || pathIds.has(row.message.id)) continue
+            // Notes left aside by /branch are not a branch; what someone wrote after them is.
+            if (!row.active || pathIds.has(row.message.id) || isRestoredNotes(row.message)) continue
             const walked = new Set<string>()
             let id: string | null = row.message.id
             while (id !== null) {

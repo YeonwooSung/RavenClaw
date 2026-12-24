@@ -229,6 +229,23 @@ describe('createAcpServer', () => {
     ])
   })
 
+  test('a warning after the answer starts a paragraph of its own', async () => {
+    const warning = { type: 'status', message: 'compaction failed: disk full', level: 'warning' }
+    const texts: string[] = []
+    const server = createAcpServer({
+      engineFactory: () => fakeEngine({ events: [warning, { type: 'text_delta', text: 'reply' }, warning] }),
+      notify: ({ params }) => {
+        const { update } = params as { update: { sessionUpdate: string; content?: { text: string } } }
+        if (update.sessionUpdate === 'agent_message_chunk') texts.push(update.content?.text ?? '')
+      },
+    })
+    const { sessionId } = resultOf(
+      await server.handle({ jsonrpc: '2.0', id: 1, method: ACP_METHODS.sessionNew, params: { cwd: '/tmp' } }),
+    )
+    await server.handle({ jsonrpc: '2.0', id: 2, method: ACP_METHODS.sessionPrompt, params: { sessionId, prompt: 'hi' } })
+    expect(texts.join('')).toBe('compaction failed: disk full\n\nreply\n\ncompaction failed: disk full\n\n')
+  })
+
   test('session/prompt maps tool_call and tool_result to session/update', async () => {
     const notifications: JsonRpcNotification[] = []
     const server = createAcpServer({

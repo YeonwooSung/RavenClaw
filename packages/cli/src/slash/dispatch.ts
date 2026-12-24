@@ -21,6 +21,7 @@ import {
   clearSessionJobError,
   enterSessionWorktree,
   getSessionWorktree,
+  isRestoredNotes,
   midTurnKind,
   profileOverridesFor,
   setJobAutoCommit,
@@ -461,7 +462,7 @@ async function dispatchBranch(arg: string | undefined, host: SlashHost, runtime:
   const sessionId = runtime.engine.session.id
   let path: Message[]
   try {
-    path = await loadMessages(sessionId)
+    path = (await loadMessages(sessionId)).filter((message) => !isRestoredNotes(message))
   } catch (error) {
     host.notice(error instanceof Error ? error.message : String(error))
     return
