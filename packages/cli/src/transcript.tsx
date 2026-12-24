@@ -134,16 +134,17 @@ function dispatchedTaskId(content: string): string | undefined {
 
 function parseTaskOutput(row: ToolRow, content: string) {
   const match = /^task \S+  (running|completed|failed|killed)(?:\n|$)/.exec(content)
-  if (!match) return undefined
+  const status = match?.[1]
+  if (!match || status === undefined) return undefined
   let output = content.slice(match[0].length)
   const block = (row.input as { block?: unknown } | null | undefined)?.block === true
-  const timedOut = match[1] === 'running' && block && output.split('\n', 1)[0] === 'timed out waiting for completion'
+  const timedOut = status === 'running' && block && output.split('\n', 1)[0] === 'timed out waiting for completion'
   if (timedOut) output = output.replace(/^timed out waiting for completion\n?/, '')
-  if (match[1] !== 'running') {
+  if (status !== 'running') {
     const exit = /^exit_code=(-?\d+)(?:\n|$)/.exec(output)
     if (exit) output = (exit[1] === '0' ? '' : `Exit code ${exit[1]}\n`) + output.slice(exit[0].length)
   }
-  return { status: match[1], timedOut, output: output.trimEnd() }
+  return { status, timedOut, output: output.trimEnd() }
 }
 
 function taskAction(name: string): string {
@@ -343,7 +344,7 @@ function rowKey(row: TranscriptRow, index: number): string {
 function TranscriptItem(props: {
   row: TranscriptRow
   selected: boolean
-  expandedIds?: ReadonlySet<string>
+  expandedIds?: ReadonlySet<string> | undefined
   syntaxTheme: SyntaxTheme
 }) {
   const { row, selected } = props

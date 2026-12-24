@@ -23,7 +23,7 @@ export function admitDiscordEvent(
     isUserAllowed(event.userId, { allowedUsers: config.allowFrom }) ||
     isPairingApproved(home, 'discord', event.userId)
 
-  if (discordEventIsDm({ guildId: event.guildId })) {
+  if (discordEventIsDm(event)) {
     return allowed ? 'ok' : 'pair-dm'
   }
 

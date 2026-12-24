@@ -232,7 +232,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   }
 
   if (parsed.cmd === 'play') {
-    return runPlay({ positional: parsed.prompt })
+    return runPlay(parsed.prompt !== undefined ? { positional: parsed.prompt } : {})
   }
 
   if (parsed.cmd === 'durable') {

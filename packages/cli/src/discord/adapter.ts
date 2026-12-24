@@ -48,7 +48,9 @@ export async function runDiscordAdapter(opts: {
   }
 
   const ownsGateway = opts.gateway === undefined
-  const gateway = opts.gateway ?? (await connectDiscordGateway(opts.config.token, { signal: opts.signal }))
+  const gateway = opts.gateway ?? (await connectDiscordGateway(opts.config.token, {
+    ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+  }))
   const inflight = new Set<Promise<void>>()
   const turnFlights = opts.turnFlights ?? new Map<string, Promise<unknown>>()
   const stashed = new Map<string, string>()
@@ -126,7 +128,7 @@ async function handleTurn(opts: {
   turnFlights: Map<string, Promise<unknown>>
   stashed: Map<string, string>
   permits: Map<string, PendingPermit[]>
-  store?: Pick<SessionStore, 'getPendingAsk' | 'listPendingAsks' | 'upsertPendingAsk'>
+  store?: Pick<SessionStore, 'getPendingAsk' | 'listPendingAsks' | 'upsertPendingAsk'> | undefined
 }): Promise<void> {
   const { inbound, api } = opts
   const replyChannelId = inbound.threadId ?? inbound.channelId
@@ -157,7 +159,7 @@ async function trySettleDurableAsk(opts: {
   openSession: DiscordOpenSession
   permits: Map<string, PendingPermit[]>
   timeoutMs: number
-  store?: Pick<SessionStore, 'getPendingAsk' | 'listPendingAsks' | 'upsertPendingAsk'>
+  store?: Pick<SessionStore, 'getPendingAsk' | 'listPendingAsks' | 'upsertPendingAsk'> | undefined
   stashed: Map<string, string>
   turnFlights: Map<string, Promise<unknown>>
   now: () => number
@@ -231,12 +233,12 @@ async function openDiscordSession(
     api: DiscordApi
     permits: Map<string, PendingPermit[]>
     timeoutMs: number
-    store?: Pick<SessionStore, 'getPendingAsk' | 'listPendingAsks' | 'upsertPendingAsk'>
+    store?: Pick<SessionStore, 'getPendingAsk' | 'listPendingAsks' | 'upsertPendingAsk'> | undefined
   },
   inbound: DiscordInbound,
   replayPending = true,
 ): Promise<DiscordBoundSession> {
-  const isDm = discordEventIsDm({ guildId: inbound.guildId })
+  const isDm = discordEventIsDm(inbound)
   const sessionKey = discordSessionKey({
     channelId: inbound.channelId,
     isDm,
@@ -311,7 +313,7 @@ async function askDiscordPermission(opts: {
   api: DiscordApi
   inbound: DiscordInbound
   permits: Map<string, PendingPermit[]>
-  getPendingAsk?: (callId: string) => Promise<unknown>
+  getPendingAsk?: ((callId: string) => Promise<unknown>) | undefined
 }): Promise<DiscordPermissionAnswer> {
   if (!opts.isDm) return 'deny'
   const key = permitKey(opts.inbound.channelId, opts.inbound.userId)

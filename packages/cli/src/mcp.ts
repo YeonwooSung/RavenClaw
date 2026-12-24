@@ -91,7 +91,7 @@ export interface McpServerSlot {
 export interface LoadedMcpTools {
   tools: Tool[]
   close: () => Promise<void>
-  bridge?: McpToolBridge
+  bridge?: McpToolBridge | undefined
   errors: McpLoadError[]
   refresh: () => Promise<Tool[]>
   slots: () => McpServerSlot[]
@@ -101,14 +101,14 @@ interface InternalMcpSlot {
   server: McpServerConfig
   state: McpSlotState
   tools: Tool[]
-  bridge?: McpToolBridge
-  close?: () => Promise<void>
-  error?: string
+  bridge?: McpToolBridge | undefined
+  close?: (() => Promise<void>) | undefined
+  error?: string | undefined
   /** The last attempt ran into a startup timeout: refresh retries, but does not wait for it. */
   timedOut?: boolean
   tries: number
   retryAt: number
-  inflight?: Promise<void>
+  inflight?: Promise<void> | undefined
 }
 
 const defaultSpawn = spawn as unknown as McpSpawnFn
@@ -359,7 +359,7 @@ async function loadHttpMcpServer(
               const tokens = await ensureMcpOAuthAccess({
                 serverName: server.name,
                 oauth: server.oauth!,
-                resourceUrl: server.url,
+                ...(server.url !== undefined ? { resourceUrl: server.url } : {}),
                 home: ravenclawHome(),
               })
               return tokens.accessToken
@@ -371,7 +371,7 @@ async function loadHttpMcpServer(
                 serverName: server.name,
                 oauth: server.oauth!,
                 refreshToken: existing.refreshToken,
-                resourceUrl: server.url,
+                ...(server.url !== undefined ? { resourceUrl: server.url } : {}),
                 home: ravenclawHome(),
               })
               return tokens.accessToken

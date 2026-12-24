@@ -336,7 +336,8 @@ export function App(props: AppProps) {
       setDiffLines(undefined)
       setDiffView(panel.view)
       if (panel.view.kind === 'files') {
-        setDiffSelected((index) => Math.min(index, panel.view.files.length - 1))
+        const { files } = panel.view
+        setDiffSelected((index) => Math.min(index, files.length - 1))
       }
     }
     if (runtime.engine.maybeFinishRewindReset) {

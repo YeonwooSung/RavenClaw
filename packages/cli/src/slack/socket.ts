@@ -18,7 +18,7 @@ export async function connectSlackSocket(opts: {
       Authorization: `Bearer ${opts.appToken}`,
       'content-type': 'application/x-www-form-urlencoded',
     },
-    signal: opts.signal,
+    ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
   })
   const json: unknown = await res.json()
   const rec = asRecord(json)

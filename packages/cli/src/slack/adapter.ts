@@ -137,7 +137,7 @@ async function handleTurn(opts: {
   now: () => number
   turnFlights: Map<string, Promise<unknown>>
   stashed: Map<string, string>
-  store?: Pick<SessionStore, 'getPendingAsk' | 'listPendingAsks' | 'upsertPendingAsk'>
+  store?: Pick<SessionStore, 'getPendingAsk' | 'listPendingAsks' | 'upsertPendingAsk'> | undefined
 }): Promise<void> {
   const { inbound, text } = opts
   const session = await openSlackSession(opts, inbound)
@@ -156,7 +156,7 @@ async function trySettleDurableAsk(opts: {
   openSession: SlackOpenSession
   permits: Map<string, PendingPermit[]>
   timeoutMs: number
-  store?: Pick<SessionStore, 'getPendingAsk' | 'listPendingAsks' | 'upsertPendingAsk'>
+  store?: Pick<SessionStore, 'getPendingAsk' | 'listPendingAsks' | 'upsertPendingAsk'> | undefined
   stashed: Map<string, string>
   turnFlights: Map<string, Promise<unknown>>
   now: () => number
@@ -246,7 +246,7 @@ async function openSlackSession(
     api: SlackApi
     permits: Map<string, PendingPermit[]>
     timeoutMs: number
-    store?: Pick<SessionStore, 'getPendingAsk' | 'listPendingAsks' | 'upsertPendingAsk'>
+    store?: Pick<SessionStore, 'getPendingAsk' | 'listPendingAsks' | 'upsertPendingAsk'> | undefined
   },
   inbound: SlackInbound,
   replayPending = true,
@@ -380,7 +380,7 @@ async function askSlackPermission(opts: {
   permits: Map<string, PendingPermit[]>
   timeoutMs: number
   isDm: boolean
-  getPendingAsk?: (callId: string) => Promise<unknown>
+  getPendingAsk?: ((callId: string) => Promise<unknown>) | undefined
 }): Promise<SlackPermissionAnswer> {
   if (!opts.isDm) return 'deny'
   const key = permitKey(opts.inbound.team, opts.inbound.channel, opts.inbound.userId)

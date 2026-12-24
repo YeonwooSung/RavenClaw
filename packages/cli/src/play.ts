@@ -169,14 +169,21 @@ export function startStaticPreview(root: string): StaticPreview {
     },
   })
   const hostname = server.hostname ?? '127.0.0.1'
+  const port = tcpPort(server)
   return {
-    url: `http://127.0.0.1:${server.port}/`,
+    url: `http://127.0.0.1:${port}/`,
     hostname,
-    port: server.port,
+    port,
     async stop() {
       await server.stop(true)
     },
   }
+}
+
+/** Only a unix-socket server has no port. */
+function tcpPort(server: { port?: number | undefined }): number {
+  if (server.port === undefined) throw new Error('server has no TCP port')
+  return server.port
 }
 
 export async function reserveLoopbackPort(): Promise<number> {
@@ -187,7 +194,7 @@ export async function reserveLoopbackPort(): Promise<number> {
       return new Response(null, { status: 204 })
     },
   })
-  const port = probe.port
+  const port = tcpPort(probe)
   await probe.stop(true)
   return port
 }

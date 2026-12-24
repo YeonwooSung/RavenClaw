@@ -143,15 +143,15 @@ export async function handlePairingCli(
   opts?: { home?: string; now?: () => number },
 ): Promise<number> {
   const home = opts?.home ?? ravenclawHome()
-  const now = opts?.now
+  const clock = opts?.now !== undefined ? { now: opts.now } : {}
 
   if (args.length === 0 || args[0] === 'list') {
-    process.stdout.write(formatPairingList(home, { now }))
+    process.stdout.write(formatPairingList(home, clock))
     return 0
   }
 
   if (args[0] === 'approve' && args[1]) {
-    const result = approvePairingCode(home, args[1], { now })
+    const result = approvePairingCode(home, args[1], clock)
     if (!result.ok) {
       process.stderr.write(`${result.error}\n`)
       return 1

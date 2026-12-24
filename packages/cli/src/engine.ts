@@ -126,12 +126,12 @@ export type EntitlementProbe = (
 export type IncludedSurface = 'interactive' | 'headless'
 
 export interface IncludedAccessOptions {
-  probe?: EntitlementProbe
-  fetch?: typeof fetch
+  probe?: EntitlementProbe | undefined
+  fetch?: typeof fetch | undefined
   access?: IncludedAccess
   consumeCap?: boolean
-  preferByok?: boolean
-  surface?: IncludedSurface
+  preferByok?: boolean | undefined
+  surface?: IncludedSurface | undefined
 }
 
 export async function resolveIncludedAccess(
@@ -392,15 +392,15 @@ export interface CliRuntimeBase {
   cwd: string
   ask: AskBridge
   askQuestions?: AskUserBridge
-  mcpCloser?: () => Promise<void>
+  mcpCloser?: (() => Promise<void>) | undefined
   mcpErrors?: Array<{ name: string; message: string }>
-  status?: string
-  hasPaidCapacityPlan?: boolean
+  status?: string | undefined
+  hasPaidCapacityPlan?: boolean | undefined
   probe?: EntitlementProbe
   fetch?: typeof fetch
   preferByok?: boolean
   surface?: IncludedSurface
-  remainingSessions?: number
+  remainingSessions?: number | undefined
   lockHolderId: string
   lockHolderName: SessionLockHolderName
   verifyOnStop?: boolean
@@ -438,7 +438,7 @@ export async function openEngine(opts: {
   liveKind?: ProviderKind
 }): Promise<{
   engine: SessionEngine
-  mcpCloser?: () => Promise<void>
+  mcpCloser?: (() => Promise<void>) | undefined
   askQuestions: AskUserBridge
   mcpErrors: Array<{ name: string; message: string }>
   modelResolver: ModelResolver
@@ -493,7 +493,7 @@ async function finishOpenEngine(
   },
 ): Promise<{
   engine: SessionEngine
-  mcpCloser?: () => Promise<void>
+  mcpCloser?: (() => Promise<void>) | undefined
   askQuestions: AskUserBridge
   mcpErrors: Array<{ name: string; message: string }>
   modelResolver: ModelResolver
@@ -644,10 +644,11 @@ async function finishOpenEngine(
     mcpQuestionAbort = new AbortController()
   }
   if (opts.backgroundReview === true) engineOpts.backgroundReview = true
-  if (refreshMcp !== undefined) {
+  const refresh = refreshMcp
+  if (refresh !== undefined) {
     engineOpts.refreshTools = async () => {
       try {
-        const added = await refreshMcp()
+        const added = await refresh()
         const hidden = added.map(hideDeferredFromWire)
         for (const tool of hidden) {
           if (!deferredCatalog.some((row) => row.name === tool.name)) deferredCatalog.push(tool)
@@ -662,9 +663,7 @@ async function finishOpenEngine(
   const research = opts.sessionResearch !== undefined && session.parentSessionId === undefined
     ? createSessionResearch({
       ...opts.sessionResearch,
-      projectCwd: () => getSessionWorktree(session.id)?.originalCwd
-        ?? session.job?.originalCwd
-        ?? session.cwd,
+      projectCwd: () => getSessionWorktree(session.id)?.originalCwd ?? session.cwd,
       logError: (event) => log.write(event),
     })
     : undefined
@@ -703,15 +702,12 @@ export async function providerFromConfig(
   if (config.provider === 'chatgpt_plan') return (await connectChatGptPlan(config.home, config.model)).provider
   const access = opts?.access ?? (await resolveIncludedAccess(config, opts))
   if (access.admitted) {
+    const defaultModel = firstNonEmpty(access.defaultModel, config.included?.defaultModel, config.model)
     return createProvider({
       provider: 'included',
       apiKey: access.token,
       gatewayUrl: access.gatewayUrl,
-      defaultModel: firstNonEmpty(
-        access.defaultModel,
-        config.included?.defaultModel,
-        config.model,
-      ),
+      ...(defaultModel !== undefined ? { defaultModel } : {}),
     })
   }
   return byokProviderFromConfig(config)

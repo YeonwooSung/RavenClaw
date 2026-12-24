@@ -11,7 +11,7 @@ const ORCA_KEY = 'ORCAROUTER_API_KEY'
 
 export function providerConfigured(home: string, flags?: ConfigFlags): boolean {
   try {
-    loadConfig({ home, flags })
+    loadConfig({ home, ...(flags !== undefined ? { flags } : {}) })
     return true
   } catch {
     return false

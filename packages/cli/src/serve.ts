@@ -105,8 +105,8 @@ function markServeCancel(engine: object): void {
 }
 
 async function runServeFollowup(
-  engine: SessionEngine,
-  store: SessionStore | undefined,
+  engine: ServeEngine,
+  store: ServeRuntime['store'],
   sessionId: string,
   beforeLastEnd: RoundEnd | undefined,
   cancels: number,
@@ -128,7 +128,7 @@ async function runServeFollowup(
       },
       liveTurnId: () => engine.liveTurnId?.() ?? null,
     },
-    store,
+    ...(store !== undefined ? { store } : {}),
     sessionId,
     beforeLastEnd,
     shouldRun: () => ((serveCancels.get(engine) ?? 0) === cancels ? 'run' : 'cancelled'),
@@ -178,7 +178,8 @@ export function startMailboxPoller(
   },
 ): () => void {
   const schedule = opts?.setIntervalFn ?? setInterval
-  const clear = opts?.clearIntervalFn ?? clearInterval
+  const clear =
+    opts?.clearIntervalFn ?? ((id: unknown) => clearInterval(id as ReturnType<typeof setInterval>))
   const timer = schedule(() => {
     void tickMailbox(engines, flights)
   }, opts?.intervalMs ?? MAILBOX_POLL_MS)
@@ -207,10 +208,10 @@ export type ServeEngine = {
     followup?: string
     title?: string
     jobAutoCommit?: boolean
-    lastEnd?: SessionRecord['lastEnd']
+    lastEnd?: RoundEnd
     jobError?: string
   }
-  submitMessage: (input: UserSubmitInput) => AsyncGenerator<StreamEvent, unknown>
+  submitMessage: (input: UserSubmitInput) => AsyncGenerator<StreamEvent, RoundEnd>
   applyAskAnswer: (
     callId: string,
     answer: PendingAskAnswer,
@@ -355,7 +356,7 @@ export function createSessionEventHub(
 
 async function* tapAsyncGen<T, R>(
   gen: AsyncGenerator<T, R>,
-  onValue: (value: T) => void | Promise<void>,
+  onValue: (value: T) => unknown,
 ): AsyncGenerator<T, R> {
   while (true) {
     const next = await gen.next()
@@ -476,7 +477,7 @@ async function publishParkedAsks(
       message: row.message,
     }
     if (row.saveAs !== undefined) {
-      event.saveAs = row.saveAs as Extract<StreamEvent, { type: 'permission_ask' }>['saveAs']
+      event.saveAs = row.saveAs as NonNullable<typeof event.saveAs>
     }
     if (row.externalFiles) event.allowOnce = true
     if (row.sessionId !== sessionId) event.childSessionId = row.sessionId
@@ -530,7 +531,8 @@ async function probeIdleCancel(
   store: ServeRuntime['store'],
   sessionId: string,
 ): Promise<{ leftover: boolean; cacheLive: boolean; hasDescendants: boolean }> {
-  const ids = store?.listSessions ? await listDescendantSessionIds(store, sessionId) : []
+  const listSessions = store?.listSessions?.bind(store)
+  const ids = listSessions ? await listDescendantSessionIds({ listSessions }, sessionId) : []
   let leftover = false
   if (store?.listPendingAsks) {
     if ((await store.listPendingAsks(sessionId)).length > 0) leftover = true
@@ -564,8 +566,9 @@ async function abortCachedDescendants(
   store: ServeRuntime['store'],
   sessionId: string,
 ): Promise<void> {
-  if (!ctx.liveRuntimes || !store?.listSessions) return
-  const ids = new Set(await listDescendantSessionIds(store, sessionId))
+  const listSessions = store?.listSessions?.bind(store)
+  if (!ctx.liveRuntimes || !listSessions) return
+  const ids = new Set(await listDescendantSessionIds({ listSessions }, sessionId))
   for (const [id, runtime] of ctx.liveRuntimes()) {
     if (!ids.has(id)) continue
     runtime.engine.abort('cancel')
@@ -573,7 +576,7 @@ async function abortCachedDescendants(
 }
 
 async function collectSnapshotPendingAsksFromStore(
-  store: SessionStore | undefined,
+  store: ServeRuntime['store'],
   sessionId: string,
 ): Promise<Array<{ callId: string; tool: string; message: string; childSessionId?: string }>> {
   if (!store?.listPendingAsks) return []
@@ -1022,7 +1025,7 @@ export async function handleServeRequest(req: Request, ctx: ServeRequestContext)
       continuationToken: string
       title?: string
       job?: SessionJob
-      lastEnd?: SessionRecord['lastEnd']
+      lastEnd?: RoundEnd
       jobError?: string
     } = {
       id: session.id,

@@ -25,7 +25,9 @@ export function formatSkillsList(opts?: {
 }): string {
   const cwd = opts?.cwd ?? process.cwd()
   const home = opts?.home ?? ravenclawHome()
-  const skills = discoverSkills(cwd, home, { includeBuiltin: opts?.includeBuiltin })
+  const skills = discoverSkills(cwd, home, {
+    ...(opts?.includeBuiltin !== undefined ? { includeBuiltin: opts.includeBuiltin } : {}),
+  })
   if (skills.length === 0) return 'no skills'
   return skills.map((skill) => formatSkillLine(skill)).join('\n')
 }

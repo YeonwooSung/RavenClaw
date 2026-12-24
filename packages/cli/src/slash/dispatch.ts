@@ -138,7 +138,7 @@ export async function dispatchSharedSlash(
           usage: runtime.engine.session.usage,
           profile: runtime.config.profile,
           funding: runtime.engine.session.funding,
-          remaining: runtime.remainingSessions,
+          ...(runtime.remainingSessions !== undefined ? { remaining: runtime.remainingSessions } : {}),
           compactGeneration: runtime.engine.session.compactGeneration,
         }),
       )
@@ -386,7 +386,7 @@ export async function dispatchSharedSlash(
       host.notice(
         searchNotice({
           store: runtime.store,
-          arg: parsed.arg,
+          ...(parsed.arg !== undefined ? { arg: parsed.arg } : {}),
           sessionId: runtime.engine.session.id,
         }),
       )
@@ -643,8 +643,7 @@ async function dispatchCopy(host: SlashHost, runtime: CliRuntime): Promise<void>
       loaded.messages.map((message) => ({
         role: message.role,
         text: message.blocks
-          .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
-          .map((block) => block.text)
+          .map((block) => (block.type === 'text' ? block.text : ''))
           .join(''),
       })),
     )

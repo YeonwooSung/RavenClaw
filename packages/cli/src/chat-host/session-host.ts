@@ -1,9 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { loadSessionMap, resolveSessionId, saveSessionMap, type UserSubmitInput } from '@ravenclaw/core'
-import { openNewSession, resumeRuntime, type CliRuntime } from '../engine'
+import { openNewSession, resumeRuntime, type CliRuntime, type CliRuntimeBase } from '../engine'
 import { singleFlight, startMailboxPoller } from '../serve'
 
-export type ChatPermissionAnswer = 'allow' | 'deny' | 'allow_always'
+export type ChatPermissionAnswer = 'allow' | 'deny' | 'allow_always' | 'ignored'
 
 export type ChatAsk = (
   event: { id: string; tool: string; message: string; childSessionId?: string },
@@ -38,7 +38,7 @@ export interface ChatSessionHost {
 
 export function createChatSessionHost(opts: {
   home: string
-  shared: CliRuntime
+  shared: CliRuntimeBase
   newId?: () => string
   openNewSession?: typeof openNewSession
   resumeRuntime?: typeof resumeRuntime
