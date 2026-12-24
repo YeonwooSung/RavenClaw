@@ -279,7 +279,8 @@ describe('Chat Completions calls without an index', () => {
       ['ListDir', {}],
       ['Grep', { n: 3 }],
     ])
-    expect(calls.every((c) => /^[\w-]+$/.test(c.id))).toBe(true)
+    // Chat Completions rejects ids over 40 characters.
+    expect(calls.every((c) => /^[\w-]{1,40}$/.test(c.id))).toBe(true)
     expect(new Set(calls.map((c) => c.id)).size).toBe(5)
   })
 
@@ -328,6 +329,12 @@ describe('Chat Completions tool calls', () => {
     }
   })
 
+  test.each(['eos', 'eos_token'])('%s is a normal stop', async (reason) => {
+    expect(toolCalls(await run(provider(), [call(''), ...end(reason)]))).toEqual([
+      { type: 'tool_call', id: 'a', name: 'T', input: {} },
+    ])
+  })
+
   test('a plain stop finishes a call too', async () => {
     const calls = toolCalls(await run(provider(), [call('{oops}'), ...end('stop')]))
     expect(calls).toHaveLength(1)
@@ -362,6 +369,93 @@ describe('Chat Completions tool calls', () => {
     expect(toolCalls(chunks)).toEqual([
       { type: 'tool_call', id: 'a', name: 'unknown', input: {}, parseError: { message: 'the call has no tool name', raw: '{}' } },
     ])
+  })
+})
+
+describe('Chat Completions never runs a call with the arguments of another', () => {
+  const finish = [{ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }, '[DONE]']
+  const stream = (events: Json[]) => run(new OpenAICompatProvider({ apiKey: 'k' }), [...events, ...finish])
+  type Two<T> = [T, T]
+  const indexes: Record<string, Two<number | undefined>> = {
+    'the same index': [0, 0],
+    'their own index': [0, 1],
+    'no index': [undefined, undefined],
+    'index 0 left out': [undefined, 1],
+    'an index on the first only': [0, undefined],
+  }
+  const ids: Record<string, Two<string | undefined>> = {
+    'no ids': [undefined, undefined],
+    'empty ids': ['', ''],
+    'their own id': ['a', 'b'],
+    'one id for both': ['a', 'a'],
+    'an id on the first only': ['a', undefined],
+    'an id on the second only': [undefined, 'b'],
+  }
+  const argKinds: Record<string, (n: number) => unknown[]> = {
+    whole: (n) => [`{"n":${n}}`],
+    split: (n) => ['{"n":', `${n}}`],
+    'after an empty delta': (n) => ['', `{"n":${n}}`],
+    'an object': (n) => [{ n }],
+  }
+  const shapes = Object.keys(indexes).flatMap((index) =>
+    Object.keys(ids).flatMap((id) => Object.keys(argKinds).map((args) => [index, id, args] as const)))
+
+  test.each(shapes)('two calls with %s, %s, arguments %s', async (indexKey, idKey, argKey) => {
+    for (const names of [['A', 'B'], ['A', 'AB'], ['A', 'A']]) {
+      for (const repeatName of [false, true]) {
+        const parts = [0, 1].map((k) =>
+          (argKinds[argKey]?.(k + 1) ?? []).map((args, at) => {
+            const index = indexes[indexKey]?.[k]
+            const id = ids[idKey]?.[k]
+            return {
+              ...(index === undefined ? {} : { index }),
+              ...(id === undefined ? {} : { id }),
+              function: { ...(at === 0 || repeatName ? { name: names[k] } : {}), arguments: args },
+            }
+          }))
+        const [first = [], second = []] = parts
+        const streams = [[...first, ...second].map((part) => delta(part))]
+        // One delta can list both calls when each is sent in one piece.
+        if (first.length === 1) streams.push([delta(...first, ...second)])
+        for (const events of streams) {
+          const calls = toolCalls(await stream(events))
+          const seen = JSON.stringify({ events, calls })
+          expect(new Set(calls.map((c) => c.id)).size, seen).toBe(calls.length)
+          if (names[0] !== names[1]) {
+            // Different names are always enough to tell the calls apart.
+            expect(calls.map((c) => [c.name, c.input]), seen).toEqual([[names[0], { n: 1 }], [names[1], { n: 2 }]])
+          } else {
+            const inputs = calls.filter((c) => !c.parseError).map((c) => JSON.stringify(c.input))
+            expect(inputs.every((i) => i === '{"n":1}' || i === '{"n":2}'), seen).toBe(true)
+          }
+        }
+      }
+    }
+  })
+
+  test('an empty call is kept when the next name has no id either', async () => {
+    for (const index of [{ index: 0 }, {}]) {
+      const calls = toolCalls(await stream([
+        delta({ ...index, function: { name: 'ListDir', arguments: '' } }),
+        delta({ ...index, function: { name: 'Read', arguments: '{"n":2}' } }),
+      ]))
+      expect(calls.map((c) => [c.name, c.input])).toEqual([['ListDir', {}], ['Read', { n: 2 }]])
+    }
+  })
+
+  test.each([
+    ['in pieces', ['Re', 'ad']],
+    ['growing', ['Re', 'Read']],
+    ['repeated', ['Read', 'Read']],
+  ])('a name sent %s before the arguments is one name', async (_how, names) => {
+    for (const id of [{}, { id: 'a' }]) {
+      const calls = toolCalls(await stream([
+        delta({ index: 0, id: 'a', function: { name: names[0], arguments: '' } }),
+        delta({ index: 0, ...id, function: { name: names[1], arguments: '' } }),
+        delta({ index: 0, ...id, function: { arguments: '{"n":1}' } }),
+      ]))
+      expect(calls).toEqual([{ type: 'tool_call', id: 'a', name: 'Read', input: { n: 1 } }])
+    }
   })
 })
 

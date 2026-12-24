@@ -4,7 +4,7 @@ type ToolCallChunk = Extract<ProviderChunk, { type: 'tool_call' }>
 
 /** Only after these is a call known to be finished, so that empty arguments mean none. */
 const NORMAL_STOPS = new Set([
-  'tool_calls', 'function_call', 'stop', 'tool_use', 'end_turn', 'stop_sequence', 'completed',
+  'tool_calls', 'function_call', 'stop', 'tool_use', 'end_turn', 'stop_sequence', 'completed', 'eos', 'eos_token',
 ])
 /** The provider withheld the rest of the reply. The turn ends as it does for a reply without calls. */
 const WITHHELD_STOPS = new Set(['refusal', 'content_filter'])
@@ -46,6 +46,10 @@ export class PendingToolCall {
     return this.id === '' && this.name === '' && this.raw === ''
   }
 
+  get hasArguments(): boolean {
+    return this.raw.trim() !== ''
+  }
+
   /** The arguments are complete, and this text is not a copy of them. */
   isPast(text: string): boolean {
     return this.input !== undefined && text.trim() !== '' && text !== this.raw
@@ -55,7 +59,8 @@ export class PendingToolCall {
   chunk(cutOff?: string): ToolCallChunk {
     const call = {
       type: 'tool_call' as const,
-      id: this.id || `call_${crypto.randomUUID()}`,
+      // Chat Completions rejects ids over 40 characters.
+      id: this.id || `call_${crypto.randomUUID().replaceAll('-', '')}`,
       name: this.name || 'unknown',
     }
     if (this.name === '') {

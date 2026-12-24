@@ -81,7 +81,7 @@ export class OpenAICompatProvider implements Provider {
     let stopReason: string | null = null
     let stopped = false
     const calls = new PendingToolCalls()
-    const slots: ToolSlots = { byIndex: new Map(), byId: new Map(), last: undefined, inDelta: new Set() }
+    const slots: ToolSlots = { byIndex: new Map(), byId: new Map(), ids: new Map(), last: undefined, inDelta: new Set() }
 
     try {
       for await (const event of iterateSse(response.body, (n) => {
@@ -151,6 +151,8 @@ interface OpenAIToolDelta {
 interface ToolSlots {
   byIndex: Map<number, PendingToolCall>
   byId: Map<string, PendingToolCall>
+  /** The id that the server first sent for each call. Two calls can share one. */
+  ids: Map<PendingToolCall, string>
   last: PendingToolCall | undefined
   /** Calls that the current delta has already named. */
   inDelta: Set<PendingToolCall>
@@ -290,10 +292,11 @@ function toOpenAITool(tool: { name: string; description: string; inputSchema: un
 }
 
 function accumulateOpenAITool(calls: PendingToolCalls, slots: ToolSlots, part: OpenAIToolDelta): void {
-  const { byIndex, byId } = slots
+  const { byIndex, byId, ids } = slots
   const name = part.function?.name
   const args = part.function?.arguments
-  let call = findOpenAITool(slots, part, name, argumentText(args) ?? '')
+  let call = findOpenAITool(slots, part)
+  if (call && name && startsNewCall(slots, part, call, name, argumentText(args) ?? '')) call = undefined
   if (!call) {
     call = calls.add()
     // Nothing marks the end of a single call here. The finish reason covers all of them.
@@ -305,32 +308,51 @@ function accumulateOpenAITool(calls: PendingToolCalls, slots: ToolSlots, part: O
   slots.last = call
   slots.inDelta.add(call)
   if (part.id) {
-    call.id = part.id
+    if (!ids.has(call)) {
+      // Results are paired by id, so a second call with a used id gets its own.
+      if (![...ids.values()].includes(part.id)) call.id = part.id
+      ids.set(call, part.id)
+    }
     byId.set(part.id, call)
   }
-  if (name) call.name = name
+  if (name) {
+    // Before the arguments, a name can come whole again, growing, or in pieces.
+    call.name = name.startsWith(call.name) ? name : call.name + name
+  }
   if (typeof args === 'string') call.append(args)
   else call.replace(argumentText(args) ?? '')
 }
 
-/** The call that this delta goes on with, or undefined if it starts a new one. */
-function findOpenAITool(
-  slots: ToolSlots,
-  part: OpenAIToolDelta,
-  name: string | undefined,
-  args: string,
-): PendingToolCall | undefined {
-  const { byIndex, byId, last } = slots
+/** The call that the index or the id points to. Without either, the last one. */
+function findOpenAITool(slots: ToolSlots, part: OpenAIToolDelta): PendingToolCall | undefined {
+  const { byIndex, byId, ids, last } = slots
   if (typeof part.index === 'number') {
     const call = byIndex.get(part.index)
-    if (!call || !part.id || call.id === '' || call.id === part.id) return call
+    if (!call || !part.id || ids.get(call) === part.id) return call
+    const known = byId.get(part.id)
+    if (known) return known
     // Some servers send index 0 for every call. A new call has a name; without one only the id has changed.
-    return byId.get(part.id) ?? (name ? undefined : call)
+    return ids.has(call) && part.function?.name ? undefined : call
   }
-  // Some servers send no index. The id tells the calls apart, and a delta without one goes on with the last call.
-  if (part.id) return byId.get(part.id) ?? (last?.id === '' && !name ? last : undefined)
-  if (!last || !name || last.name === '') return last
-  return name !== last.name || slots.inDelta.has(last) || last.isPast(args) ? undefined : last
+  // Some servers send no index.
+  if (part.id) return byId.get(part.id) ?? (last && !ids.has(last) ? last : undefined)
+  return last
+}
+
+/** A named delta can start another call where the index and the id do not say so. */
+function startsNewCall(
+  slots: ToolSlots,
+  part: OpenAIToolDelta,
+  call: PendingToolCall,
+  name: string,
+  args: string,
+): boolean {
+  const renamed = call.name !== '' && call.name !== name
+  // A call must never run with arguments that came under another name.
+  if (renamed && call.hasArguments) return true
+  const identified = slots.ids.has(call) && (typeof part.index === 'number' || Boolean(part.id))
+  if (identified) return false
+  return renamed || (call.name !== '' && slots.inDelta.has(call)) || call.isPast(args)
 }
 
 function mapOpenAIUsage(usage: Record<string, unknown>): TokenUsage {
