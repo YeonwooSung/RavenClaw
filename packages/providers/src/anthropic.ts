@@ -57,7 +57,8 @@ export class AnthropicMessagesProvider implements Provider {
       stream: true,
       messages,
     }
-    if (req.system.length > 0) payload.system = mapAnthropicSystem(req.system)
+    const system = mapAnthropicSystem(req.system)
+    if (system.length > 0) payload.system = system
     if (req.tools.length > 0) payload.tools = req.tools.map(toAnthropicTool)
 
     const response = await fetchWithSingleRetry(
@@ -210,11 +211,16 @@ function abortLike(): DOMException {
 }
 
 function mapAnthropicSystem(parts: SystemPart[]): unknown[] {
-  return parts.map((part) => {
+  return parts.filter((part) => !isBlank(part.text)).map((part) => {
     const block: Record<string, unknown> = { type: 'text', text: part.text }
     if (part.cacheBreakpoint === true) block.cache_control = { type: 'ephemeral' }
     return block
   })
+}
+
+/** The API refuses a text block that is only whitespace. */
+function isBlank(text: string): boolean {
+  return text.trim() === ''
 }
 
 function isImageBlock(block: {
@@ -243,13 +249,13 @@ function mapAnthropicUserContent(
 ): unknown[] {
   const content: unknown[] = []
   for (const block of blocks) {
-    if (block.type === 'text' && typeof block.text === 'string') {
+    if (block.type === 'text' && typeof block.text === 'string' && !isBlank(block.text)) {
       content.push({ type: 'text', text: block.text })
     } else if (isImageBlock(block)) {
       content.push(anthropicImagePart(block))
     }
   }
-  if (content.length === 0) content.push({ type: 'text', text: '' })
+  if (content.length === 0) content.push({ type: 'text', text: '(empty message)' })
   return content
 }
 
@@ -257,10 +263,13 @@ function mapAnthropicToolContent(
   blocks: Array<{ type: string; text?: string; mediaType?: string; data?: string }>,
 ): string | unknown[] {
   const hasImage = blocks.some((block) => isImageBlock(block))
-  if (!hasImage) return joinText(blocks)
+  if (!hasImage) {
+    const text = joinText(blocks)
+    return isBlank(text) ? '' : text
+  }
   const content: unknown[] = []
   for (const block of blocks) {
-    if (block.type === 'text' && typeof block.text === 'string') {
+    if (block.type === 'text' && typeof block.text === 'string' && !isBlank(block.text)) {
       content.push({ type: 'text', text: block.text })
     } else if (isImageBlock(block)) {
       content.push(anthropicImagePart(block))
@@ -333,7 +342,7 @@ function buildAnthropicMessages(messages: Message[]): WireMessage[] {
     }
     const content: unknown[] = []
     for (const block of msg.blocks) {
-      if (block.type === 'text') content.push({ type: 'text', text: block.text })
+      if (block.type === 'text' && !isBlank(block.text)) content.push({ type: 'text', text: block.text })
       else if (block.type === 'tool_use') {
         content.push({
           type: 'tool_use',
@@ -352,7 +361,7 @@ function buildAnthropicMessages(messages: Message[]): WireMessage[] {
 function isEmptyAssistantMessage(msg: Extract<Message, { role: 'assistant' }>): boolean {
   return !msg.blocks.some(
     (block) =>
-      block.type === 'tool_use' || (block.type === 'text' && block.text.trim() !== ''),
+      block.type === 'tool_use' || (block.type === 'text' && !isBlank(block.text)),
   )
 }
 

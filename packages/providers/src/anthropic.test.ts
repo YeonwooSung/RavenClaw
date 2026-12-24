@@ -268,6 +268,39 @@ describe('AnthropicMessagesProvider', () => {
     ])
   })
 
+  test('leaves out blank text, and keeps every message and tool round', async () => {
+    const sse = await fixture('anthropic-text-only.sse')
+    const { calls } = mockFetch(() => sseResponse(sse))
+    const provider = new AnthropicMessagesProvider({ apiKey: 'sk-ant-test' })
+    const image = { type: 'image' as const, mediaType: 'image/png', data: 'abc' }
+    const blank = { type: 'text' as const, text: '\n\n' }
+    const messages: Message[] = [
+      { id: 'u1', role: 'user', blocks: [blank, image], createdAt: 1 },
+      { id: 'a1', role: 'assistant', blocks: [blank, { type: 'tool_use', id: 't1', name: 'Read', input: {} }], createdAt: 2 },
+      { id: 'r1', role: 'tool', toolUseId: 't1', ok: true, blocks: [blank, image], createdAt: 3 },
+      { id: 'a2', role: 'assistant', blocks: [{ type: 'tool_use', id: 't2', name: 'Read', input: {} }], createdAt: 4 },
+      { id: 'r2', role: 'tool', toolUseId: 't2', ok: true, blocks: [blank], createdAt: 5 },
+      { id: 'a3', role: 'assistant', blocks: [{ type: 'text', text: 'ok' }], createdAt: 6 },
+      userMsg(' \n'),
+    ]
+    const system: SystemPart[] = [{ text: ' ' }, { text: 'rules' }]
+    await collect(
+      provider.stream(baseReq({ model: 'claude-sonnet-5', messages, system }), new AbortController().signal),
+    )
+    const source = { type: 'base64', media_type: 'image/png', data: 'abc' }
+    const { body } = await lastPayload(calls)
+    expect(body.messages).toEqual([
+      { role: 'user', content: [{ type: 'image', source }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Read', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: [{ type: 'image', source }], is_error: false }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 't2', name: 'Read', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't2', content: '', is_error: false }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+      { role: 'user', content: [{ type: 'text', text: '(empty message)' }] },
+    ])
+    expect(body.system).toEqual([{ type: 'text', text: 'rules' }])
+  })
+
   test('maps image blocks on user and tool messages to base64 source', async () => {
     const sse = await fixture('anthropic-text-only.sse')
     const { calls } = mockFetch(() => sseResponse(sse))
