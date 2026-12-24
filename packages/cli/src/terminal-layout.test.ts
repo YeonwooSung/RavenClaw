@@ -68,6 +68,13 @@ describe('terminal layout', () => {
     expect(text).not.toMatch(/[\x01-\x03]/)
   })
 
+  test.skipIf(!supportsTerminalMarkdown)('renders a code block that names no language', () => {
+    for (const markdown of ['```\nplain\n```', 'intro\n\n    plain']) {
+      const text = renderTerminalMarkdown(markdown, 60).map((line) => line.text).join('\n')
+      expect(text).toContain('╭─ code\n│ plain\n╰─')
+    }
+  })
+
   test.skipIf(!supportsTerminalMarkdown)('wraps styles and searches the same displayed Markdown text', () => {
     const rows: TranscriptRow[] = [{ kind: 'assistant', text: '**abcdef**' }]
     const { lines } = transcriptPage({ rows, columns: 4, height: 3, anchor: undefined, expandedIds: new Set() })

@@ -74,7 +74,9 @@ export function renderTerminalMarkdown(text: string, columns: number, theme: Syn
     image: (children, { src }) => `[${children || 'image'}] (${displayText(src)})`,
     blockquote: (children) => children.trimEnd().split('\n')
       .map((line) => styled('g', '│ ') + line).join('\n') + '\n\n',
-    code: (children, { language }) => {
+    // Bun passes no meta for a block that names no language.
+    code: (children, meta) => {
+      const language = meta?.language
       const title = language ? displayText(language) : 'code'
       const lines = paintCode(children.replace(/\n$/, ''), language, theme, styled).split('\n')
       return `${styled('g', `╭─ ${title}`)}\n${lines.map((line) => styled('g', '│ ') + line).join('\n')}\n${styled('g', '╰─')}\n\n`
