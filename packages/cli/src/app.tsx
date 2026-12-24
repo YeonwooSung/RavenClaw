@@ -31,6 +31,7 @@ import {
   type TodoItem,
   loadTodos,
   nearCompact,
+  promptTokens,
 } from '@ravenclaw/core'
 import { AdDock } from './ad-dock'
 import { handleSlashCommand } from './commands'
@@ -197,7 +198,7 @@ export function App(props: AppProps) {
     show: showTerminal, close: closeTerminal, hide: hideTerminal,
   } = useTerminalPane(props.openTerminal ?? openInteractiveTerminal)
   const [expandedIds, setExpandedIds] = useState(() => new Set<string>())
-  const [lastAssembleInput, setLastAssembleInput] = useState(0)
+  const [lastPromptTokens, setLastPromptTokens] = useState(0)
 
   useLayoutEffect(() => {
     const node = viewportNode.current
@@ -257,7 +258,7 @@ export function App(props: AppProps) {
     const boundary = events.at(-1)
     if (boundary?.type === 'usage') {
       const { usage } = boundary
-      setLastAssembleInput(usage.input)
+      setLastPromptTokens(promptTokens(usage))
       setUsage((prev) => ({
         input: prev.input + usage.input,
         output: prev.output + usage.output,
@@ -585,7 +586,7 @@ export function App(props: AppProps) {
         resetAgentView()
         followTranscript()
         setExpandedIds(new Set())
-        setLastAssembleInput(0)
+        setLastPromptTokens(0)
         syncSession()
         setNotice(`resumed ${shortSessionId(id)}`)
         await replayPending()
@@ -706,7 +707,7 @@ export function App(props: AppProps) {
               resetAgentView()
               followTranscript()
               setExpandedIds(new Set())
-              setLastAssembleInput(0)
+              setLastPromptTokens(0)
               syncSession()
               setNotice(result.notice === 'session cleared'
                 ? `cleared session ${shortSessionId(current.engine.session.id)}`
@@ -1455,10 +1456,10 @@ export function App(props: AppProps) {
   const runtime = runtimeRef.current
   const profile = runtime.modelResolver?.profile(model) ?? runtime.config.profile
   const compactSoon = nearCompact({
-    estimatedTokens: lastAssembleInput,
+    estimatedTokens: lastPromptTokens,
     model: profile,
     compact: compactPolicyFromConfig(runtime.config.compact),
-    usage: { input: lastAssembleInput },
+    usage: { input: lastPromptTokens },
   })
   const cwd = runtime.engine.session.job?.worktreePath ?? runtime.cwd
   const home = homedir()

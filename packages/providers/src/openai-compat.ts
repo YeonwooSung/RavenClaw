@@ -19,6 +19,7 @@ import {
   tryParseJson,
 } from './errors'
 import { argumentText, PendingToolCalls, type PendingToolCall } from './tool-calls'
+import { mapOpenAIUsage } from './usage'
 
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1'
 
@@ -36,6 +37,8 @@ export class OpenAICompatProvider implements Provider {
   private readonly apiKey: string
   private readonly baseUrl: string
   private readonly defaultModel?: string
+  /** Set when the server rejected `stream_options`. */
+  private omitStreamOptions = false
 
   constructor(opts: OpenAICompatProviderOptions) {
     this.id = opts.id ?? 'openai_compat'
@@ -59,27 +62,13 @@ export class OpenAICompatProvider implements Provider {
     }
     if (req.tools.length > 0) payload.tools = req.tools.map(toOpenAITool)
 
-    const response = await fetchWithSingleRetry(
-      joinUrl(this.baseUrl, '/chat/completions'),
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${this.apiKey}`,
-          'Content-Type': 'application/json',
-          Accept: 'text/event-stream',
-          ...orcaAttributionHeaders(this.id, this.baseUrl),
-        },
-        body: JSON.stringify(payload),
-        signal,
-      },
-      signal,
-    )
+    const response = await this.request(payload, signal)
     if (!response.ok) await throwForHttpError(response)
     if (!response.body) throw streamDroppedError(0)
 
     let bytes = 0
     let stopReason: string | null = null
-    let stopped = false
+    let usage: TokenUsage | undefined
     const calls = new PendingToolCalls()
     const slots: ToolSlots = { byIndex: new Map(), byId: new Map(), ids: new Map(), last: undefined, inDelta: new Set() }
 
@@ -90,17 +79,16 @@ export class OpenAICompatProvider implements Provider {
         if (signal.aborted) throw abortLike()
         if (event.data === '[DONE]') {
           yield* calls.finish(stopReason, true)
-          if (!stopped) {
-            stopped = true
-            yield { type: 'stop', reason: stopReason }
-          }
+          if (usage) yield { type: 'usage', usage }
+          yield { type: 'stop', reason: stopReason }
           return
         }
         const parsed = tryParseJson(event.data)
         if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object') continue
         const chunk = parsed.value as OpenAIStreamChunk
 
-        if (chunk.usage) yield { type: 'usage', usage: mapOpenAIUsage(chunk.usage) }
+        // Some servers repeat a running total on every chunk. The last one is the total.
+        usage = mapOpenAIUsage(chunk.usage) ?? usage
 
         const choice = chunk.choices?.[0]
         const delta = choice?.delta
@@ -125,7 +113,37 @@ export class OpenAICompatProvider implements Provider {
     }
 
     yield* calls.finish(stopReason, false)
-    if (!stopped) yield { type: 'stop', reason: stopReason }
+    if (usage) yield { type: 'usage', usage }
+    yield { type: 'stop', reason: stopReason }
+  }
+
+  /** Asks for usage, and asks again without it when the server does not know `stream_options`. */
+  private async request(payload: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
+    if (this.omitStreamOptions) return this.post(payload, signal)
+    const response = await this.post({ ...payload, stream_options: { include_usage: true } }, signal)
+    if (!(await rejectsStreamOptions(response))) return response
+    const retried = await this.post(payload, signal)
+    // The same kind of error again means that the first one only quoted the request.
+    if (!isInvalidRequest(retried)) this.omitStreamOptions = true
+    return retried
+  }
+
+  private post(payload: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
+    return fetchWithSingleRetry(
+      joinUrl(this.baseUrl, '/chat/completions'),
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.apiKey}`,
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          ...orcaAttributionHeaders(this.id, this.baseUrl),
+        },
+        body: JSON.stringify(payload),
+        signal,
+      },
+      signal,
+    )
   }
 }
 
@@ -138,7 +156,7 @@ interface OpenAIStreamChunk {
     }
     finish_reason?: string | null
   }>
-  usage?: Record<string, unknown>
+  usage?: unknown
 }
 
 interface OpenAIToolDelta {
@@ -156,6 +174,18 @@ interface ToolSlots {
   last: PendingToolCall | undefined
   /** Calls that the current delta has already named. */
   inDelta: Set<PendingToolCall>
+}
+
+/** Validation errors. Some servers send 422 for an unknown field. */
+function isInvalidRequest(response: Response): boolean {
+  return response.status === 400 || response.status === 422
+}
+
+async function rejectsStreamOptions(response: Response): Promise<boolean> {
+  if (!isInvalidRequest(response)) return false
+  // A copy, since the caller reads the body for its error message.
+  const body = await response.clone().text().catch(() => '')
+  return body.includes('stream_options')
 }
 
 function orcaAttributionHeaders(id: string, baseUrl: string): Record<string, string> {
@@ -345,24 +375,4 @@ function startsNewCall(
   if (call.name !== '' && name !== call.name) return call.hasArguments || !name.startsWith(call.name)
   if (slots.ids.has(call) && (typeof part.index === 'number' || part.id)) return false
   return slots.inDelta.has(call) || call.isPast(args)
-}
-
-function mapOpenAIUsage(usage: Record<string, unknown>): TokenUsage {
-  const details = asRecord(usage.prompt_tokens_details)
-  return {
-    input: num(usage.prompt_tokens) ?? num(usage.input_tokens) ?? 0,
-    output: num(usage.completion_tokens) ?? num(usage.output_tokens) ?? 0,
-    cacheRead: num(details?.cached_tokens) ?? num(usage.cache_read_input_tokens) ?? 0,
-    cacheWrite:
-      num(details?.cache_write_tokens) ?? num(usage.cache_creation_input_tokens) ?? 0,
-  }
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
-  return value as Record<string, unknown>
-}
-
-function num(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }

@@ -11,6 +11,11 @@ function copyUsage(usage: TokenUsage): TokenUsage {
   }
 }
 
+/** The size of the whole prompt, cached or not. */
+export function promptTokens(usage: Pick<TokenUsage, 'input'> & Partial<TokenUsage>): number {
+  return usage.input + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0)
+}
+
 export function estimateUsd(usage: TokenUsage, profile: ModelProfile): number {
   return (
     (usage.input * profile.inputUsdPerMTok +

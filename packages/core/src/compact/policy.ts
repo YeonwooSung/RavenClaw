@@ -1,4 +1,5 @@
-import type { CompactPolicy, ModelProfile } from '../types'
+import { promptTokens } from '../cost/tracker'
+import type { CompactPolicy, ModelProfile, TokenUsage } from '../types'
 
 export function defaultCompactPolicy(): CompactPolicy {
   return {
@@ -39,12 +40,11 @@ export function shouldAutocompact(opts: {
   lastRequestAt?: number
   now?: number
 }): 'skip' | 'compact' | 'context_full' {
-  const limit = hardLimit(opts.model, opts.compact)
   const broken =
     !opts.enabled || opts.consecutiveFailures >= opts.compact.maxConsecutiveFailures
 
   if (broken) {
-    return opts.estimatedTokens >= limit ? 'context_full' : 'skip'
+    return opts.estimatedTokens >= hardLimit(opts.model, opts.compact) ? 'context_full' : 'skip'
   }
 
   if (opts.forceReactive) return 'compact'
@@ -60,18 +60,9 @@ export function shouldAutocompact(opts: {
     return 'compact'
   }
 
-  if (opts.anchoredTokens === undefined) {
-    return opts.estimatedTokens >= limit ? 'context_full' : 'skip'
-  }
-
-  const threshold = compactThreshold(opts.model, opts.compact)
-  if (
-    opts.estimatedTokens + COMPACTION_PROMPT_TOKENS >= threshold ||
-    opts.anchoredTokens + COMPACTION_PROMPT_TOKENS >= threshold
-  ) {
-    return 'compact'
-  }
-  return 'skip'
+  // Not every server reports usage, so the estimate alone can also reach the threshold.
+  const tokens = Math.max(opts.estimatedTokens, opts.anchoredTokens ?? 0)
+  return tokens + COMPACTION_PROMPT_TOKENS >= compactThreshold(opts.model, opts.compact) ? 'compact' : 'skip'
 }
 
 const NEAR_COMPACT_TOKENS = 2000
@@ -81,7 +72,7 @@ export function nearCompact(opts: {
   estimatedTokens: number
   model: ModelProfile
   compact: CompactPolicy
-  usage?: { input: number }
+  usage?: Pick<TokenUsage, 'input'> & Partial<TokenUsage>
 }): boolean {
   if (
     opts.compact.enabled &&
@@ -91,7 +82,7 @@ export function nearCompact(opts: {
   }
   if (opts.usage !== undefined) {
     const usable = opts.model.contextWindow - opts.model.reserveOutputTokens
-    if (opts.usage.input >= NEAR_COMPACT_USAGE_RATIO * usable) return true
+    if (promptTokens(opts.usage) >= NEAR_COMPACT_USAGE_RATIO * usable) return true
   }
   return false
 }

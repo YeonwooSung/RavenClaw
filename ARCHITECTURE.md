@@ -652,7 +652,9 @@ Disabled list: `$RAVENCLAW_HOME/skills-disabled.json` (`packages/core/src/skills
 - `llmSummarize: false` in the policy object; **config default is `true`** (`defaultConfig.compact.llmSummarize`). `compactPolicyFromConfig` overlays config onto the policy.
 - cache-expiry compact: 1h idle and ≥2000 estimated tokens
 
-The soft threshold is `contextWindow - reserveOutputTokens - autoCompactBuffer`. After compaction in the same turn, only fresh usage anchors count. Below the hard limit including reserved output, wait for new messages worth 20% of the soft threshold (at least 1,024 estimated tokens). Each request can still recover once from a provider context overflow.
+The soft threshold is `contextWindow - reserveOutputTokens - autoCompactBuffer`. It is compared with the last reported usage and with the estimate, whichever is larger. A server that reports no usage is judged on the estimate alone. After compaction in the same turn, only fresh usage anchors count. Below the hard limit including reserved output, wait for new messages worth 20% of the soft threshold (at least 1,024 estimated tokens). Each request can still recover once from a provider context overflow.
+
+A compaction that does not make the transcript smaller counts toward `maxConsecutiveFailures`. At the hard limit the turn ends with `context_full` when compaction is off, has failed that many times, or, without reported usage, cannot make the transcript smaller.
 
 `mechanicalSummary` lists user text clips and tool names + path/command/pattern. `compactSummary` asks the provider for a factual span summary (1024 max tokens). `runAutocompact` writes a compact boundary, inactivates old message rows (`active=0`), and inserts the summary as a user row, followed by a short assistant row when the kept tail starts with a user row (`buildPostCompactMessages` in `repair.ts`).
 
@@ -703,6 +705,8 @@ File history copies pre-images under `$RAVENCLAW_HOME/file-history/<sessionId>/0
 | `orcarouter` | `OpenAICompatProvider` id=`orcarouter` | `https://api.orcarouter.ai/v1` (`ORCAROUTER_BASE_URL` optional) | `ORCAROUTER_API_KEY` |
 | `openai_responses` | `OpenAIResponsesProvider` | OpenAI Responses | used internally / tests |
 | `included` | `createIncludedGatewayProvider` | `included.gatewayUrl` | `RAVENCLAW_INCLUDED_TOKEN` |
+
+`TokenUsage.input` leaves out cached tokens on every provider, so the prompt size is `input + cacheRead + cacheWrite` (`promptTokens`). Chat Completions requests send `stream_options: { include_usage: true }`. If a server rejects that field with 400 or 422, the request is sent once more without it, and the provider instance stops sending it.
 
 Model ids are **opaque pass-through**. RavenClaw does not rewrite them to a remote catalog and does not fetch vendor `/models` at runtime.
 

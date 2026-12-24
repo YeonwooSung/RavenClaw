@@ -109,6 +109,7 @@ export type { ModelFamily, ModelRole } from './cost/models'
 export {
   CostTracker,
   estimateUsd,
+  promptTokens,
   formatCostLine,
   formatUsd,
 } from './cost/tracker'

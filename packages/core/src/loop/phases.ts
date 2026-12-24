@@ -18,6 +18,7 @@ import type {
   Turn,
 } from '../types'
 import { getLastRequestAt } from '../compact/last-request'
+import { promptTokens } from '../cost/tracker'
 import { compactThreshold, hardLimit, shouldAutocompact } from '../compact/policy'
 import { takeChildOutput } from '../tools/set-output'
 import { applyToolResultBudget, microcompact, runAutocompact } from '../compact/prune'
@@ -241,16 +242,20 @@ function lastAnchoredTokens(messages: Message[]): number | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]
     if (msg?.role === 'assistant' && msg.usage) {
-      return msg.usage.input + msg.usage.output + msg.usage.cacheRead + msg.usage.cacheWrite
+      return promptTokens(msg.usage) + msg.usage.output
     }
   }
   return undefined
 }
 
+function compactBoundary(state: LoopState): number {
+  return state.compactBoundaryId === undefined
+    ? -1 : state.turn.messages.findIndex(msg => msg.id === state.compactBoundaryId)
+}
+
 function compactDecision(state: LoopState): 'skip' | 'compact' | 'context_full' {
   const messages = state.turn.messages
-  const boundary = state.compactBoundaryId === undefined
-    ? -1 : messages.findIndex(msg => msg.id === state.compactBoundaryId)
+  const boundary = compactBoundary(state)
   const fresh = messages.slice(boundary + 1)
   // Usage on the retained tail measured the request BEFORE compression.
   const anchoredTokens = lastAnchoredTokens(fresh)
@@ -270,7 +275,7 @@ function compactDecision(state: LoopState): 'skip' | 'compact' | 'context_full' 
     compact: state.compact,
     consecutiveFailures: state.compactFailures,
   }
-  if (anchoredTokens !== undefined || boundary >= 0) opts.anchoredTokens = anchoredTokens ?? 0
+  if (anchoredTokens !== undefined) opts.anchoredTokens = anchoredTokens
   if (lastRequestAt !== undefined) opts.lastRequestAt = lastRequestAt
   return shouldAutocompact(opts)
 }
@@ -296,9 +301,19 @@ export async function* maybeCompact(
   }
   if (afterCheap !== 'compact') return { action: 'continue' }
 
+  const before = estimateTokens(state.turn.messages)
+  // With usage the provider has measured the transcript, so it decides whether the request still fits.
+  const unmeasured = lastAnchoredTokens(state.turn.messages.slice(compactBoundary(state) + 1)) === undefined
+  // Called when compaction cannot make the transcript smaller.
+  const withoutReduction = (): PhaseResult =>
+    estimateTokens(state.turn.messages) >= hardLimit(state.model, state.compact) &&
+    (unmeasured || state.compactFailures >= state.compact.maxConsecutiveFailures)
+      ? { action: 'return', end: { reason: 'context_full' } }
+      : { action: 'continue' }
+
   const tail = selectProtectedTail(state.turn.messages, state.compact.protectLastMessages)
   const cut = state.turn.messages.length - tail.length
-  if (cut <= 0) return { action: 'continue' }
+  if (cut <= 0) return withoutReduction()
 
   const middle = state.turn.messages.slice(0, cut)
   try {
@@ -323,10 +338,11 @@ export async function* maybeCompact(
     state.turn.messages = result.messages
     forgetReadsNotInTail(state.turn, result.messages)
     state.turn.compactGeneration = result.generation
-    state.compactFailures = 0
+    const smaller = estimateTokens(result.messages) < before
+    state.compactFailures = smaller ? 0 : state.compactFailures + 1
     state.compactBoundaryId = result.messages.at(-1)?.id
     yield { type: 'compact', summary, generation: result.generation }
-    return { action: 'continue' }
+    return smaller ? { action: 'continue' } : withoutReduction()
   } catch {
     state.compactFailures += 1
     if (

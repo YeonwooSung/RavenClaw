@@ -5,7 +5,6 @@ import type {
   ProviderChunk,
   ProviderRequest,
   SystemPart,
-  TokenUsage,
 } from '@ravenclaw/core'
 import { defaultModelId, getModelProfile } from '@ravenclaw/core'
 import {
@@ -19,6 +18,7 @@ import {
   tryParseJson,
 } from './errors'
 import { argumentText, PendingToolCalls, type PendingToolCall } from './tool-calls'
+import { mapOpenAIUsage } from './usage'
 
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1'
 const DEFAULT_MODEL = defaultModelId('openai')
@@ -200,7 +200,7 @@ export class OpenAIResponsesProvider implements Provider {
           else stopReason = 'completed'
           // The output limit is reported here, after the call itself was marked done.
           yield* calls.finish(stopReason, true)
-          const usage = mapResponsesUsage(asRecord(resp?.usage) ?? asRecord(body.usage))
+          const usage = mapOpenAIUsage(asRecord(resp?.usage) ?? body.usage)
           if (usage && !usageYielded) {
             usageYielded = true
             yield { type: 'usage', usage }
@@ -413,26 +413,7 @@ function pendingByItem(
   return undefined
 }
 
-function mapResponsesUsage(raw: Record<string, unknown> | undefined): TokenUsage | undefined {
-  if (!raw) return undefined
-  const details = asRecord(raw.input_tokens_details)
-  const usage: TokenUsage = {
-    input: num(raw.input_tokens) ?? num(raw.prompt_tokens) ?? 0,
-    output: num(raw.output_tokens) ?? num(raw.completion_tokens) ?? 0,
-    cacheRead: num(details?.cached_tokens) ?? num(raw.cache_read_input_tokens) ?? 0,
-    cacheWrite: num(details?.cache_write_tokens) ?? num(raw.cache_creation_input_tokens) ?? 0,
-  }
-  if (usage.input === 0 && usage.output === 0 && usage.cacheRead === 0 && usage.cacheWrite === 0) {
-    return undefined
-  }
-  return usage
-}
-
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   return value as Record<string, unknown>
-}
-
-function num(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }

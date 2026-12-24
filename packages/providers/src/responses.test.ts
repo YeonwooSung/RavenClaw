@@ -143,7 +143,7 @@ describe('OpenAIResponsesProvider', () => {
     expect(chunks.some((c) => c.type === 'stop' && c.reason === 'completed')).toBe(true)
     expect(chunks.find((c) => c.type === 'usage')).toEqual({
       type: 'usage',
-      usage: { input: 12, output: 3, cacheRead: 4, cacheWrite: 0 },
+      usage: { input: 8, output: 3, cacheRead: 4, cacheWrite: 0 },
     })
   })
 

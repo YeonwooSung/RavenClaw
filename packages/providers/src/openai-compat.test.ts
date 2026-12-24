@@ -70,7 +70,7 @@ describe('OpenAICompatProvider', () => {
     const usage = chunks.find((c) => c.type === 'usage')
     expect(usage).toEqual({
       type: 'usage',
-      usage: { input: 12, output: 3, cacheRead: 4, cacheWrite: 0 },
+      usage: { input: 8, output: 3, cacheRead: 4, cacheWrite: 0 },
     })
   })
 

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { estimateTokens } from '../loop/budget'
 import { assembleRequest, streamModel, maybeCompact, type LoopState } from '../loop/phases'
 import { createMemoryStore } from '../session/memory-store'
 import type {
@@ -319,6 +320,77 @@ describe('maybeCompact', () => {
     expect(events).toEqual([])
     expect(state.turn.compactGeneration).toBe(0)
     expect(state.turn.messages.map((msg) => msg.id)).toEqual(['u0', 'a0', 'u1', 'a1'])
+  })
+
+  // Hard limit 29,000 tokens, threshold 15,800.
+  const over = 'x'.repeat(4 * 30_000)
+
+  test('without usage, a transcript over the hard limit is compacted', async () => {
+    const state = await makeState({
+      messages: [user('u0', over, 1), asstText('a0', 'ok', 2), user('u1', 'recent', 3), asstText('a1', 'ok', 4)],
+    })
+    const { events, result } = await drain(state)
+    expect(result).toEqual({ action: 'continue' })
+    expect(events).toMatchObject([{ type: 'compact', generation: 1 }])
+    expect(estimateTokens(state.turn.messages)).toBeLessThan(1_000)
+    expect((await drain(state)).events).toEqual([])
+  })
+
+  test('without usage, nothing to cut ends the turn only over the hard limit', async () => {
+    const full = await makeState({ messages: [user('u0', over, 1)] })
+    expect(await drain(full)).toEqual({ events: [], result: { action: 'return', end: { reason: 'context_full' } } })
+    const fits = await makeState({ messages: [user('u0', 'x'.repeat(4 * 20_000), 1)] })
+    expect(await drain(fits)).toEqual({ events: [], result: { action: 'continue' } })
+  })
+
+  test('without usage, a compaction that does not shrink the transcript ends the turn', async () => {
+    const state = await makeState({
+      messages: [user('u0', 'old', 1), asstText('a0', 'ok', 2), user('u1', over, 3), asstText('a1', 'ok', 4)],
+    })
+    const { events, result } = await drain(state)
+    expect(events).toHaveLength(1)
+    expect(result).toEqual({ action: 'return', end: { reason: 'context_full' } })
+  })
+
+  test('a smaller transcript is still sent when the estimate stays over the limit', async () => {
+    const state = await makeState({
+      messages: [user('u0', over, 1), asstText('a0', 'ok', 2), user('u1', over, 3), asstText('a1', 'ok', 4)],
+    })
+    const { events, result } = await drain(state)
+    expect(events).toHaveLength(1)
+    expect(result).toEqual({ action: 'continue' })
+
+    // If the provider refuses it, the overflow recovery still has its one attempt.
+    let attempts = 0
+    state.provider = {
+      ...dummyProvider(),
+      async *stream() {
+        attempts += 1
+        throw Object.assign(new Error('context length exceeded'), { retryable: false, status: 400 })
+      },
+    }
+    const gen = streamModel(state, assembleRequest(state))
+    let next = await gen.next()
+    while (!next.done) next = await gen.next()
+    expect(next.value).toEqual({ action: 'return', end: { reason: 'context_full' } })
+    expect(attempts).toBe(2)
+    expect(state.turn.compactGeneration).toBe(2)
+  })
+
+  test('with usage, compactions that do not shrink count toward the failure limit', async () => {
+    const usage = { input: 26_000, output: 50, cacheRead: 0, cacheWrite: 0 }
+    const state = await makeState({
+      messages: [user('u0', 'old', 1), asstText('a0', 'ok', 2), user('u1', over, 3), asstText('a1', 'ok', 4, usage)],
+    })
+    const results = []
+    for (let i = 0; i < 4; i++) {
+      // Only the previous summary is outside the tail.
+      state.compact = compact({ protectLastMessages: state.turn.messages.length - 1 })
+      const { events, result } = await drain(state)
+      results.push([events.length, result.action])
+      state.turn.messages.push(asstText(`new${i}`, 'ok', 5 + i, usage))
+    }
+    expect(results).toEqual([[1, 'continue'], [1, 'continue'], [1, 'return'], [0, 'return']])
   })
 
   test('compact leaves MEMORY system snapshot untouched', async () => {

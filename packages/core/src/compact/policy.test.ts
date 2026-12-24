@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { CompactPolicy, ModelProfile } from '../types'
 import {
+  COMPACTION_PROMPT_TOKENS,
   compactThreshold,
   defaultCompactPolicy,
   hardLimit,
@@ -57,16 +58,19 @@ describe('compactThreshold / hardLimit', () => {
 })
 
 describe('shouldAutocompact', () => {
-  test('unanchored estimate does not autocompact', () => {
-    expect(
+  test('unanchored estimate compacts at the same threshold as an anchor', () => {
+    const decide = (estimatedTokens: number, anchoredTokens?: number) =>
       shouldAutocompact({
         enabled: true,
-        estimatedTokens: 180_000,
+        estimatedTokens,
+        ...(anchoredTokens === undefined ? {} : { anchoredTokens }),
         model: model(),
         compact: compact(),
         consecutiveFailures: 0,
-      }),
-    ).toBe('skip')
+      })
+    const first = compactThreshold(model(), compact()) - COMPACTION_PROMPT_TOKENS
+    expect([decide(first - 1), decide(first)]).toEqual(['skip', 'compact'])
+    expect([decide(0, first - 1), decide(0, first)]).toEqual(['skip', 'compact'])
   })
 
   test('anchored over threshold → compact', () => {
@@ -106,7 +110,7 @@ describe('shouldAutocompact', () => {
     ).toBe('skip')
   })
 
-  test('unanchored first request over hard limit → context_full', () => {
+  test('unanchored first request over hard limit → compact', () => {
     expect(
       shouldAutocompact({
         enabled: true,
@@ -115,7 +119,7 @@ describe('shouldAutocompact', () => {
         compact: compact(),
         consecutiveFailures: 0,
       }),
-    ).toBe('context_full')
+    ).toBe('compact')
   })
 
   test('forceReactive compact even without an anchored sample', () => {
@@ -303,5 +307,12 @@ describe('nearCompact', () => {
         usage: { input: 144_000 },
       }),
     ).toBe(true)
+  })
+
+  test('cached prompt tokens count toward the window', () => {
+    const near = (usage: { input: number; cacheRead?: number; cacheWrite?: number }) =>
+      nearCompact({ estimatedTokens: 10, model: model(), compact: compact(), usage })
+    expect(near({ input: 1_000, cacheRead: 140_000, cacheWrite: 3_000 })).toBe(true)
+    expect(near({ input: 1_000, cacheRead: 139_999, cacheWrite: 3_000 })).toBe(false)
   })
 })

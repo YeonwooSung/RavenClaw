@@ -75,6 +75,7 @@ export const SESSION_LOCK_TTL_MS = 120_000
 export const SESSION_LOCK_RENEW_MS = 30_000
 
 export interface TokenUsage {
+  /** Prompt tokens outside the cache. The whole prompt is `input + cacheRead + cacheWrite`. */
   input: number
   output: number
   cacheRead: number
