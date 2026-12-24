@@ -113,11 +113,20 @@ export function assembleRequest(state: LoopState): ProviderRequest {
   }
 }
 
-const CONTEXT_OVERFLOW = /prompt too long|context.?length|too many tokens/i
+const CONTEXT_OVERFLOW =
+  /prompt (is )?too long|context.?length|too many tokens|input is too long|exceeds? the context window/i
+// Messages that mention tokens or length but that compacting cannot fix.
+const RATE_LIMIT = /rate.?limit|per (second|minute|hour|day)|\b[TR]PM\b/i
+const OUTPUT_LIMIT_INVALID =
+  /max_(completion_|output_)?tokens\b.{0,40}?(too large|must be|should be|cannot exceed)/i
 
-function isContextOverflow(error: unknown): boolean {
-  if (isProviderErrorLike(error) && error.status === 413) return true
-  return CONTEXT_OVERFLOW.test(error instanceof Error ? error.message : String(error))
+export function isContextOverflow(error: unknown): boolean {
+  const status = isProviderErrorLike(error) ? error.status : undefined
+  if (status === 413) return true
+  if (status === 429) return false
+  const message = error instanceof Error ? error.message : String(error)
+  if (RATE_LIMIT.test(message) || OUTPUT_LIMIT_INVALID.test(message)) return false
+  return CONTEXT_OVERFLOW.test(message)
 }
 
 export async function* streamModel(

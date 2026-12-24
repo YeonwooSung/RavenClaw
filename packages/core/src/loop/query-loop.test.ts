@@ -2463,6 +2463,49 @@ describe('queryLoop via SessionEngine', () => {
     expect(twice.streamCount).toBe(2)
   })
 
+  test('Anthropic "prompt is too long" rejection recovers by compacting', async () => {
+    const store = createMemoryStore()
+    const session = makeSession({ id: 'sess_overflow_anthropic' })
+    await store.createSession(session)
+    const prior: Message[] = [
+      {
+        id: 'u0',
+        role: 'user',
+        blocks: [{ type: 'text', text: 'old question' }],
+        createdAt: 1,
+      },
+      {
+        id: 'a0',
+        role: 'assistant',
+        blocks: [{ type: 'text', text: 'old answer' }],
+        createdAt: 2,
+      },
+    ]
+    for (const msg of prior) {
+      if (msg.role === 'user') await store.persistUser(session.id, msg)
+      else if (msg.role === 'assistant') await store.persistAssistant(session.id, msg)
+    }
+    const provider = createFakeProvider([
+      async function* () {
+        throw Object.assign(
+          new Error(
+            'provider HTTP 400: {"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 208310 tokens > 200000 maximum"}}',
+          ),
+          { retryable: false, status: 400 },
+        )
+      },
+      textThenStop('recovered'),
+    ])
+    const engine = await createSessionEngine({
+      ...engineOpts({ provider, store, session, messages: prior }),
+      compact: { ...defaultCompact(), protectLastMessages: 1 },
+    })
+    const { events, result } = await collect(engine.submitMessage('go'))
+    expect(result).toEqual({ reason: 'completed' })
+    expect(provider.streamCount).toBe(2)
+    expect(events.some((event) => event.type === 'compact')).toBe(true)
+  })
+
   test('context-length message compact-retries; retryable 429 still retries without compact', async () => {
     const store = createMemoryStore()
     const session = makeSession({ id: 'sess_overflow_msg' })
