@@ -69,6 +69,7 @@ const GIT_DIFF_OPTIONS = new Set([...DIFF_OPTIONS, '--cached', '--staged', '--me
 const GIT_LOG_OPTIONS = new Set([
   ...DIFF_OPTIONS,
   '--oneline', '--format', '--pretty', '--abbrev-commit', '--no-abbrev-commit', '--date', '--relative-date', '--decorate', '--no-decorate',
+  '--clear-decorations', '--no-show-signature',
   '--decorate-refs', '--decorate-refs-exclude', '--graph', '--no-graph', '--source', '--log-size', '--parents', '--children', '--left-right',
   '--show-linear-break', '--notes', '--no-notes', '--encoding', '--expand-tabs', '--no-expand-tabs', '--mailmap', '--no-mailmap',
   '--max-count', '--skip', '--since', '--after', '--until', '--before', '--author', '--committer', '--grep', '--grep-reflog', '--all-match',
@@ -170,8 +171,8 @@ function splitShellWords(command: string): ShellWord[] | undefined {
       word.text += next
     } else {
       if (char === '(' || char === ')') return undefined
-      // Brace expansion needs a comma or a range; `stash@{0}` has neither.
-      if (char === '{' && /,|\.\./.test(command.slice(i))) return undefined
+      // Brace expansion needs a comma or a range; `stash@{0}` and the braces of `@{u}..HEAD` have neither.
+      if (char === '{' && /,|\.\./.test(command.slice(i)) && !/^\{\w+\}[^{},]*$/.test(command.slice(i))) return undefined
       if (char === '*' || char === '?' || char === '[') word.glob = true
       word.text += char
     }
@@ -230,7 +231,7 @@ function hasOnlyOptions(args: string[], long: ReadonlySet<string>, short: RegExp
 
 /** Formats that print a signature start gpg. */
 function startsGpg(arg: string): boolean {
-  return /%G|%\(signature/.test(arg)
+  return /%[-+ ]?G|%\(signature/.test(arg)
 }
 
 export function matchesDangerousPattern(command: string): boolean {

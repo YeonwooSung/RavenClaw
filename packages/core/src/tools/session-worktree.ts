@@ -187,10 +187,11 @@ function unmergedCommitsRefusal(row: SessionWorktree, tips: string[], trust: Pro
   if (!log.ok) return UNCHECKED_COMMITS
   const names = log.stdout.trim().split('\n')
   const more = names.length > NAMED_COMMITS ? `; and ${names.length - NAMED_COMMITS} more` : ''
+  const saves = tips.map((sha, i) => `git branch <name${tips.length > 1 ? `-${i + 1}` : ''}> ${sha.slice(0, 12)}`)
   return (
     `worktree has ${names.length} commit${names.length === 1 ? '' : 's'} on no other branch: ` +
     `${names.slice(0, NAMED_COMMITS).join('; ')}${more}. ` +
-    `Merge first, save with git branch <name> ${tips.map((sha) => sha.slice(0, 12)).join(' / ')}, use action keep, or pass discard_changes to remove`
+    `Merge first, save with ${saves.map((command) => `\`${command}\``).join(' and ')}, use action keep, or pass discard_changes to remove`
   )
 }
 

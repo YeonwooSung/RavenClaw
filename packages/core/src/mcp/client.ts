@@ -21,6 +21,8 @@ export interface McpToolBridgeOpts {
   initializeTimeoutMs?: number
   /** Limit for one `tools/list`, all pages together. */
   listToolsTimeoutMs?: number
+  /** Limit for one `resources/list`. */
+  listResourcesTimeoutMs?: number
 }
 
 export function createMcpToolBridge(
@@ -88,7 +90,8 @@ export function createMcpToolBridge(
     async listResources() {
       await ensureReady()
       try {
-        const raw = await transport.request('resources/list', {})
+        const raw = await withTimeout('resources/list', opts?.listResourcesTimeoutMs, (signal) =>
+          transport.request('resources/list', {}, { signal }))
         return parseListResourcesResult(raw)
       } catch (error) {
         // Only a server without resources has none to list; any other failure must be seen.
@@ -108,10 +111,10 @@ export function createMcpToolBridge(
   }
 }
 
-/** `initialize` or `tools/list` was not answered in time. */
+/** `initialize`, `tools/list` or `resources/list` was not answered in time. */
 export class McpTimeoutError extends Error {}
 
-/** Rejects after `ms` even if the transport ignores the signal, so a silent server cannot hang startup. */
+/** Rejects after `ms` even if the transport ignores the signal, so a silent server cannot hang startup or hide other servers. */
 async function withTimeout<T>(
   method: string,
   ms: number = MCP_STARTUP_TIMEOUT_MS,

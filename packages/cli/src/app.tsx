@@ -430,8 +430,9 @@ export function App(props: AppProps) {
     }
   }, [liveEvents])
 
-  // Cancels (Esc, /stop, /clear) and an in-flight resume stop a pending follow-up.
+  // Cancels (Esc, /stop, a /clear that was not refused) and an in-flight resume stop a pending follow-up.
   const cancelsRef = useRef(0)
+  const clearingRef = useRef<Promise<void>>(undefined)
   const resumingRef = useRef(false)
 
   const takeQueued = useCallback(() => {
@@ -502,7 +503,8 @@ export function App(props: AppProps) {
                 store: runtime.store,
                 sessionId: engine.session.id,
                 beforeLastEnd,
-                shouldRun: () => {
+                shouldRun: async () => {
+                  await clearingRef.current
                   if (!ownsView() || resumingRef.current) return 'detached'
                   return cancelsRef.current === cancels ? 'run' : 'cancelled'
                 },
@@ -693,8 +695,9 @@ export function App(props: AppProps) {
             return
           case 'clear':
             void (async () => {
-              cancelsRef.current++
-              const result = await runtimeRef.current.engine.clearKeepId()
+              const clear = runtimeRef.current.engine.clearKeepId()
+              clearingRef.current = clear.then((done) => { if (done.ok) cancelsRef.current++ }, () => undefined)
+              const result = await clear
               if (!result.ok) {
                 setNotice(result.notice)
                 return

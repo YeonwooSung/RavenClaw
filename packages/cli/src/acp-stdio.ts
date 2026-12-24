@@ -10,12 +10,14 @@ import {
   type JsonRpcRequest,
 } from '@ravenclaw/acp'
 import type { ConfigFlags, McpServerConfig, ResolvedConfig, UserSubmitInput } from '@ravenclaw/core'
-import { bootCli, createAskBridge, openNewSession, resumeRuntime, type CliRuntimeBase } from './engine'
+import { bootCli, createAskBridge, openNewSession, resumeRuntime, type CliRuntime, type CliRuntimeBase } from './engine'
 
 export type AcpStdioBoot = () => Promise<{
   engine?: AcpEngine
   create?: (sessionId: string, opts?: AcpEngineFactoryOpts) => Promise<AcpEngine>
   load?: (sessionId: string, opts?: AcpEngineFactoryOpts) => Promise<AcpEngine>
+  /** Runs once, after stdin has closed and the last prompt is done. */
+  close?: () => Promise<void>
 }>
 
 export type RunAcpStdioOpts = {
@@ -113,6 +115,7 @@ export async function runAcpStdio(opts: RunAcpStdioOpts = {}): Promise<void> {
   for (const waiter of pending.values()) waiter.reject(new Error('stdin closed'))
   pending.clear()
   await Promise.all(tasks)
+  await booted?.close?.()
 }
 
 async function* readLines(
@@ -131,24 +134,37 @@ async function* readLines(
   if (buf.length > 0) yield buf
 }
 
-async function defaultBoot(flags: ConfigFlags): Promise<{
-  create: (sessionId: string, opts?: AcpEngineFactoryOpts) => Promise<AcpEngine>
-  load: (sessionId: string, opts?: AcpEngineFactoryOpts) => Promise<AcpEngine>
-}> {
-  const runtime = await bootCli({
+async function defaultBoot(flags: ConfigFlags): ReturnType<AcpStdioBoot> {
+  return createAcpBoot(await bootCli({
     flags,
     createSession: false,
     surface: 'headless',
     lockHolder: 'acp',
-  })
+  }), flags)
+}
+
+export function createAcpBoot(runtime: CliRuntimeBase, flags: ConfigFlags): Awaited<ReturnType<AcpStdioBoot>> {
+  // ACP cannot close a session, so each one keeps its MCP servers until the connection ends.
+  const closers: Array<() => Promise<void>> = []
+  let closed = false
+  const keep = ({ engine, mcpCloser }: CliRuntime): AcpEngine => {
+    // A session can still be opening when the connection ends.
+    if (closed) void mcpCloser?.().catch(() => undefined)
+    else if (mcpCloser) closers.push(mcpCloser)
+    return engine
+  }
   return {
     create: async (sessionId, opts) => {
       const next = applyAcpAskUserHost(withAcpAsk(applyAcpSessionNew(runtime, opts), opts), flags)
-      return (await openNewSession(next, { sessionId })).engine
+      return keep(await openNewSession(next, { sessionId }))
     },
     load: async (sessionId, opts) => {
       const next = applyAcpAskUserHost(withAcpAsk(runtime, opts), flags)
-      return (await resumeRuntime(next, sessionId)).engine
+      return keep(await resumeRuntime(next, sessionId))
+    },
+    close: async () => {
+      closed = true
+      await Promise.allSettled(closers.splice(0).map((close) => close()))
     },
   }
 }

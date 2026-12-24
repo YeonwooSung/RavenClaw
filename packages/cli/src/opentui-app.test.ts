@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -20,12 +20,15 @@ import {
 import { createAskBridge, type AskBridge, type CliRuntime } from './engine'
 import { runOpenTuiApp } from './opentui-app'
 
+const TEST_DIR = mkdtempSync(join(tmpdir(), 'raven-test-cwd-'))
+afterAll(() => rmSync(TEST_DIR, { recursive: true, force: true }))
+
 function makeSession(over: Partial<SessionRecord> = {}): SessionRecord {
   return {
     id: 'sess_opentui',
     createdAt: 1,
     updatedAt: 1,
-    cwd: '/tmp',
+    cwd: TEST_DIR,
     model: 'dummy',
     permissionMode: 'default',
     compactGeneration: 0,
@@ -62,7 +65,7 @@ function fakeRuntime(
     config: {
       ads: { feedUrl: '' },
       profile: { id: 'dummy' },
-      home: '/tmp/ravenclaw-home',
+      home: join(TEST_DIR, 'home'),
       model: 'dummy',
       mcp: { servers: [] },
     },
@@ -258,6 +261,51 @@ describe('runOpenTuiApp', () => {
     await settle()
     expect(submitted).toEqual(['first', '[mailbox]'])
     expect(session.followup).toBe('slot text')
+  })
+
+  test.each([false, true])('/clear between a turn and its follow-up, done: %s', async (ok) => {
+    const session = makeSession()
+    const submitted: string[] = []
+    const engine = fakeEngine(session, async function* (text) {
+      submitted.push(text)
+      if (text === '[mailbox]') session.followup = 'slot text'
+      const reason = text === 'first' ? ('max_rounds' as const) : ('completed' as const)
+      session.lastEnd = { reason }
+      return { reason }
+    })
+    engine.getFollowup = () => session.followup ?? null
+    engine.clearFollowup = async () => {
+      delete session.followup
+    }
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    engine.whenTreeStop = async () => {
+      if (submitted.includes('[mailbox]')) await gate
+      return { descendantWork: false, thisSessionWork: false }
+    }
+    engine.clearKeepId = async () => {
+      release()
+      await Bun.sleep(20)
+      if (!ok) return { ok, notice: 'pending permission ask' }
+      delete session.followup
+      return { ok, notice: 'session cleared' }
+    }
+    const store = fakeStore()
+    const mail = ['wake']
+    store.peekAgentMail = async () => mail.splice(0)
+    await runOpenTuiApp(fakeRuntime(engine, { store }), {
+      input: {
+        async *[Symbol.asyncIterator]() {
+          yield 'first'
+          await Bun.sleep(20)
+          yield '/clear'
+          await Bun.sleep(20)
+          yield '/quit'
+        },
+      },
+      write: () => undefined,
+    })
+    expect(submitted).toEqual(['first', '[mailbox]', ...(ok ? [] : ['slot text'])])
   })
 
   test('included funding writes house dock lines', async () => {

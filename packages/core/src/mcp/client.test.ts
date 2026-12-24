@@ -237,6 +237,12 @@ describe('createMcpToolBridge', () => {
     }
   })
 
+  test('resources/list times out, so that a silent server does not hide the others', async () => {
+    const silent = fakeTransport(defaultHandlers({ 'resources/list': () => new Promise<never>(() => undefined) }))
+    const listing = within(createMcpToolBridge(silent, { listResourcesTimeoutMs: 20 }).listResources())
+    await expect(listing).rejects.toThrow('MCP resources/list timed out after 20 ms')
+  })
+
   test('listTools rejects a malformed tools/list payload', async () => {
     const transport = fakeTransport(
       defaultHandlers({

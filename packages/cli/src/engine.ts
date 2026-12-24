@@ -556,6 +556,7 @@ async function finishOpenEngine(
   if (servers.length > 0) {
     const loaded = await loadConfiguredMcpTools(servers, {
       ...(opts.spawnMcp ? { spawn: opts.spawnMcp } : {}),
+      canResume: opts.lockHolderName === 'tui',
       elicit: async (params, signal) => {
         if (opts.askUserHost !== true) return { action: 'cancel' }
         if (session.permissionMode === 'dontAsk') return { action: 'cancel' }

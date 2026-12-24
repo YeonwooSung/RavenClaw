@@ -169,6 +169,16 @@ describe('writes below .ravenclaw', () => {
     expect(readdirSync(join(cwd, '.ravenclaw'))).toEqual(['todo.json'])
   })
 
+  test('a file that the user made read-only is refused and kept', () => {
+    projectSessionTodos(cwd, [])
+    const file = join(cwd, '.ravenclaw/todo.json')
+    chmodSync(file, 0o444)
+    const before = readFileSync(file, 'utf8')
+    expect(() => projectSessionTodos(cwd, [{ text: 't', status: 'pending' }])).toThrow('todo.json is read-only')
+    expect([readFileSync(file, 'utf8'), lstatSync(file).mode & 0o777]).toEqual([before, 0o444])
+    expect(readdirSync(join(cwd, '.ravenclaw'))).toEqual(['todo.json'])
+  })
+
   test('pruning does not move a skill of the user that a project links to', () => {
     const skill = join(home, 'shared', 'old')
     mkdirSync(skill, { recursive: true })

@@ -1,15 +1,19 @@
 import { describe, expect, test } from 'bun:test'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import type { UserSubmitInput } from '@ravenclaw/core'
 import { PROTOCOL_VERSION, type AcpEngine, type AcpEngineFactoryOpts } from '@ravenclaw/acp'
 import {
   applyAcpAskUserHost,
   applyAcpSessionNew,
+  createAcpBoot,
   overlayMcpServers,
   parseAcpMcpServers,
   runAcpStdio,
 } from './acp-stdio'
-import type { CliRuntimeBase } from './engine'
+import { bootCli, type CliRuntimeBase } from './engine'
 
 function fakeEngine(opts: {
   events?: unknown[]
@@ -125,6 +129,53 @@ describe('runAcpStdio', () => {
     const sessionId = (afterNew[0] as { result?: { sessionId?: string } }).result?.sessionId
     expect(created).toEqual([sessionId])
   })
+
+  test('the MCP servers of every session end when stdin closes', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'raven-acp-mcp-'))
+    const before = process.env.RAVENCLAW_HOME
+    process.env.RAVENCLAW_HOME = home
+    const runtime = await bootCli({
+      flags: { provider: 'ollama', bare: true }, createSession: false, surface: 'headless', lockHolder: 'acp',
+    }).finally(() => {
+      if (before === undefined) delete process.env.RAVENCLAW_HOME
+      else process.env.RAVENCLAW_HOME = before
+    })
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const pids = () => existsSync(join(home, 'pids')) ? readFileSync(join(home, 'pids'), 'utf8').trim().split('\n').map(Number) : []
+    try {
+      const input = new PassThrough()
+      const output = new PassThrough()
+      const { waitFor } = jsonLines(output)
+      const running = runAcpStdio({ input, output, boot: async () => createAcpBoot(runtime, {}) })
+      const script = `echo $$ >> '${home}/pids'; read a; echo '{"jsonrpc":"2.0","id":1,"result":{}}'; read b; read c; ` +
+        `echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}'; exec sleep 60`
+      const mcpServers = [{ name: 'm', command: 'sh', args: ['-c', script] }]
+      for (const id of [1, 2]) writeJson(input, { jsonrpc: '2.0', id, method: 'session/new', params: { cwd: home, mcpServers } })
+      const created = await waitFor(2) as Array<{ result: { sessionId: string } }>
+      for (const { result } of created) {
+        const deadline = Date.now() + 5_000
+        while (!(await runtime.store.listSessions({ cwd: home })).some((row) => row.id === result.sessionId) && Date.now() < deadline) await Bun.sleep(10)
+      }
+      const deadline = Date.now() + 5_000
+      while (pids().length < 2 && Date.now() < deadline) await Bun.sleep(10)
+      expect(pids()).toHaveLength(2)
+      expect(pids().map(alive)).toEqual([true, true])
+      input.end()
+      await running
+      while (pids().some(alive) && Date.now() < deadline) await Bun.sleep(10)
+      expect(pids().map(alive)).toEqual([false, false])
+    } finally {
+      for (const pid of pids()) if (alive(pid)) process.kill(pid, 'SIGKILL')
+      rmSync(home, { recursive: true, force: true })
+    }
+  }, 20_000)
 
   test('session/new forwards cwd, model, and mcpServers to boot.create', async () => {
     const input = new PassThrough()

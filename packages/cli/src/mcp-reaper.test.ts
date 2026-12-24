@@ -93,7 +93,18 @@ describe('signalProcessGroup', () => {
     const deadline = Date.now() + 2_000
     while (signalProcessGroup(pgid, 0) && Date.now() < deadline) await Bun.sleep(10)
     expect(signalProcessGroup(pgid, 0)).toBe(false)
-    expect(() => process.kill(child, 0)).toThrow()
+    // The group is empty before the system has removed the child.
+    const childIsGone = () => {
+      try {
+        process.kill(child, 0)
+        return false
+      } catch {
+        return true
+      }
+    }
+    const childDeadline = Date.now() + 5_000
+    while (!childIsGone() && Date.now() < childDeadline) await Bun.sleep(10)
+    expect(childIsGone()).toBe(true)
   })
 
   test('never signals its own group or every process', () => {

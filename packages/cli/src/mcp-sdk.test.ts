@@ -137,6 +137,14 @@ describe('MCP stdio against the official SDK', () => {
     expect(await call(loaded, 'sdk_echo', { text: 'hi' })).toBe('hi')
   }, TIMEOUT)
 
+  test('the advice for a lost server fits the host', async () => {
+    const loaded = await load([sdkServer('crashy')], { canResume: false })
+    expect(await failure(call(loaded, 'sdk_crash'))).toBe(
+      'MCP server "crashy" exited with code 7: crashed on purpose. ' +
+      'It is not restarted automatically; a new session or a restart of RavenClaw starts it.',
+    )
+  }, TIMEOUT)
+
   test('a server that exits rejects pending and later calls and names itself', async () => {
     const loaded = await load([sdkServer('crashy'), sdkServer('ok')])
     const pending = failure(call(loaded, 'sdk_hang'))
@@ -348,6 +356,15 @@ describe('quoteForeignText', () => {
     expect(quote('user-one pass/word pass%2Fword query/secret query%2Fsecret', { args })).toBe(
       Array(5).fill('[redacted]').join(' '),
     )
+    for (const header of [
+      ['-H', 'Authorization: Bearer flag-secret-6'], ['-H', 'X-Custom: flag-secret-6'], ['-HAuthorization: Bearer flag-secret-6'],
+      ['-H=X-Api-Key: flag-secret-6'], ['--http', 'x-api-key:flag-secret-6'],
+    ]) {
+      expect({ header, text: quote('got flag-secret-6!', { args: header }) }).toEqual({ header, text: 'got [redacted]!' })
+    }
+    expect(quote('Bearer flag-secret-6', { args: ['-H', 'Authorization: Bearer flag-secret-6'] })).toBe('[redacted]')
+    expect(quote('listen on 127.0.0.1:80800000 as localhost:80800000', { args: ['-H', '127.0.0.1:80800000', '-H', 'localhost:80800000'] }))
+      .toBe('listen on 127.0.0.1:80800000 as localhost:80800000')
     const plain = 'cannot open /srv/project on host.test port 80800000 --verbose n=1'
     expect(quote(plain, { args, env: { A: '1', B: 'on' } })).toBe(plain)
     expect(quote('url-secret', { url: 'https://h.test/mcp?x=url-secret' })).toBe('[redacted]')

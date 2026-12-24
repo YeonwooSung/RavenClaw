@@ -98,8 +98,10 @@ function isRoundEnd(value: unknown): value is RoundEnd {
   )
 }
 
-/** Cancel and clear requests per engine; one arriving after a turn ends stops its follow-up. */
+/** Cancels and clears per engine; one arriving after a turn ends stops its follow-up. */
 const serveCancels = new WeakMap<object, number>()
+/** A clear that is still running. It counts as a cancel only if it is not refused. */
+const serveClears = new WeakMap<object, Promise<void>>()
 
 function markServeCancel(engine: object): void {
   serveCancels.set(engine, (serveCancels.get(engine) ?? 0) + 1)
@@ -132,7 +134,10 @@ async function runServeFollowup(
     ...(store !== undefined ? { store } : {}),
     sessionId,
     beforeLastEnd,
-    shouldRun: () => ((serveCancels.get(engine) ?? 0) === cancels ? 'run' : 'cancelled'),
+    shouldRun: async () => {
+      await serveClears.get(engine)
+      return (serveCancels.get(engine) ?? 0) === cancels ? 'run' : 'cancelled'
+    },
   })
 }
 
@@ -800,8 +805,10 @@ export async function handleServeRequest(req: Request, ctx: ServeRequestContext)
           return Response.json({ error: 'invalid json' }, { status: 400 })
         }
       }
-      markServeCancel(loaded.runtime.engine)
-      const result = await loaded.runtime.engine.clearKeepId()
+      const { engine } = loaded.runtime
+      const clear = engine.clearKeepId()
+      serveClears.set(engine, clear.then((done) => { if (done.ok) markServeCancel(engine) }, () => undefined))
+      const result = await clear
       return Response.json({ ok: result.ok, notice: result.notice })
     }
     if (req.method === 'POST' && action === 'resolve') {

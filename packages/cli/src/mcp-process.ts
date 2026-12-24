@@ -192,6 +192,12 @@ function configuredSecrets(server: McpServerConfig): string[] {
   const args = server.args ?? []
   args.forEach((arg, index) => {
     addUrl(arg)
+    // `-H "Name: value"`, as curl and mcp-remote take it. A space tells it from `-H host:port`.
+    const [, short = '', name, headerValue] = /^(-H=?)?([\w-]+):([\s\S]+)$/.exec(arg) ?? []
+    if (name !== undefined && headerValue !== undefined) {
+      const isHeader = (short !== '' || args[index - 1] === '-H') && /^\s/.test(headerValue)
+      if (isHeader || isSecretName(name)) addHeader(headerValue)
+    }
     const [, flag, inline] = /^(-{0,2}[\w.-]+)(?:=([\s\S]*))?$/.exec(arg) ?? []
     if (flag === undefined || !isSecretName(flag)) return
     // `--token x`, `--token=x`, `TOKEN=x`; a bare word is a name only when it starts with a dash.

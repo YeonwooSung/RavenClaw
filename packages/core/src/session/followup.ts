@@ -92,6 +92,7 @@ const CLEAR_REASONS = new Set([
  * Host's answer to "may the follow-up still run?". `detached`: the host no longer
  * owns this engine (resume, exit), so the slot stays persisted for whoever does.
  * `cancelled`: a cancel arrived after the turn ended, so the slot is cleared.
+ * The answer may be a promise: a `/clear` that is still running decides it.
  */
 export type FollowupGate = 'run' | 'cancelled' | 'detached'
 
@@ -114,11 +115,11 @@ export async function maybeRunFollowup(opts: FollowupObserver & {
   listPendingAsks: () => Promise<unknown[]>
   lastEnd: RoundEnd
   chain?: boolean | undefined
-  shouldRun?: (() => FollowupGate) | undefined
+  shouldRun?: (() => FollowupGate | Promise<FollowupGate>) | undefined
 }): Promise<'ran' | 'cleared' | 'skipped'> {
-  const gate = (): FollowupGate => opts.shouldRun?.() ?? 'run'
+  const gate = async (): Promise<FollowupGate> => (await opts.shouldRun?.()) ?? 'run'
   if (opts.chain === true) return 'skipped'
-  if (gate() === 'detached') return 'skipped'
+  if ((await gate()) === 'detached') return 'skipped'
   if (opts.engine.liveTurnId() !== null) return 'skipped'
   if (opts.engine.whenTreeStop) await opts.engine.whenTreeStop()
   if (opts.engine.getFollowup() == null) return 'skipped'
@@ -129,7 +130,7 @@ export async function maybeRunFollowup(opts: FollowupObserver & {
   if (!RUN_REASONS.has(opts.lastEnd.reason)) return 'skipped'
   if ((await opts.listPendingAsks()).length > 0) return 'skipped'
   // Everything may have changed during the awaits above.
-  const before = gate()
+  const before = await gate()
   if (before === 'detached') return 'skipped'
   const text = opts.engine.getFollowup()
   if (text == null) return 'skipped'
@@ -139,7 +140,7 @@ export async function maybeRunFollowup(opts: FollowupObserver & {
     return 'skipped'
   }
   if (before === 'cancelled') return 'cleared'
-  const after = gate()
+  const after = await gate()
   if (after === 'cancelled') return 'cleared'
   if (after === 'detached') {
     await opts.engine.setFollowup?.(text)
@@ -174,7 +175,7 @@ export async function runFollowupAfterSubmit(opts: FollowupObserver & {
   sessionId: string
   beforeLastEnd: RoundEnd | undefined
   chain?: boolean | undefined
-  shouldRun?: (() => FollowupGate) | undefined
+  shouldRun?: (() => FollowupGate | Promise<FollowupGate>) | undefined
 }): Promise<'ran' | 'cleared' | 'skipped'> {
   const lastEnd = lastEndWrittenThisTurn(opts.beforeLastEnd, opts.engine.session.lastEnd)
   if (!lastEnd) return 'skipped'

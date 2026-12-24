@@ -61,6 +61,8 @@ export interface McpLoadOptions {
   elicit?: McpElicitFn
   reaper?: McpReaper
   timeouts?: McpTimeouts
+  /** The host has `/resume`, which starts the servers again. Default true. */
+  canResume?: boolean
 }
 
 /** What every connection attempt of one pool shares. */
@@ -69,6 +71,7 @@ interface McpConnectContext {
   elicit?: McpElicitFn
   reaper: McpReaper
   timeouts: McpTimeouts
+  restartHint: string
   /** Aborted when the pool closes, so a server that is still connecting is ended. */
   closing: AbortSignal
 }
@@ -129,8 +132,9 @@ const MCP_REFRESH_WAIT_MS = 2_500
 /** First start included. The second try comes with the next refresh, the last one after MCP_RETRY_MS. */
 const MCP_MAX_TRIES = 3
 const MCP_RETRY_MS = 60_000
-/** `/resume` and a new process both build a new engine, which starts every configured server. */
-const RESTART_HINT = 'It is not restarted automatically; /resume or starting RavenClaw again starts it.'
+/** Each new engine starts every configured server. In the TUIs `/new` keeps the engine; elsewhere a new session has its own. */
+const RESUME_HINT = 'It is not restarted automatically; /resume or starting RavenClaw again starts it.'
+const NEW_SESSION_HINT = 'It is not restarted automatically; a new session or a restart of RavenClaw starts it.'
 
 function boundConnect(work: Promise<void>, ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -159,6 +163,7 @@ export async function loadConfiguredMcpTools(
     ...(opts?.elicit !== undefined ? { elicit: opts.elicit } : {}),
     reaper,
     timeouts: opts?.timeouts ?? {},
+    restartHint: opts?.canResume === false ? NEW_SESSION_HINT : RESUME_HINT,
     closing: closing.signal,
   }
   const slots: InternalMcpSlot[] = servers.map((server) => ({
@@ -426,7 +431,7 @@ async function loadStdioMcpServer(
     ownsGroup: context.spawnFn === defaultSpawn,
     ...(context.timeouts.stopMs !== undefined ? { stopMs: context.timeouts.stopMs } : {}),
     onGone: (error) => {
-      const reason = started ? new McpServerGoneError(`${error.message}. ${RESTART_HINT}`) : error
+      const reason = started ? new McpServerGoneError(`${error.message}. ${context.restartHint}`) : error
       transport.fail(reason)
       if (closed) return
       lost = reason

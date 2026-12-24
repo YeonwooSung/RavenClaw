@@ -52,6 +52,10 @@ export function writeProjectFile(root: string, path: string, content: string, mo
   const target = assertProjectPath(root, path)
   if (mode === 'create') return writeFileSync(target, content, { flag: 'wx' })
   const old = statOf(target)
+  // A new file would take its place, because only the folder decides about that.
+  if (old !== undefined && (old.mode & 0o200) === 0) {
+    throw new ProjectPathError(`${safeText(join(root, path))} is read-only, so RavenClaw does not write it`)
+  }
   replaceFile(target, content, old === undefined ? undefined : old.mode & 0o777)
 }
 

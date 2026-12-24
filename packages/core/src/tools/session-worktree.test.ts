@@ -332,10 +332,12 @@ describe('session worktree map', () => {
 
   test('remove names both the shadow commits and the detached tip', () => {
     const { sessionId, worktree } = enterRepo()
-    commit(worktree, 'on shadow')
+    const shadowTip = commit(worktree, 'on shadow')
     run(worktree, 'checkout', '-q', '--detach', 'HEAD~1')
-    commit(worktree, 'on detached')
+    const detachedTip = commit(worktree, 'on detached')
     const blocked = exitSessionWorktree(sessionId, 'remove')
+    // One command per tip: `git branch` takes one start point.
+    for (const sha of [shadowTip, detachedTip]) expect(blocked.error).toMatch(new RegExp(`git branch <name-[12]> ${sha.slice(0, 12)}(?! /)`))
     expect(blocked.error).toContain('2 commits')
     expect(blocked.error).toContain('on shadow')
     expect(blocked.error).toContain('on detached')

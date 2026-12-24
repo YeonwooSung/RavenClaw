@@ -185,8 +185,9 @@ export async function runOpenTuiApp(
 
   const queue = createMessageQueue()
   let turnBusy = false
-  // Cancels (/stop, /clear) and an in-flight resume stop a pending follow-up.
+  // Cancels (/stop, a /clear that was not refused) and an in-flight resume stop a pending follow-up.
   let cancels = 0
+  let clearing: Promise<void> | undefined
   let resuming = false
   let draft = ''
   let loopState: import('@ravenclaw/core').LoopState | null = null
@@ -237,7 +238,8 @@ export async function runOpenTuiApp(
               store,
               sessionId: engine.session.id,
               beforeLastEnd,
-              shouldRun: () => {
+              shouldRun: async () => {
+                await clearing
                 if (interrupted || resuming || current.engine !== engine) return 'detached'
                 return cancels === cancelsAtStart ? 'run' : 'cancelled'
               },
@@ -414,8 +416,9 @@ export async function runOpenTuiApp(
         }
         case 'clear': {
           try {
-            cancels++
-            const result = await current.engine.clearKeepId()
+            const clear = current.engine.clearKeepId()
+            clearing = clear.then((done) => { if (done.ok) cancels++ }, () => undefined)
+            const result = await clear
             if (!result.ok) {
               write(`${result.notice}\n`)
               continue

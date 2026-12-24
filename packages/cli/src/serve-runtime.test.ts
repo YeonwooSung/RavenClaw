@@ -157,6 +157,35 @@ test('GET session does not write to the messages of a running session', async ()
 })
 
 describe('serve follow-up epilogue', () => {
+  test('a refused clear between a turn and its follow-up does not drop it', async () => {
+    const { call, id, live, store, userTexts, ctx } = await makeServe()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    let parked = false
+    const listPendingAsks = store.listPendingAsks.bind(store)
+    store.listPendingAsks = async (sessionId) => {
+      if (!parked && live.engine.liveTurnId() === null && live.engine.session.lastEnd !== undefined) {
+        parked = true
+        await gate
+      }
+      return listPendingAsks(sessionId)
+    }
+    store.clearConversation = async () => {
+      // The epilogue goes on while the clear is still undecided.
+      release()
+      await settle()
+      throw new Error('database is locked')
+    }
+    await call('POST', `/v1/session/${id}/followup`, { text: 'keep me' })
+    await call('POST', `/v1/session/${id}/submit`, { text: 'first' })
+    await until(() => parked)
+    const cleared = await call('POST', `/v1/session/${id}/clear`)
+    expect(await cleared.json()).toEqual({ ok: false, notice: 'clear persist failed' })
+    await ctx.turnFlights.get(id)
+    expect(await userTexts(id)).toEqual(['first', 'keep me'])
+    await live.engine.close()
+  })
+
   test.each(['cancel', 'clear'])('/%s between a turn and its follow-up stops it', async (action) => {
     const { call, id, live, store, userTexts, ctx } = await makeServe()
     let release!: () => void
