@@ -3807,9 +3807,13 @@ describe('dismiss-on-message', () => {
     expect(userIdx).toBeGreaterThan(lastTool)
   })
 
-  test('empty submitMessage still dismisses then continues', async () => {
+  test('a blank prompt is refused before hooks, storage and mail, and keeps a parked ask', async () => {
     const store = createMemoryStore()
-    const session = makeSession({ id: 'sess_dismiss_empty' })
+    const root = mkdtempSync(join(tmpdir(), 'ravenclaw-blank-prompt-'))
+    mkdirSync(join(root, '.ravenclaw'))
+    const hook = [{ command: 'touch hook-ran' }]
+    writeFileSync(join(root, '.ravenclaw', 'hooks.json'), JSON.stringify({ SessionStart: hook, UserPromptSubmit: hook }))
+    const session = makeSession({ id: 'sess_dismiss_empty', cwd: root })
     await store.createSession(session)
     await store.persistToolCalls(session.id, {
       id: 'a1',
@@ -3827,6 +3831,7 @@ describe('dismiss-on-message', () => {
       createdAt: 1,
     })
     const echo = createAskEcho()
+    await store.enqueueAgentMail(session.id, 'mail')
     const provider = createFakeProvider([textThenStop('done')])
     const engine = await createSessionEngine(
       engineOpts({
@@ -3836,18 +3841,22 @@ describe('dismiss-on-message', () => {
         tools: [echo],
       }),
     )
-    const { events, result } = await drain(engine.submitMessage(''))
-    expect(result).toEqual({ reason: 'completed' })
-    expect(events.some((e) => e.type === 'status' && e.message === 'pending permission ask')).toBe(
-      false,
-    )
-    expect(echo.executeCount).toBe(0)
+    const before = (await store.loadSession(session.id)).messages
+    for (const input of ['', ' \n', { text: ' ', images: [] }, { images: [{ mediaType: 'image/png', data: '' }] }]) {
+      const { events, result } = await drain(engine.submitMessage(input))
+      expect(result).toEqual({ reason: 'completed' })
+      expect(events).toEqual([{ type: 'status', message: 'empty prompt; nothing was sent', level: 'warning' }])
+    }
+    expect(provider.streamCount).toBe(0)
+    expect(existsSync(join(root, 'hook-ran'))).toBe(false)
+    expect((await store.loadSession(session.id)).messages).toEqual(before)
+    expect(await store.listPendingAsks(session.id)).toHaveLength(1)
+    expect(await store.drainAgentMail(session.id)).toEqual(['mail'])
+
+    await drain(engine.submitMessage({ text: ' ', images: [{ mediaType: 'image/png', data: 'abc' }] }))
     expect(provider.streamCount).toBe(1)
-    expect(await store.listPendingAsks(session.id)).toHaveLength(0)
-    const loaded = await store.loadSession(session.id)
-    const toolRow = loaded.messages.find((m) => m.role === 'tool' && m.toolUseId === 'call_1')
-    expect(toolRow && toolRow.role === 'tool' ? toolRow.blocks[0]?.text : '').toBe(IGNORED_TEXT)
-    expect(loaded.messages.some((m) => m.role === 'user')).toBe(true)
+    expect(existsSync(join(root, 'hook-ran'))).toBe(true)
+    rmSync(root, { recursive: true, force: true })
   })
 
   test('persist-fail on the second parked ask stops before the user row', async () => {

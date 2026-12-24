@@ -932,6 +932,11 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
     },
 
     async *submitMessage(input: UserSubmitInput): AsyncGenerator<StreamEvent, RoundEnd> {
+      const { text, blocks } = userSubmitToBlocks(input)
+      if (blocks.every((block) => block.type === 'text' && block.text.trim() === '')) {
+        yield { type: 'status', message: 'empty prompt; nothing was sent', level: 'warning' }
+        return { reason: 'completed' as const }
+      }
       cancelBackgroundReview?.()
       cancelBackgroundReview = undefined
       const lock = opts.sessionLock
@@ -984,7 +989,6 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
           }
         }
       }
-      const { text, blocks } = userSubmitToBlocks(input)
       if (!sessionStartDone) {
         sessionStartDone = true
         await lifecycle.run('SessionStart', { sessionId: session.id, cwd: session.cwd })

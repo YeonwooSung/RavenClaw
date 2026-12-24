@@ -269,6 +269,8 @@ SDK `createRootTools`에 없는 CLI 루트 툴: `NotebookEdit`, `TaskSteer`, `Ad
 
 `createSessionEngine`은 `async`이며 `Promise<SessionEngine>`을 반환한다. `job.pendingResetSha`가 있으면 construct가 `maybeFinishRewindReset`을 await한다(reset-fail는 throw하지 않는다). 세션 레코드, 메시지, 라이브 `Turn`, 태스크 레지스트리, 파일 히스토리, steering 큐를 소유한다.
 
+이미지가 없고 텍스트가 비었거나 공백뿐인 프롬프트는 아래 단계 전에 경고 `empty prompt; nothing was sent`를 내고 `completed`로 끝난다.
+
 `submitMessage`가 하는 일:
 
 1. 세션 락을 renew하고 30초마다 갱신한다.

@@ -251,7 +251,7 @@ Unapproved DM reply is `pair with: raven pairing approve <code>`.
 
 ### `submitMessage`
 
-Accepts a string or `{ text?, images? }`. Sequence:
+Accepts a string or `{ text?, images? }`. A blank prompt without an image yields the warning `empty prompt; nothing was sent` and ends `completed`, before anything below. Sequence:
 
 1. Cancel any detached background review.
 2. Renew the session lock if present; start a 30s renew timer (`SESSION_LOCK_RENEW_MS`).
