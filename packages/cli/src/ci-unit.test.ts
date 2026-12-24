@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const scriptPath = join(import.meta.dir, '../../..', 'scripts/ci-unit.sh')
@@ -16,18 +18,46 @@ describe('ci-unit.sh', () => {
     expect(lines.some((line) => /^\s*bun test\s*$/.test(line))).toBe(false)
   })
 
+  const groups = [
+    'packages/core',
+    'packages/cli',
+    'packages/providers',
+    'packages/ads',
+    'packages/sdk',
+    'packages/acp',
+    'packages/tui-opentui',
+    'packages/durable',
+    'scripts/benchmark.test.ts',
+  ]
+
+  /** Runs the script with a `bun` that only prints its arguments and fails for the named groups. */
+  function runScript(failing: string[]) {
+    const bin = mkdtempSync(join(tmpdir(), 'ravenclaw-ci-unit-'))
+    try {
+      const cases = failing.map((group) => `[ "$2" = '${group}' ] && exit 1\n`).join('')
+      writeFileSync(join(bin, 'bun'), `#!/bin/sh\necho "bun $*"\n${cases}exit 0\n`)
+      chmodSync(join(bin, 'bun'), 0o755)
+      const ran = spawnSync('/bin/bash', [scriptPath], {
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${bin}:/usr/bin:/bin` },
+      })
+      return { status: ran.status, stderr: ran.stderr, commands: ran.stdout.trim().split('\n') }
+    } finally {
+      rmSync(bin, { recursive: true, force: true })
+    }
+  }
+
   test('runs every workspace package after core then cli', () => {
-    const commands = lines.filter((line) => line.startsWith('bun test packages/'))
-    expect(commands).toEqual([
-      'bun test packages/core',
-      'bun test packages/cli',
-      'bun test packages/providers',
-      'bun test packages/ads',
-      'bun test packages/sdk',
-      'bun test packages/acp',
-      'bun test packages/tui-opentui',
-      'bun test packages/durable',
-    ])
+    const ran = runScript([])
+    expect(ran.commands).toEqual(groups.map((group) => `bun test ${group}`))
+    expect(ran.status).toBe(0)
+  })
+
+  test('runs the later groups after a failure, names the failed ones and fails', () => {
+    const ran = runScript(['packages/core', 'packages/sdk'])
+    expect(ran.commands).toEqual(groups.map((group) => `bun test ${group}`))
+    expect(ran.stderr).toContain('Failed test groups: packages/core packages/sdk')
+    expect(ran.status).toBe(1)
   })
 
   test('no-key CLI asserts doctor exits 1 instead of swallowing it', () => {
