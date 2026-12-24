@@ -18,7 +18,7 @@ import {
   throwForHttpError,
   tryParseJson,
 } from './errors'
-import { PendingToolCalls, type PendingToolCall } from './tool-calls'
+import { argumentText, PendingToolCalls, type PendingToolCall } from './tool-calls'
 
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1'
 
@@ -81,7 +81,7 @@ export class OpenAICompatProvider implements Provider {
     let stopReason: string | null = null
     let stopped = false
     const calls = new PendingToolCalls()
-    const slots: ToolSlots = { byIndex: new Map(), byId: new Map(), last: undefined }
+    const slots: ToolSlots = { byIndex: new Map(), byId: new Map(), last: undefined, inDelta: new Set() }
 
     try {
       for await (const event of iterateSse(response.body, (n) => {
@@ -89,7 +89,7 @@ export class OpenAICompatProvider implements Provider {
       })) {
         if (signal.aborted) throw abortLike()
         if (event.data === '[DONE]') {
-          yield* calls.finish(stopReason)
+          yield* calls.finish(stopReason, true)
           if (!stopped) {
             stopped = true
             yield { type: 'stop', reason: stopReason }
@@ -110,9 +110,8 @@ export class OpenAICompatProvider implements Provider {
         }
 
         if (delta?.tool_calls) {
-          for (const part of delta.tool_calls) {
-            accumulateOpenAITool(calls, slots, part)
-          }
+          slots.inDelta.clear()
+          for (const part of delta.tool_calls) accumulateOpenAITool(calls, slots, part)
           yield* calls.ready()
         }
 
@@ -125,7 +124,7 @@ export class OpenAICompatProvider implements Provider {
       throw streamDroppedError(bytes)
     }
 
-    yield* calls.finish(stopReason)
+    yield* calls.finish(stopReason, false)
     if (!stopped) yield { type: 'stop', reason: stopReason }
   }
 }
@@ -146,13 +145,15 @@ interface OpenAIToolDelta {
   index?: number | null
   id?: string
   type?: string
-  function?: { name?: string; arguments?: string }
+  function?: { name?: string; arguments?: unknown }
 }
 
 interface ToolSlots {
   byIndex: Map<number, PendingToolCall>
   byId: Map<string, PendingToolCall>
   last: PendingToolCall | undefined
+  /** Calls that the current delta has already named. */
+  inDelta: Set<PendingToolCall>
 }
 
 function orcaAttributionHeaders(id: string, baseUrl: string): Record<string, string> {
@@ -290,26 +291,46 @@ function toOpenAITool(tool: { name: string; description: string; inputSchema: un
 
 function accumulateOpenAITool(calls: PendingToolCalls, slots: ToolSlots, part: OpenAIToolDelta): void {
   const { byIndex, byId } = slots
-  let call: PendingToolCall | undefined
-  if (typeof part.index === 'number') call = byIndex.get(part.index)
-  // Some servers send no index. The id tells the calls apart, and a delta without one goes on with the last call.
-  else if (part.id) call = byId.get(part.id)
-  else call = slots.last
+  const name = part.function?.name
+  const args = part.function?.arguments
+  let call = findOpenAITool(slots, part, name, argumentText(args) ?? '')
   if (!call) {
     call = calls.add()
     // Nothing marks the end of a single call here. The finish reason covers all of them.
     call.ended = true
     if (typeof part.index === 'number') byIndex.set(part.index, call)
     // A server that drops zero values leaves out only index 0.
-    else if (byIndex.size === 0 && byId.size === 0) byIndex.set(0, call)
+    else if (slots.last === undefined) byIndex.set(0, call)
   }
   slots.last = call
+  slots.inDelta.add(call)
   if (part.id) {
     call.id = part.id
     byId.set(part.id, call)
   }
-  if (part.function?.name) call.name = part.function.name
-  if (part.function?.arguments) call.append(part.function.arguments)
+  if (name) call.name = name
+  if (typeof args === 'string') call.append(args)
+  else call.replace(argumentText(args) ?? '')
+}
+
+/** The call that this delta goes on with, or undefined if it starts a new one. */
+function findOpenAITool(
+  slots: ToolSlots,
+  part: OpenAIToolDelta,
+  name: string | undefined,
+  args: string,
+): PendingToolCall | undefined {
+  const { byIndex, byId, last } = slots
+  if (typeof part.index === 'number') {
+    const call = byIndex.get(part.index)
+    if (!call || !part.id || call.id === '' || call.id === part.id) return call
+    // Some servers send index 0 for every call. A new call has a name; without one only the id has changed.
+    return byId.get(part.id) ?? (name ? undefined : call)
+  }
+  // Some servers send no index. The id tells the calls apart, and a delta without one goes on with the last call.
+  if (part.id) return byId.get(part.id) ?? (last?.id === '' && !name ? last : undefined)
+  if (!last || !name || last.name === '') return last
+  return name !== last.name || slots.inDelta.has(last) || last.isPast(args) ? undefined : last
 }
 
 function mapOpenAIUsage(usage: Record<string, unknown>): TokenUsage {

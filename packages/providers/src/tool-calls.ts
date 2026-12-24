@@ -1,9 +1,13 @@
-import type { ProviderChunk } from '@ravenclaw/core'
+import { isTruncatedStop, type ProviderChunk } from '@ravenclaw/core'
 
 type ToolCallChunk = Extract<ProviderChunk, { type: 'tool_call' }>
 
-/** Stop reasons that leave the last call half written. */
-const CUT_OFF = /max_.*token|length|context_window|incomplete|failed|refusal|content_filter|error|abort|cancel/i
+/** Only after these is a call known to be finished, so that empty arguments mean none. */
+const NORMAL_STOPS = new Set([
+  'tool_calls', 'function_call', 'stop', 'tool_use', 'end_turn', 'stop_sequence', 'completed',
+])
+/** The provider withheld the rest of the reply. The turn ends as it does for a reply without calls. */
+const WITHHELD_STOPS = new Set(['refusal', 'content_filter'])
 
 /** One streamed call. Tracks nesting as text arrives, so the text is parsed when its object closes, not per delta. */
 export class PendingToolCall {
@@ -37,9 +41,28 @@ export class PendingToolCall {
     this.append(text)
   }
 
-  chunk(): ToolCallChunk {
-    const call = { type: 'tool_call' as const, id: this.id, name: this.name }
+  /** Nothing but an empty slot, which is not a call. */
+  get blank(): boolean {
+    return this.id === '' && this.name === '' && this.raw === ''
+  }
+
+  /** The arguments are complete, and this text is not a copy of them. */
+  isPast(text: string): boolean {
+    return this.input !== undefined && text.trim() !== '' && text !== this.raw
+  }
+
+  /** `cutOff` says why arguments that are not complete cannot be used, even if they are empty. */
+  chunk(cutOff?: string): ToolCallChunk {
+    const call = {
+      type: 'tool_call' as const,
+      id: this.id || `call_${crypto.randomUUID()}`,
+      name: this.name || 'unknown',
+    }
+    if (this.name === '') {
+      return { ...call, input: {}, parseError: { message: 'the call has no tool name', raw: this.raw } }
+    }
     if (this.input !== undefined) return { ...call, input: this.input }
+    if (cutOff !== undefined) return { ...call, input: {}, parseError: { message: cutOff, raw: this.raw } }
     if (this.raw.trim() === '') return { ...call, input: {} }
     const parsed = parseArguments(this.raw)
     if ('input' in parsed) return { ...call, input: parsed.input }
@@ -89,16 +112,31 @@ export class PendingToolCalls {
     }
   }
 
-  /** The rest, once the stop reason is known. A call that was cut off is dropped. */
-  *finish(stopReason: string | null): Generator<ToolCallChunk> {
-    const finished = stopReason !== null && stopReason !== '' && !CUT_OFF.test(stopReason)
+  /**
+   * The rest, once the reply is over. `closed` is false when the stream just broke off.
+   * A call that cannot run is dropped only for a truncated, withheld or broken reply, which the loop handles.
+   */
+  *finish(stopReason: string | null, closed: boolean): Generator<ToolCallChunk> {
+    const reason = (stopReason ?? '').toLowerCase()
+    const normal = NORMAL_STOPS.has(reason)
+    const drop = reason === '' ? !closed : isTruncatedStop(reason) || WITHHELD_STOPS.has(reason)
+    const cutOff = reason === ''
+      ? 'the reply ended without a stop reason, so the arguments may not be complete'
+      : `the reply ended (${stopReason}) before the arguments were complete`
     while (this.next < this.calls.length) {
       const call = this.calls[this.next]
       this.next += 1
-      if (!call || call.id === '' || call.name === '') continue
-      if (call.input !== undefined || (finished && call.ended)) yield call.chunk()
+      if (!call || call.blank) continue
+      if (drop && (call.input === undefined || call.name === '')) continue
+      yield call.chunk(normal && call.ended ? undefined : cutOff)
     }
   }
+}
+
+/** Some servers send the arguments as an object instead of text. */
+export function argumentText(value: unknown): string | undefined {
+  if (typeof value === 'string') return value
+  return value !== null && typeof value === 'object' ? JSON.stringify(value) : undefined
 }
 
 function parseArguments(raw: string): { input: Record<string, unknown> } | { message: string } {

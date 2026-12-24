@@ -166,6 +166,12 @@ describe('a tool call with malformed arguments', () => {
     expect(JSON.stringify(out.stored)).not.toContain('not be stored')
   })
 
+  test('says so when no arguments arrived', async () => {
+    const out = await runTurn((n) => (n === 1 ? [bad('t1', ''), useTools] : done))
+    expect(textOf(toolRows(out.stored)[0])).toEndWith('No arguments were received.')
+    expect(out.touched).toEqual([])
+  })
+
   test('does not stop the other calls in the same reply', async () => {
     const out = await runTurn((n) => (n === 1 ? [good('a'), bad('b', '{'), good('c'), useTools] : done))
     expect(toolRows(out.stored).map((m) => [m.toolUseId, m.ok])).toEqual([['a', true], ['b', false], ['c', true]])

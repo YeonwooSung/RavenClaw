@@ -126,7 +126,9 @@ function clipMiddle(text: string): string {
 export function badArgumentsText(error: ToolCallParseError): string {
   return parseFailedText(
     `${clipMiddle(error.message)}\nThe tool did not run. Call it again with a JSON object.\n` +
-      `Received ${error.raw.length} characters: ${clipMiddle(error.raw)}`,
+      (error.raw === ''
+        ? 'No arguments were received.'
+        : `Received ${error.raw.length} characters: ${clipMiddle(error.raw)}`),
   )
 }
 

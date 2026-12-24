@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
-import type { Provider, ProviderChunk } from '@ravenclaw/core'
+import { createMemoryStore, createSessionEngine, getModelProfile } from '@ravenclaw/core'
+import type { Provider, ProviderChunk, SessionRecord, Tool } from '@ravenclaw/core'
 import { AnthropicMessagesProvider } from './anthropic'
 import { OpenAICompatProvider } from './openai-compat'
 import { OpenAIResponsesProvider } from './responses'
@@ -111,7 +112,10 @@ const adapters: Adapter[] = [
       ...(stop === 'broken'
         ? []
         : stop === 'limit'
-          ? [{ type: 'response.incomplete', response: { status: 'incomplete' } }]
+          ? [{
+              type: 'response.incomplete',
+              response: { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } },
+            }]
           : [{ type: 'response.completed', response: { status: 'completed' } }]),
     ],
   },
@@ -157,6 +161,15 @@ describe.each(adapters.map((a) => [a.name, a] as const))('%s tool-call arguments
         expect(toolCalls(chunks)).toEqual([{ type: 'tool_call', id: 'a', name: 'T', input: { n: 1 } }])
         expect(chunks.at(-1)?.type).toBe('stop')
       }
+    }
+  })
+
+  test('a call that never ended is reported after a normal stop', async () => {
+    if (adapter.name === 'openai-compat') return // It has no per-call end event.
+    for (const args of [[], ['{"path": "a']]) {
+      const calls = toolCalls(await stream([{ id: 'a', args, ended: false }]))
+      expect(calls).toHaveLength(1)
+      expect(calls[0]?.parseError?.message).toContain('before the arguments were complete')
     }
   })
 
@@ -247,14 +260,202 @@ describe('Chat Completions calls without an index', () => {
     ])
   })
 
-  test('a stream cut by a filter or an error does not run a half-written call', async () => {
-    for (const reason of ['content_filter', 'error']) {
-      const chunks = await run(provider(), [
-        delta({ index: 0, id: 'a', function: { name: 'Read', arguments: '' } }),
-        { choices: [{ delta: {}, finish_reason: reason }] },
-        '[DONE]',
-      ])
-      expect(toolCalls(chunks)).toEqual([])
+  test('start a new call when the name changes, the arguments were complete, or one delta lists two', async () => {
+    const chunks = await run(provider(), [
+      delta({ function: { name: 'Read', arguments: '{"n":' } }),
+      delta({ function: { name: 'Read', arguments: '1}' } }),
+      // The full arguments again are not a second call.
+      delta({ function: { name: 'Read', arguments: '{"n":1}' } }),
+      delta({ function: { name: 'Read', arguments: '{"n":2}' } }),
+      delta({ function: { name: 'ListDir', arguments: '' } }, { function: { name: 'ListDir', arguments: '' } }),
+      delta({ function: { name: 'Grep', arguments: '{"n":3}' } }),
+      ...finish,
+    ])
+    const calls = toolCalls(chunks)
+    expect(calls.map((c) => [c.name, c.input])).toEqual([
+      ['Read', { n: 1 }],
+      ['Read', { n: 2 }],
+      ['ListDir', {}],
+      ['ListDir', {}],
+      ['Grep', { n: 3 }],
+    ])
+    expect(calls.every((c) => /^[\w-]+$/.test(c.id))).toBe(true)
+    expect(new Set(calls.map((c) => c.id)).size).toBe(5)
+  })
+
+  test('an id that arrives after the name belongs to the same call', async () => {
+    const chunks = await run(provider(), [
+      delta({ function: { name: 'Read', arguments: '' } }),
+      delta({ id: 'a', function: { arguments: '{"n":1}' } }),
+      ...finish,
+    ])
+    expect(toolCalls(chunks)).toEqual([{ type: 'tool_call', id: 'a', name: 'Read', input: { n: 1 } }])
+  })
+})
+
+describe('Chat Completions tool calls', () => {
+  const provider = () => new OpenAICompatProvider({ apiKey: 'k' })
+  const end = (finish_reason: string) => [{ choices: [{ delta: {}, finish_reason }] }, '[DONE]']
+  const call = (args: unknown, more: Json = {}) =>
+    delta({ index: 0, id: 'a', ...more, function: { name: 'T', arguments: args } })
+
+  test.each(['insufficient_system_resource', 'error', 'abort'])(
+    'an unfinished call is reported, not run, after the stop reason %s',
+    async (reason) => {
+      for (const raw of ['', '{"path": "a']) {
+        const message = `the reply ended (${reason}) before the arguments were complete`
+        expect(toolCalls(await run(provider(), [call(raw), ...end(reason)]))).toEqual([
+          { type: 'tool_call', id: 'a', name: 'T', input: {}, parseError: { message, raw } },
+        ])
+      }
+      const whole = toolCalls(await run(provider(), [call('{"n":1}'), ...end(reason)]))
+      expect(whole).toEqual([{ type: 'tool_call', id: 'a', name: 'T', input: { n: 1 } }])
+    },
+  )
+
+  test('a filtered reply drops the unfinished call', async () => {
+    expect(toolCalls(await run(provider(), [call(''), ...end('content_filter')]))).toEqual([])
+  })
+
+  test('[DONE] without a finish reason reports an unfinished call and keeps a complete one', async () => {
+    for (const raw of ['', '{"path": "a']) {
+      const second = { index: 1, id: 'b', function: { name: 'T', arguments: raw } }
+      const calls = toolCalls(await run(provider(), [call('{"n":1}'), delta(second), '[DONE]']))
+      expect(calls).toHaveLength(2)
+      expect(calls[0]).toEqual({ type: 'tool_call', id: 'a', name: 'T', input: { n: 1 } })
+      expect(calls[1]).toMatchObject({ id: 'b', input: {}, parseError: { raw } })
+      expect(calls[1]?.parseError?.message).toContain('without a stop reason')
     }
+  })
+
+  test('a plain stop finishes a call too', async () => {
+    const calls = toolCalls(await run(provider(), [call('{oops}'), ...end('stop')]))
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.parseError?.message).toContain('not valid JSON')
+    expect(toolCalls(await run(provider(), [call(''), ...end('stop')]))[0]).toEqual({
+      type: 'tool_call', id: 'a', name: 'T', input: {},
+    })
+  })
+
+  test('a new id on a used index starts a new call', async () => {
+    const chunks = await run(provider(), [
+      call('{"n":'),
+      call('{"n":', { id: 'b' }),
+      delta({ index: 0, function: { arguments: '2}' } }),
+      delta({ index: 0, id: 'a', function: { arguments: '1}' } }),
+      ...end('tool_calls'),
+    ])
+    expect(toolCalls(chunks).map((c) => [c.id, c.input])).toEqual([['a', { n: 1 }], ['b', { n: 2 }]])
+  })
+
+  test('arguments sent as an object are the input', async () => {
+    expect(toolCalls(await run(provider(), [call({ n: 1 }), ...end('tool_calls')]))).toEqual([
+      { type: 'tool_call', id: 'a', name: 'T', input: { n: 1 } },
+    ])
+  })
+
+  test('a call without a name is reported', async () => {
+    const chunks = await run(provider(), [
+      delta({ index: 0, id: 'a', function: { arguments: '{}' } }),
+      ...end('tool_calls'),
+    ])
+    expect(toolCalls(chunks)).toEqual([
+      { type: 'tool_call', id: 'a', name: 'unknown', input: {}, parseError: { message: 'the call has no tool name', raw: '{}' } },
+    ])
+  })
+})
+
+describe('Responses tool calls', () => {
+  const provider = () => new OpenAIResponsesProvider({ apiKey: 'k' })
+  const item = { type: 'function_call', id: 'fc', call_id: 'a', name: 'T' }
+  const added = { type: 'response.output_item.added', item: { ...item, arguments: '' } }
+
+  test.each([
+    [{ reason: 'max_output_tokens' }, 'max_output_tokens', false],
+    [{ reason: 'content_filter' }, 'content_filter', false],
+    [undefined, 'incomplete', true],
+  ])('an incomplete reply with details %j stops with %s', async (details, reason, reported) => {
+    const chunks = await run(provider(), [
+      added,
+      { type: 'response.incomplete', response: { status: 'incomplete', incomplete_details: details } },
+    ])
+    expect(chunks.at(-1)).toEqual({ type: 'stop', reason })
+    expect(toolCalls(chunks).map((c) => c.parseError !== undefined)).toEqual(reported ? [true] : [])
+  })
+
+  test('arguments sent as an object are the input', async () => {
+    const chunks = await run(provider(), [
+      { type: 'response.output_item.done', item: { ...item, arguments: { n: 1 } } },
+      { type: 'response.completed', response: { status: 'completed' } },
+    ])
+    expect(toolCalls(chunks)).toEqual([{ type: 'tool_call', id: 'a', name: 'T', input: { n: 1 } }])
+  })
+
+  test('a call cut off by the output limit gets the truncation handling and does not run', async () => {
+    const touched: string[] = []
+    const tool: Tool = {
+      name: 'T',
+      description: 't',
+      inputSchema: { type: 'object' },
+      parse: (input: unknown) => ({ ok: true as const, value: input }),
+      isConcurrencySafe: () => true,
+      isReadOnly: () => true,
+      async checkPermissions() {
+        touched.push('permission')
+        return { behavior: 'allow' as const, reason: 'mode' as const }
+      },
+      async execute() {
+        touched.push('execute')
+        return 'ran'
+      },
+    }
+    const limits: number[] = []
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      limits.push((JSON.parse(String(init?.body)) as { max_output_tokens: number }).max_output_tokens)
+      const text = { type: 'response.output_text.delta', delta: limits.length === 1 ? 'half' : 'whole' }
+      const events =
+        limits.length === 1
+          ? [text, added, {
+              type: 'response.incomplete',
+              response: { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } },
+            }]
+          : [text, { type: 'response.completed', response: { status: 'completed' } }]
+      return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''))
+    }) as unknown as typeof fetch
+
+    const store = createMemoryStore()
+    const session: SessionRecord = {
+      id: 's', createdAt: 1, updatedAt: 1, cwd: import.meta.dir, model: 'm', permissionMode: 'default',
+      compactGeneration: 0, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, funding: 'byok',
+    }
+    await store.createSession(session)
+    const engine = await createSessionEngine({
+      session,
+      provider: provider(),
+      store,
+      tools: [tool],
+      model: { ...getModelProfile('m'), contextWindow: 32_000, reserveOutputTokens: 1_000 },
+      compact: {
+        enabled: false, autoCompactBuffer: 13_000, blockingBufferWhenManual: 0, protectLastMessages: 20,
+        keepRecentFiles: 5, maxCharsPerRestoredFile: 5_000, maxCharsRestoredFilesTotal: 50_000,
+        maxCharsPerRestoredSkill: 5_000, maxCharsRestoredSkillsTotal: 25_000, maxConsecutiveFailures: 3,
+        llmSummarize: false,
+      },
+      maxRounds: 4,
+      askUser: async () => 'deny',
+    })
+    const statuses: string[] = []
+    const gen = engine.submitMessage('go')
+    let next = await gen.next()
+    for (; !next.done; next = await gen.next()) {
+      if (next.value.type === 'status') statuses.push(next.value.message)
+    }
+    expect(next.value).toEqual({ reason: 'completed' })
+    expect(statuses).toContain('output truncated; escalating')
+    expect(limits).toEqual([1_000, 31_000])
+    expect(touched).toEqual([])
+    const stored = (await store.loadSession('s'))?.messages ?? []
+    expect(stored.at(-1)?.blocks).toEqual([{ type: 'text', text: 'whole' }])
+    await engine.close()
   })
 })

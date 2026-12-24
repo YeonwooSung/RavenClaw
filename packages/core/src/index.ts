@@ -335,6 +335,7 @@ export {
   CHILD_RESULT_CHAR_BOUND,
 } from './agent/definition'
 export { queryLoop } from './loop/query-loop'
+export { isTruncatedStop } from './loop/model-executor'
 export { createSessionEngine } from './loop/session-engine'
 export { runEvalDir, DEFAULT_EVAL_FIXTURES_DIR } from './eval/run'
 

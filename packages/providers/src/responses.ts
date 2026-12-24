@@ -18,7 +18,7 @@ import {
   throwForHttpError,
   tryParseJson,
 } from './errors'
-import { PendingToolCalls, type PendingToolCall } from './tool-calls'
+import { argumentText, PendingToolCalls, type PendingToolCall } from './tool-calls'
 
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1'
 const DEFAULT_MODEL = defaultModelId('openai')
@@ -120,7 +120,7 @@ export class OpenAIResponsesProvider implements Provider {
         if (signal.aborted) throw abortLike()
         if (event.data === '[DONE]') {
           if (plan) throw streamDroppedError(bytes)
-          yield* calls.finish(stopReason)
+          yield* calls.finish(stopReason, true)
           if (!stopped) {
             stopped = true
             yield { type: 'stop', reason: stopReason }
@@ -180,7 +180,7 @@ export class OpenAIResponsesProvider implements Provider {
         if (type === 'response.function_call_arguments.done') {
           const call = pendingByItem(pending, body.item_id)
           if (call) {
-            if (typeof body.arguments === 'string') call.replace(body.arguments)
+            call.replace(argumentText(body.arguments) ?? '')
             call.ended = true
             yield* calls.ready()
           }
@@ -192,11 +192,14 @@ export class OpenAIResponsesProvider implements Provider {
           if (plan && (type === 'response.incomplete' || (resp?.status && resp.status !== 'completed'))) {
             throw new ProviderError('ChatGPT plan response was incomplete.', { retryable: false })
           }
-          if (typeof resp?.status === 'string') stopReason = resp.status
-          else if (type === 'response.incomplete') stopReason = 'incomplete'
+          if (type === 'response.incomplete' || resp?.status === 'incomplete') {
+            // The details say why, such as max_output_tokens.
+            const reason = asRecord(resp?.incomplete_details)?.reason
+            stopReason = typeof reason === 'string' && reason !== '' ? reason : 'incomplete'
+          } else if (typeof resp?.status === 'string') stopReason = resp.status
           else stopReason = 'completed'
           // The output limit is reported here, after the call itself was marked done.
-          yield* calls.finish(stopReason)
+          yield* calls.finish(stopReason, true)
           const usage = mapResponsesUsage(asRecord(resp?.usage) ?? asRecord(body.usage))
           if (usage && !usageYielded) {
             usageYielded = true
@@ -216,7 +219,7 @@ export class OpenAIResponsesProvider implements Provider {
     }
 
     if (plan) throw streamDroppedError(bytes)
-    yield* calls.finish(stopReason)
+    yield* calls.finish(stopReason, false)
     if (!stopped) yield { type: 'stop', reason: stopReason }
   }
 }
@@ -397,7 +400,7 @@ function upsertFunctionCall(
   if (typeof item.call_id === 'string' && item.call_id.length > 0) slot.id = item.call_id
   else if (typeof item.id === 'string' && item.id.length > 0 && slot.id === '') slot.id = item.id
   if (typeof item.name === 'string' && item.name.length > 0) slot.name = item.name
-  if (typeof item.arguments === 'string') slot.replace(item.arguments)
+  slot.replace(argumentText(item.arguments) ?? '')
   return slot
 }
 

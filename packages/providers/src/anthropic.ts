@@ -173,7 +173,7 @@ export class AnthropicMessagesProvider implements Provider {
         }
 
         if (type === 'message_stop') {
-          yield* calls.finish(stopReason)
+          yield* calls.finish(stopReason, true)
           const usageChunk = flushUsage()
           if (usageChunk) yield usageChunk
           if (!stopped) {
@@ -189,7 +189,7 @@ export class AnthropicMessagesProvider implements Provider {
       throw streamDroppedError(bytes)
     }
 
-    yield* calls.finish(stopReason)
+    yield* calls.finish(stopReason, false)
     const usageChunk = flushUsage()
     if (usageChunk) yield usageChunk
     if (!stopped) yield { type: 'stop', reason: stopReason }

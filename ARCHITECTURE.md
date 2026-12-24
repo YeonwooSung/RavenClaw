@@ -338,7 +338,7 @@ Up to 8 tries, 500ms exponential backoff + 25% jitter. Auth 401/403 is not retry
 
 Yields `text_delta`, `thinking_delta`, `tool_call`, `usage`, `stop`, and status lines (`output truncated; escalating`, `fallback model …`).
 
-**Tool-call arguments** (`packages/providers/src/tool-calls.ts`): adapters emit calls in the order the model wrote them. A call goes out as soon as its arguments are a complete JSON object. Empty or malformed arguments wait for the stop reason. If the provider finished the call, empty arguments become `{}`, and arguments that are not a JSON object become input `{}` plus `parseError` (`message`, `raw`). If the reply was cut off (output limit, content filter, error, or no stop reason), the call is dropped.
+**Tool-call arguments** (`packages/providers/src/tool-calls.ts`): adapters emit calls in the order the model wrote them. A call goes out as soon as its arguments are a complete JSON object. Empty or malformed arguments wait for the end of the reply. After a known normal stop reason, empty arguments become `{}` and run, and arguments that are not a JSON object become input `{}` plus `parseError` (`message`, `raw`). After any other stop reason, or none, an incomplete or empty call gets a `parseError` too. It is dropped only when the reply hit the output limit, was withheld (`refusal`, `content_filter`), or the stream broke off. Responses reports `incomplete_details.reason` as the stop reason of an incomplete reply.
 
 ### `normalizeResponse`
 
