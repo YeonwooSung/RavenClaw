@@ -13,6 +13,7 @@ import {
   matchesDestructiveGit,
   readTool,
   writeTool,
+  type Message,
   type PermissionMode,
   type Provider,
   type ProviderChunk,
@@ -153,7 +154,7 @@ function toProviderRequest(
   return {
     model,
     system,
-    messages: messages.flatMap((message) => {
+    messages: messages.flatMap((message): Message[] => {
       if (message.role === 'system') return []
       if (message.role === 'user') {
         return [{ id: id(), role: 'user' as const, blocks: [{ type: 'text' as const, text: message.content }], createdAt: 0 }]
