@@ -1,0 +1,217 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  buildSystemParts,
+  createSessionEngine,
+  createSqliteStore,
+  defaultCompactPolicy,
+  getModelProfile,
+  resumeSession,
+  type CompactPolicy,
+  type ModelProfile,
+  type RoundEnd,
+  type SessionEngine,
+  type SessionEngineOptions,
+  type SessionRecord,
+  type SessionStore,
+  type StreamEvent,
+  type Tool,
+} from '@ravenclaw/core'
+import { createSessionTools } from './index.ts'
+import { MockVendors, VENDORS, type Reply, type VendorName, type WireRequest } from './wire-contract-vendor.ts'
+
+export type Script = Reply[] | ((request: WireRequest, index: number) => Reply)
+
+export interface HarnessOptions {
+  vendor: VendorName
+  replies: Script
+  compact?: Partial<CompactPolicy>
+  contextWindow?: number
+  tools?: Tool[]
+  /** Run by the shell on the Stop event. Its output is the hook's answer. */
+  stopHook?: string
+  engine?: Partial<SessionEngineOptions>
+}
+
+export interface TurnResult {
+  end: RoundEnd
+  events: StreamEvent[]
+}
+
+const LOCK = 'wire-contract'
+
+function tool(name: string, execute: Tool['execute']): Tool {
+  return {
+    name,
+    description: name,
+    inputSchema: { type: 'object', properties: {} },
+    parse: (input) => ({ ok: true, value: input }),
+    isConcurrencySafe: () => true,
+    isReadOnly: () => true,
+    checkPermissions: async () => ({ behavior: 'allow', reason: 'mode' }),
+    execute,
+  }
+}
+
+/** The real loop, store, tools and adapters. Only `fetch` is not real. */
+export class WireHarness {
+  readonly vendors: MockVendors
+  readonly root = mkdtempSync(join(tmpdir(), 'raven-wire-'))
+  readonly cwd = join(this.root, 'work')
+  engine!: SessionEngine
+  store!: SessionStore & { close(): void }
+  private session!: SessionRecord
+  private vendor: VendorName
+  private overflowed = false
+  private readonly realFetch = globalThis.fetch
+  private readonly realHome = process.env.RAVENCLAW_HOME
+
+  private constructor(private readonly options: HarnessOptions) {
+    this.vendor = options.vendor
+    const { replies } = options
+    this.vendors = new MockVendors((request, index) => {
+      const reply = typeof replies === 'function' ? replies(request, index) : replies[index]
+      if (reply?.overflow) this.overflowed = true
+      if (reply) return reply
+      this.vendors.problems.push(`request ${index} was not expected`)
+      return { text: 'unexpected' }
+    })
+  }
+
+  static async open(options: HarnessOptions): Promise<WireHarness> {
+    const harness = new WireHarness(options)
+    mkdirSync(join(harness.cwd, '.ravenclaw'), { recursive: true })
+    process.env.RAVENCLAW_HOME = join(harness.root, 'home')
+    globalThis.fetch = harness.vendors.fetch as typeof fetch
+    if (options.stopHook !== undefined) {
+      const hooks = { Stop: [{ command: options.stopHook }] }
+      writeFileSync(join(harness.cwd, '.ravenclaw', 'hooks.json'), JSON.stringify(hooks))
+    }
+    harness.session = {
+      id: `wire-${crypto.randomUUID()}`,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      cwd: harness.cwd,
+      model: VENDORS[options.vendor].model,
+      permissionMode: 'acceptEdits',
+      compactGeneration: 0,
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      funding: 'byok',
+    }
+    harness.openStore()
+    await harness.store.createSession(harness.session)
+    await harness.start([])
+    return harness
+  }
+
+  private openStore(): void {
+    this.store = createSqliteStore(join(this.root, 'state.db')) as SessionStore & { close(): void }
+  }
+
+  private profile(): ModelProfile {
+    const { contextWindow } = this.options
+    return getModelProfile(VENDORS[this.vendor].model, contextWindow === undefined ? undefined : { contextWindow })
+  }
+
+  private async start(messages: SessionEngineOptions['messages'] & object): Promise<void> {
+    await this.store.acquireSessionLock(this.session.id, { holderId: LOCK, holderName: 'sdk' })
+    const provider = VENDORS[this.vendor].provider()
+    const compact = { ...defaultCompactPolicy(), ...this.options.compact }
+    const model = this.profile()
+    const askUser = async () => 'allow' as const
+    this.engine = await createSessionEngine({
+      session: this.session,
+      messages,
+      provider,
+      store: this.store,
+      compact,
+      model,
+      maxRounds: 20,
+      askUser,
+      system: buildSystemParts({ cwd: this.cwd, permissionMode: 'acceptEdits' }),
+      sessionLock: { holderId: LOCK },
+      ...this.options.engine,
+      tools: [
+        ...createSessionTools({ store: this.store, provider, compact, model, askUser, childMaxRounds: 5 }),
+        tool('Snap', async () => 'IMAGE::image/png::iVBORw0KGgo='),
+        tool('Interrupt', async (_input, ctx) => {
+          this.engine.abort('interrupt')
+          ctx.signal.throwIfAborted()
+          return 'not interrupted'
+        }),
+        ...(this.options.tools ?? []),
+      ],
+    })
+  }
+
+  /** Runs one turn. A model error fails the test, since the adapter can refuse a request before it is sent. */
+  async submit(text: string): Promise<TurnResult> {
+    this.overflowed = false
+    const events: StreamEvent[] = []
+    const stream = this.engine.submitMessage(text)
+    while (true) {
+      const next = await stream.next()
+      if (!next.done) {
+        events.push(next.value)
+        continue
+      }
+      const end = next.value
+      if (end.reason === 'model_error' && !this.overflowed) {
+        this.vendors.problems.push(`the turn "${text}" ended with a model error: ${String(end.error)}`)
+      }
+      if (end.reason === 'persist_failed' || end.reason === 'results_persist_failed') {
+        this.vendors.problems.push(`the turn "${text}" could not be saved: ${String(end.error)}`)
+      }
+      return { end, events }
+    }
+  }
+
+  /** Continues from the database alone, as a new process does. */
+  async resume(): Promise<void> {
+    await this.engine.close()
+    this.store.close()
+    this.openStore()
+    await this.store.acquireSessionLock(this.session.id, { holderId: LOCK, holderName: 'sdk' })
+    const loaded = await resumeSession(this.store, this.session.id, { lockHolderId: LOCK })
+    this.session = loaded.session
+    await this.start(loaded.messages)
+  }
+
+  async switchVendor(vendor: VendorName): Promise<void> {
+    this.vendor = vendor
+    await this.engine.setModel(this.profile(), VENDORS[vendor].provider())
+  }
+
+  /** The conversation part of a request, as text to search. */
+  sent(index: number): string {
+    const body = this.vendors.requests.at(index)?.body
+    return JSON.stringify(body?.messages ?? body?.input ?? null)
+  }
+
+  dispose(): void {
+    globalThis.fetch = this.realFetch
+    if (this.realHome === undefined) delete process.env.RAVENCLAW_HOME
+    else process.env.RAVENCLAW_HOME = this.realHome
+    this.store.close()
+    rmSync(this.root, { recursive: true, force: true })
+  }
+}
+
+/** Runs `body` and reports broken rules first, since they are often why something else failed. */
+export async function withHarness(options: HarnessOptions, body: (harness: WireHarness) => Promise<void>): Promise<void> {
+  const harness = await WireHarness.open(options)
+  try {
+    let failure: { error: unknown } | undefined
+    try {
+      await body(harness)
+    } catch (error) {
+      failure = { error }
+    }
+    harness.vendors.assertClean()
+    if (failure) throw failure.error
+  } finally {
+    await harness.engine.close()
+    harness.dispose()
+  }
+}
