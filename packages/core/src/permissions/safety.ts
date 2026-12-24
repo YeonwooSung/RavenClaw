@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
-import { basename, resolve } from 'node:path'
-import type { PermissionDecision } from '../types'
+import { basename, join, resolve, sep } from 'node:path'
+import type { PermissionDecision, Turn } from '../types'
 import { resolveExisting } from './modes'
 
 const WRITE_TOOLS = new Set(['Edit', 'Write', 'ApplyPatch', 'NotebookEdit'])
@@ -25,6 +25,33 @@ export function safetyCheck(
     }
   }
   return undefined
+}
+
+const PROTECTED_CONFIG = ['permissions.json', 'hooks.json', 'lsp.json', 'plugins', 'agents']
+
+/**
+ * True when a file tool would write configuration that grants permissions or runs code:
+ * `.ravenclaw/{permissions,hooks,lsp}.json` and everything under `.ravenclaw/{plugins,agents}/`.
+ */
+export function writesProtectedConfig(
+  name: string,
+  input: unknown,
+  turn: Pick<Turn, 'cwd' | 'projectCwd' | 'additionalDirectories'>,
+): boolean {
+  if (!WRITE_TOOLS.has(name)) return false
+  const { cwd } = turn
+  const roots = [cwd, turn.projectCwd ?? cwd, ...(turn.additionalDirectories ?? [])]
+  const locations = roots.flatMap((root) =>
+    PROTECTED_CONFIG.flatMap((entry) => bothForms(cwd, join(resolve(cwd, root), '.ravenclaw', entry))))
+  return writePaths(name, input)
+    .flatMap((path) => bothForms(cwd, path))
+    .some((path) => locations.some((location) => path === location || path.startsWith(location + sep)))
+}
+
+/** The path as written and with symlinks resolved, folded for case-insensitive filesystems. */
+function bothForms(cwd: string, path: string): string[] {
+  return [resolve(cwd, path), resolveExisting(cwd, path)].map((form) =>
+    form.normalize('NFKC').toUpperCase().toLowerCase())
 }
 
 function writePaths(name: string, input: unknown): string[] {

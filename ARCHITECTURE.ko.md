@@ -356,8 +356,9 @@ prefix freeze: `wireToolsForTurn`이 `frozenToolNames`를 한 번 찍고 그 이
 3. `safetyCheck` (`.git/`, credential, shell rc)
 4. file hook (`pre_tool` / `PreToolUse`) — deny는 즉시, allow는 leftover-ask만 승격
 5. `plan`이면 mutating 툴 거절. 예외는 cwd의 `.ravenclaw/plan.md`에 대한 `Edit`/`Write`
-6. leftover-ask에 allow rule이 있으면 허용
-7. 모드 승격 / 거절
+6. 보호된 하네스 설정에 쓰면 일회성 승인을 묻는다. `dontAsk`는 거절한다
+7. leftover-ask에 allow rule이 있으면 허용
+8. 모드 승격 / 거절
 
 | 모드 | leftover-ask 처리 |
 |---|---|
@@ -369,6 +370,8 @@ prefix freeze: `wireToolsForTurn`이 `frozenToolNames`를 한 번 찍고 그 이
 `dontAsk` ≠ bypass. 위험한 Bash, 트리 밖 쓰기, leftover `Fetch`/`AskUser`/`NotebookEdit`/`Agent`/플러그인은 거절된다. 헤드리스에서 Bash를 돌리려면 `.ravenclaw/permissions.json`에 allow rule을 심는다. prefix match다. `bun test`는 `bun test packages/core`도 허용한다.
 
 `safetyCheck`는 `Edit`/`Write`/`ApplyPatch`에 대해 `.git/` 아래, `*.pem`, `~/.ssh/id_*`, `~/.bashrc` / `~/.zshrc`를 deny한다. 툴 execute 단계의 hard-deny는 `~/.ssh/id_*`, `$RAVENCLAW_HOME/state.db`, `/etc/shadow`다. `.env` 쓰기는 hard-deny가 아니라 leftover-ask다.
+
+보호된 하네스 설정은 `.ravenclaw/permissions.json`, `.ravenclaw/hooks.json`, `.ravenclaw/lsp.json`과 `.ravenclaw/plugins/`, `.ravenclaw/agents/` 아래의 모든 파일이다. `Edit`/`Write`/`ApplyPatch`/`NotebookEdit`로 여기에 쓰는 작업은 자동 허용되지 않는다. 모드 승격, allow rule, hook `allow`가 모두 적용되지 않는다. cwd, `projectCwd`, 추가 디렉터리를 기준으로 심볼릭 링크를 따라가고 대소문자를 구분하지 않는다. `default`와 `acceptEdits`는 일회성 승인을 묻고, `plan`은 그대로 거절하며, `dontAsk`는 TUI를 포함해 항상 거절한다. `ApplyPatch`는 보호된 경로가 하나라도 있으면 전체를 보호 대상으로 본다.
 
 규칙 파일:
 
@@ -405,7 +408,7 @@ CLI `createRootTools` (`packages/cli/src/engine.ts`)가 실제로 조립하는 �
 | `Read` `Grep` `Glob` `ListDir` `ReadSubtree` | 읽기. `.ipynb`는 셀로 보여 준다. Grep/Glob와 Read/ListDir/ReadSubtree는 Bash와 같은 `TerminalBackend`를 공유한다. docker(+image)면 Grep/Glob는 컨테이너에서 `backend.exec` 한 번(POSIX walker); Read/ListDir/ReadSubtree는 호스트 jail 후 WorkspaceFs 메서드당 exec 한 번. 실패는 `Grep failed:` / `Glob failed:` / `Read failed:` / `ListDir failed:` / `ReadSubtree failed:`(호스트 fallback 없음). 턴 abort는 `AbortError` / `ABORTED_TEXT`. omit/local/이미지 없는 docker는 호스트 `rg`/walk / 호스트 WorkspaceFs jail |
 | `Edit` `Write` `ApplyPatch` | 쓰기. Bash와 같은 `TerminalBackend`. docker(+image)면 호스트 jail 후 WorkspaceFs 메서드당 exec 한 번; 실패는 `Edit failed:` / `Write failed:` / `ApplyPatch failed:`. 턴 abort는 `AbortError` / `ABORTED_TEXT`. omit/local/이미지 없는 docker는 호스트 WorkspaceFs jail. `Edit`는 CRLF/indent를 견딘다. 트리 안 `ApplyPatch`는 `acceptEdits`/`dontAsk`에서 승격. FileHistory snapshot은 호스트 |
 | `NotebookEdit` | leftover-ask. `acceptEdits`/`dontAsk`가 승격하지 않는다. 모든 백엔드에서 cwd jail (`NotebookEdit failed: outside workspace`). docker(+image)면 `cat` 다음 `tee`+stdin 두 번 `backend.exec`; 실패는 `NotebookEdit failed:`(호스트 `writeFileSync` 없음). 턴 abort는 `AbortError` / `ABORTED_TEXT`. omit/local/이미지 없는 docker는 호스트 I/O(jail 후). SDK `createRootTools`에는 없다 |
-| `Bash` | `bash -c`. 읽기 전용으로 보이는 `ls`/`echo`/`pwd`/`git status` 등은 allow. 그 외 leftover-ask. `run_in_background`면 `TaskOutput`/`TaskStop` |
+| `Bash` | `bash -c`. 읽기 전용으로 확인되는 `ls`/`echo`/`pwd`/`git status` 등은 allow. 여러 줄 명령, 작업 디렉터리 밖 경로를 읽는 `cat`/`ls` 등, 목록 조회가 아닌 `git branch`를 포함한 그 외 leftover-ask. `run_in_background`면 `TaskOutput`/`TaskStop` |
 | `Skill` | 스킬 본문 또는 스킬 디렉터리 파일을 로드. `allowed-tools`는 턴 풀을 줄인다 |
 | `TodoWrite` | 세션 체크리스트 |
 | `TaskOutput` `TaskStop` | 백그라운드 Bash/Agent |

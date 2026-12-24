@@ -393,6 +393,77 @@ describe('permission pipeline in queryLoop', () => {
     }
   })
 
+  test('"always" on a protected config write applies once, and rules never skip the next ask', async () => {
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'raven-protected-config-')))
+    const store = createMemoryStore()
+    const session = makeSession({ cwd, permissionMode: 'acceptEdits' })
+    await store.createSession(session)
+    const path = '.ravenclaw/agents/a.md'
+    const asked: Array<boolean | undefined> = []
+    const engine = await createSessionEngine(engineOpts({
+      session, store, tools: [writeTool],
+      provider: createFakeProvider([
+        toolThenStop('first', 'Write', { path, content: 'one' }),
+        toolThenStop('second', 'Write', { path, content: 'two' }),
+        textThenStop('done'),
+      ]),
+      askUser: async (event) => {
+        asked.push(event.allowOnce)
+        return event.id === 'first' ? 'allow_always' : 'deny'
+      },
+    }))
+    try {
+      await collect(engine.submitMessage('Write the agent.'))
+      expect(asked).toEqual([true, true])
+      expect(readFileSync(join(cwd, path), 'utf8')).toBe('one')
+      expect(await store.listPermissionRules(session.id)).toEqual([])
+    } finally {
+      await engine.close()
+      rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+
+  test('a protected config ask stays one-time when replayed from SQLite', async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'raven-protected-replay-')))
+    const cwd = join(dir, 'workspace')
+    mkdirSync(cwd)
+    const path = '.ravenclaw/agents/a.md'
+    const store = createSqliteStore(join(dir, 'state.db')) as ReturnType<typeof createSqliteStore> & { close(): void }
+    const session = makeSession({ cwd })
+    await store.createSession(session)
+    try {
+      const first = await createSessionEngine(engineOpts({
+        session, store, tools: [writeTool],
+        provider: createFakeProvider([toolThenStop('write', 'Write', { path, content: 'one' })]),
+        askUser: async () => { throw Object.assign(new Error('waiter expired'), { name: 'AskWaiterExpired' }) },
+      }))
+      try {
+        await collect(first.submitMessage('Write the agent.'))
+      } finally {
+        await first.close()
+      }
+      const loaded = await store.loadSession(session.id)
+      const next = await createSessionEngine(engineOpts({
+        session: loaded.session, messages: loaded.messages, store, tools: [writeTool],
+        provider: createFakeProvider([]), askUser: async () => 'allow_always',
+      }))
+      try {
+        const asks: Array<boolean | undefined> = []
+        for await (const event of next.replayPendingAsks()) {
+          if (event.type === 'permission_ask') asks.push(event.allowOnce)
+        }
+        expect(asks).toEqual([true])
+        expect(readFileSync(join(cwd, path), 'utf8')).toBe('one')
+        expect(await store.listPermissionRules(session.id)).toEqual([])
+      } finally {
+        await next.close()
+      }
+    } finally {
+      store.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test('replaying an approved external edit uses only the canonical read evidence saved in SQLite', async () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), 'raven-external-replay-')))
     const cwd = join(dir, 'workspace')

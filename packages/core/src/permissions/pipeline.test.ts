@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, mkdirSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type {
@@ -17,6 +17,7 @@ import { writeTool } from '../tools/write'
 import { bashTool } from '../tools/bash'
 import { applyPatchTool } from '../tools/apply-patch'
 import { memoryTool } from '../tools/memory'
+import { notebookEditTool } from '../tools/notebook-edit'
 
 function makeTurn(over: Partial<Turn> = {}): Turn {
   return {
@@ -790,5 +791,103 @@ describe('decidePermission', () => {
     })
     expect(hookAllow.behavior).toBe('deny')
     if (hookAllow.behavior === 'deny') expect(hookAllow.reason).toBe('mode')
+  })
+})
+
+describe('protected harness config', () => {
+  const allowAll = { ...emptyRules, session: [rule({ tool: '*', behavior: 'allow' })] }
+  const allowHook: PermissionHook = () => ({ behavior: 'allow', reason: 'hook' })
+  const protectedPaths = [
+    '.ravenclaw/permissions.json',
+    '.ravenclaw/hooks.json',
+    '.ravenclaw/lsp.json',
+    '.ravenclaw/plugins/p/plugin.json',
+    '.ravenclaw/agents/a.md',
+  ]
+
+  function inputFor(name: string, path: string): unknown {
+    return name === 'ApplyPatch'
+      ? { operations: [{ type: 'create_file', path: 'src/ok.ts', diff: '+x' }, { type: 'create_file', path, diff: '+x' }] }
+      : { path, content: 'x', old_string: 'a', new_string: 'b', new_source: 'x' }
+  }
+
+  const tools: Tool[] = [editTool, writeTool, applyPatchTool, notebookEditTool] as Tool[]
+
+  function decideWrite(tool: Tool, path: string, mode: PermissionMode, turn: Partial<Turn>) {
+    return decidePermission({
+      tool,
+      name: tool.name,
+      input: inputFor(tool.name, path),
+      ctx: makeCtx({ permissionMode: mode, ...turn }),
+      mode,
+      rules: allowAll,
+      hooks: [allowHook],
+    })
+  }
+
+  function makeRoot(): string {
+    return realpathSync(mkdtempSync(join(tmpdir(), 'ravenclaw-perm-config-')))
+  }
+
+  test('asks once in interactive modes and denies in both dontAsk forms, whatever rules and hooks allow', async () => {
+    const cwd = makeRoot()
+    for (const tool of tools) {
+      for (const path of [...protectedPaths, '.RavenClaw/Permissions.JSON', './src/../.ravenclaw/hooks.json', join(cwd, '.ravenclaw/lsp.json')]) {
+        for (const mode of ['default', 'acceptEdits'] as const) {
+          const decision = await decideWrite(tool, path, mode, { cwd })
+          expect(decision).toMatchObject({ behavior: 'ask', externalFiles: [] })
+          expect(decision).not.toHaveProperty('saveAs')
+        }
+        for (const interactiveDontAsk of [false, true]) {
+          expect(await decideWrite(tool, path, 'dontAsk', { cwd, interactiveDontAsk })).toMatchObject({ behavior: 'deny' })
+        }
+        expect(await decideWrite(tool, path, 'plan', { cwd })).toMatchObject({ behavior: 'deny' })
+      }
+    }
+  })
+
+  test('asks even when the tool itself allows the write', async () => {
+    const tool = mockTool({ name: 'Write', readOnly: false })
+    expect(await decideWrite(tool, protectedPaths[0]!, 'default', { cwd: makeRoot() })).toMatchObject({ behavior: 'ask' })
+  })
+
+  test('covers projectCwd and additional directories outside cwd', async () => {
+    const cwd = makeRoot()
+    const other = makeRoot()
+    for (const turn of [{ cwd, projectCwd: other }, { cwd, additionalDirectories: [other] }]) {
+      for (const tool of tools) {
+        for (const relative of protectedPaths) {
+          const path = join(other, relative)
+          const ask = await decideWrite(tool, path, 'acceptEdits', turn)
+          expect(ask).toMatchObject({ behavior: 'ask', externalFiles: [{ path, target: path }] })
+          for (const interactiveDontAsk of [false, true]) {
+            expect(await decideWrite(tool, path, 'dontAsk', { ...turn, interactiveDontAsk })).toMatchObject({ behavior: 'deny' })
+          }
+        }
+      }
+    }
+  })
+
+  test('follows symlinks in the written path and in the config directory', async () => {
+    const cwd = makeRoot()
+    mkdirSync(join(cwd, 'config/plugins'), { recursive: true })
+    writeFileSync(join(cwd, 'config/permissions.json'), '[]')
+    symlinkSync(join(cwd, 'config'), join(cwd, '.ravenclaw'))
+    symlinkSync(join(cwd, 'config/permissions.json'), join(cwd, 'notes.txt'))
+    symlinkSync(join(cwd, '.ravenclaw/plugins'), join(cwd, 'plug'))
+    for (const path of ['notes.txt', 'plug/p/plugin.json', 'config/permissions.json', 'config/hooks.json', '.ravenclaw/hooks.json']) {
+      expect(await decideWrite(writeTool as Tool, path, 'acceptEdits', { cwd })).toMatchObject({ behavior: 'ask' })
+      expect(await decideWrite(writeTool as Tool, path, 'dontAsk', { cwd })).toMatchObject({ behavior: 'deny' })
+    }
+  })
+
+  test('leaves other files under .ravenclaw and lookalike names alone', async () => {
+    const cwd = makeRoot()
+    for (const path of ['plan.md', 'MEMORY.md', 'USER.md', 'todo.json', 'tasks.json', 'plugins-notes.md'].map((file) => `.ravenclaw/${file}`).concat('permissions.json', 'docs/hooks.json')) {
+      for (const mode of ['acceptEdits', 'dontAsk'] as const) {
+        const decision = await decide({ tool: writeTool as Tool, input: { path, content: 'x' }, mode, cwd })
+        expect(decision).toEqual({ behavior: 'allow', reason: 'mode' })
+      }
+    }
   })
 })

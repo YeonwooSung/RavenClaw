@@ -4,7 +4,7 @@ import { isPlanFilePath } from '../tools/plan-file'
 import { runPermissionHooks } from './hooks'
 import { isInTreePath, isMutatingTool } from './modes'
 import { ruleMatches } from './rules'
-import { safetyCheck } from './safety'
+import { safetyCheck, writesProtectedConfig } from './safety'
 import type { DecidePermissionOpts, PermissionRuleSet } from './types'
 
 export type { DecidePermissionOpts, PermissionRuleSet } from './types'
@@ -43,6 +43,19 @@ export async function decidePermission(opts: DecidePermissionOpts): Promise<Perm
       behavior: 'deny',
       reason: 'mode',
       message: 'plan mode: mutating tools are denied until ExitPlanMode',
+    }
+  }
+
+  // Uses the tool's own decision: hooks, allow rules and modes must not approve these writes.
+  if (writesProtectedConfig(opts.name, opts.input, opts.ctx.turn)) {
+    if (opts.mode === 'dontAsk') {
+      return { behavior: 'deny', reason: 'mode', message: 'changing RavenClaw configuration requires explicit approval' }
+    }
+    const message = checked.behavior === 'ask' ? checked.message : 'Write this file?'
+    return {
+      behavior: 'ask',
+      message: `${message} This changes RavenClaw configuration that can grant permissions or run code.`,
+      externalFiles: checked.externalFiles ?? [],
     }
   }
 
@@ -103,8 +116,8 @@ export async function decidePermission(opts: DecidePermissionOpts): Promise<Perm
 
 export function verifyExternalFileApproval(decision: PermissionDecision, approved: readonly ExternalFile[]): void {
   if (decision.behavior === 'deny') throw new Error(decision.message)
-  const files = decision.externalFiles
-  if (!files || files.length !== approved.length || !approved.every((file) =>
+  const files = decision.externalFiles ?? []
+  if (files.length !== approved.length || !approved.every((file) =>
     files.some((other) => file.path === other.path && file.target === other.target))) {
     throw new Error('external file target changed; request approval again')
   }

@@ -275,6 +275,10 @@ export interface ToolResult {
   persistPath?: string
 }
 
+/**
+ * `externalFiles` on an ask makes the approval one-time: "always" is not offered and no rule is saved.
+ * It lists the files outside the workspace, and is empty for protected in-tree configuration.
+ */
 export type PermissionDecision =
   | { behavior: 'allow'; reason: PermissionReason; externalFiles?: readonly ExternalFile[] }
   | { behavior: 'deny'; reason: PermissionReason; message: string }

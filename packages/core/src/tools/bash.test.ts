@@ -6,7 +6,13 @@ import type { ToolContext, Turn } from '../types'
 import { decidePermission } from '../permissions/pipeline'
 import { createMemoryStore } from '../session/memory-store'
 import { drainAgentMail } from '../tasks/mailbox'
-import { bashTool, createBashTool, matchesDangerousPattern, matchesDestructiveGit } from './bash'
+import {
+  bashTool,
+  createBashTool,
+  isReadOnlyBashCommand,
+  matchesDangerousPattern,
+  matchesDestructiveGit,
+} from './bash'
 
 const emptyRules = { session: [], user: [], project: [] }
 import type { TerminalBackend } from './terminal-backend'
@@ -332,5 +338,113 @@ describe('createBashTool', () => {
     const result = await bashTool.execute({ command: 'echo still-local' }, makeCtx(root))
     expect(result.exitCode).toBe(0)
     expect(result.content).toContain('still-local')
+  })
+})
+
+describe('isReadOnlyBashCommand', () => {
+  test.each([
+    'ls',
+    'ls -la src',
+    'ls *.ts',
+    'cat README.md',
+    'cat "my file.txt"',
+    'cat a..b.txt',
+    'head -n 20 a.ts',
+    'echo hi',
+    'git status',
+    'git log --oneline -5',
+    'git log main..HEAD',
+    'git diff HEAD~1 -- src/a.ts',
+    'git diff main...HEAD --stat',
+    'git diff --text --output-indicator-new=+',
+    'git show HEAD:src/a.ts',
+    'git show stash@{0}',
+    'git branch',
+    'git branch -a',
+    'git branch -vv',
+    'git branch --show-current',
+    'git branch --sort=-committerdate',
+    'git branch --list "feat/*"',
+    'git branch -l feat',
+    'git branch -al feat',
+    'git branch --contains HEAD',
+    'git branch -r --merged main',
+    'git branch --no-merged=main',
+    'git branch --points-at HEAD',
+    '  ls  ',
+    'ls\n',
+  ])('allows %j', (command) => {
+    expect(isReadOnlyBashCommand(command)).toBe(true)
+  })
+
+  test.each([
+    // more than one line
+    'ls\nrm -rf ~/x',
+    'ls\rrm x',
+    'git status\r\ntouch x',
+    // git branch that changes something
+    'git branch new',
+    'git branch new main',
+    'git branch -- new',
+    'git branch -- --list new',
+    'git branch --track new origin/main',
+    'git branch new # --list',
+    'git branch --sort --list new',
+    'git branch --list --no-list new',
+    ...['-d', '-D', '-m', '-M', '-c', '-C', '-f', '-u'].map((flag) => `git branch ${flag} main`),
+    'git branch -rd origin/main',
+    'git branch -Dr origin/main',
+    'git branch -uorigin/main',
+    'git branch --list -D main',
+    'git branch "-D" main',
+    'git branch \\-D main',
+    ...[
+      '--delete', '--move', '--copy', '--force', '--set-upstream-to', '--unset-upstream', '--edit-description',
+      '--del', '--mov', '--cop', '--forc', '--set-up', '--unset', '--edit',
+    ].map((flag) => `git branch ${flag}`),
+    'git branch --set-upstream-to=origin/main',
+    'git branch --set-up=origin/main',
+    // git output that writes files, runs helpers or leaves the repository
+    ...['diff', 'log', 'show'].flatMap((sub) =>
+      ['--output=a.ts', '--output a.ts', '--outpu=a.ts', '--ext-diff', '--ext', '--textconv', '--textc', '--no-index a b', '--no-ind a b']
+        .map((flag) => `git ${sub} ${flag}`)),
+    "git diff '--output=a.ts'",
+    'git diff --out"put"=a.ts',
+    'git diff {--output=a.ts,HEAD}',
+    'git diff {--output=a" "b,HEAD}',
+    'git diff --outp*',
+    'git diff *',
+    'git log --grep -- --output=a.ts',
+    'git diff /etc/hosts /etc/passwd',
+    'git diff -- ../a ../b',
+    // paths outside the working directory
+    'cat ~/.ssh/id_rsa',
+    'cat /etc/passwd',
+    'cat "/etc/passwd"',
+    "cat '/etc/passwd'",
+    'cat ""/etc/passwd',
+    'cat \\/etc/passwd',
+    'cat "~/x"',
+    'cat ../secret',
+    'cat src/../../secret',
+    'cat ".."/secret',
+    'cat .\\./secret',
+    'cat .?/secret',
+    'cat {/etc/passwd,a}',
+    'cat a /etc/passwd',
+    'head -n 5 /etc/passwd',
+    'tail ../a',
+    'wc --files0-from=/tmp/list',
+    'wc --files0-from="/tmp/list"',
+    'wc --files0-from=../list',
+    'ls ..',
+    'ls ~',
+    'ls /',
+    // not the listed program, or not parseable
+    'cat.sh a',
+    'ls-extra',
+    'cat "a',
+  ])('does not allow %j', (command) => {
+    expect(isReadOnlyBashCommand(command)).toBe(false)
   })
 })

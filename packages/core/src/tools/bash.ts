@@ -33,12 +33,131 @@ const inputSchema = {
   },
 }
 
+const FILE_READERS = new Set(['cat', 'head', 'tail', 'wc', 'ls'])
+const HARMLESS_COMMANDS = new Set(['echo', 'pwd', 'true', 'false', 'date', 'whoami', 'uname', 'which', 'type'])
+
+/** `git branch` options that only list. Anything else, abbreviations included, falls back to the ask. */
+const BRANCH_LIST_OPTIONS = new Set([
+  '--list', '--contains', '--no-contains', '--merged', '--no-merged', '--points-at',
+  '--all', '--remotes', '--verbose', '--show-current', '--ignore-case', '--omit-empty',
+  '--color', '--no-color', '--column', '--no-column', '--abbrev', '--no-abbrev',
+])
+/** These make git treat positional arguments as patterns instead of a branch to create. */
+const BRANCH_LIST_MODES = new Set(['--list', '--contains', '--merged', '--no-merged', '--points-at'])
+const UNSAFE_DIFF_OPTIONS = ['--output', '--ext-diff', '--textconv', '--no-index']
+
+/** True only when the command is certain to read inside the workspace. Unsure means false, which asks. */
 export function isReadOnlyBashCommand(command: string): boolean {
   const trimmed = command.trim()
-  if (trimmed === '' || /[|&><;`$]/.test(trimmed)) return false
+  if (trimmed === '' || /[|&><;`$\n\r]/.test(trimmed)) return false
   if (/\bgit\s+(push|commit|reset|rebase|clean|add)\b/.test(trimmed)) return false
-  return /^(ls|echo|pwd|true|false|date|whoami|uname|cat|head|tail|wc|which|type)\b/.test(trimmed)
-    || /^git\s+(status|log|diff|show|rev-parse|branch)\b/.test(trimmed)
+  const words = splitShellWords(trimmed)
+  if (words === undefined) return false
+  const [program, ...args] = words
+  if (program === undefined) return false
+  if (HARMLESS_COMMANDS.has(program.text)) return true
+  if (FILE_READERS.has(program.text)) return !args.some(mayLeaveWorkspace)
+  if (program.text !== 'git') return false
+
+  const [subcommand, ...rest] = args
+  // A glob could expand to a file whose name is an option.
+  if (rest.some((word) => word.glob && /^[-*?[]/.test(word.text))) return false
+  const texts = rest.map((word) => word.text)
+  switch (subcommand?.text) {
+    case 'status':
+    case 'rev-parse':
+      return true
+    case 'branch':
+      return isBranchListing(texts)
+    case 'diff':
+      // Outside paths make `git diff` behave as if --no-index was given.
+      return !rest.some(mayLeaveWorkspace) && !texts.some(isUnsafeDiffOption)
+    case 'log':
+    case 'show':
+      return !texts.some(isUnsafeDiffOption)
+    default:
+      return false
+  }
+}
+
+type ShellWord = {
+  text: string
+  /** Contains an unquoted `*`, `?` or `[`. */
+  glob: boolean
+}
+
+/** Split one simple command as bash does. Undefined when bash could see different words than we do. */
+function splitShellWords(command: string): ShellWord[] | undefined {
+  const words: ShellWord[] = []
+  let word: ShellWord | undefined
+  let quote: '"' | "'" | undefined
+  for (let i = 0; i < command.length; i += 1) {
+    const char = command[i]!
+    if (quote === undefined && (char === ' ' || char === '\t')) {
+      if (word) words.push(word)
+      word = undefined
+      continue
+    }
+    if (quote === undefined && word === undefined && char === '#') return undefined
+    word ??= { text: '', glob: false }
+    if (quote !== undefined) {
+      if (char === quote) quote = undefined
+      else if (quote === '"' && char === '\\' && /["\\]/.test(command[i + 1] ?? '')) word.text += command[++i]
+      else word.text += char
+    } else if (char === '"' || char === "'") {
+      quote = char
+    } else if (char === '\\') {
+      const next = command[++i]
+      if (next === undefined) return undefined
+      word.text += next
+    } else {
+      if (char === '(' || char === ')') return undefined
+      // Brace expansion needs a comma or a range; `stash@{0}` has neither.
+      if (char === '{' && /,|\.\./.test(command.slice(i))) return undefined
+      if (char === '*' || char === '?' || char === '[') word.glob = true
+      word.text += char
+    }
+  }
+  if (quote !== undefined) return undefined
+  if (word) words.push(word)
+  return words
+}
+
+function mayLeaveWorkspace({ text, glob }: ShellWord): boolean {
+  if (/^[/~]/.test(text) || /^-[^=]*=[/~]/.test(text)) return true
+  // `.?` and `.*` can expand to `..`.
+  return text.split(/[/=]/).some((part) => part === '..' || (glob && /^\..*[*?[]/.test(part)))
+}
+
+function isBranchListing(args: string[]): boolean {
+  let listing = false
+  let positional = false
+  for (const [i, arg] of args.entries()) {
+    if (arg === '--') {
+      positional ||= i < args.length - 1
+      break
+    }
+    if (arg.startsWith('--')) {
+      const name = arg.split('=')[0]!
+      // Without `=` these take the next word, which could hide a list option.
+      const needsValue = name === '--sort' || name === '--format'
+      if (needsValue ? !arg.includes('=') : !BRANCH_LIST_OPTIONS.has(name)) return false
+      if (BRANCH_LIST_MODES.has(name)) listing = true
+    } else if (arg.startsWith('-')) {
+      if (!/^-[arvliq]+$/.test(arg)) return false
+      if (arg.includes('l')) listing = true
+    } else {
+      positional = true
+    }
+  }
+  return listing || !positional
+}
+
+/** Git accepts any unique prefix of a long option. `--text` is its own, harmless option. */
+function isUnsafeDiffOption(arg: string): boolean {
+  const name = arg.split('=')[0]!
+  if (name.length <= 2 || name === '--text') return false
+  return UNSAFE_DIFF_OPTIONS.some((option) => option.startsWith(name))
 }
 
 export function matchesDangerousPattern(command: string): boolean {

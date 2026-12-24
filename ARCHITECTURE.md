@@ -433,7 +433,10 @@ flowchart TD
   D -->|deny| DenyHook
   D --> E{mode == plan and mutating?}
   E -->|yes, not plan.md| DenyPlan
-  E --> F{leftover == ask?}
+  E --> P{writes protected config?}
+  P -->|dontAsk| DenyMode
+  P -->|other modes| AskOnce[behavior ask, one-time]
+  P -->|no| F{leftover == ask?}
   F -->|allow rule| AllowRule
   F --> G{mode}
   G -->|acceptEdits + in-tree Edit/Write/ApplyPatch/Memory| AllowMode
@@ -455,7 +458,7 @@ flowchart TD
 
 `dontAsk ≠ bypass`. `Fetch` and `AskUser` are explicitly denied under `dontAsk` even though they are otherwise read-only. `ExitPlanMode` is exempt from the dontAsk leftover-deny so a plan can be accepted.
 
-Clearly read-only Bash (`isReadOnlyBashCommand` in `packages/core/src/tools/bash.ts`): `ls`, `echo`, `pwd`, `true`, `false`, `date`, `whoami`, `uname`, `cat`, `head`, `tail`, `wc`, `which`, `type`, and `git status|log|diff|show|rev-parse|branch` — no pipes/redirects/substitution. Dangerous patterns (`rm -rf /`, `curl | sh`, `dd`, `mkfs`, fork bomb) always ask. Destructive git (`push --force`, `reset --hard`, `clean -f`, `--no-verify`) asks with an extra note.
+Clearly read-only Bash (`isReadOnlyBashCommand` in `packages/core/src/tools/bash.ts`): `ls`, `echo`, `pwd`, `true`, `false`, `date`, `whoami`, `uname`, `cat`, `head`, `tail`, `wc`, `which`, `type`, and `git status|log|diff|show|rev-parse|branch` — no pipes, redirects, substitution or line breaks. `cat|head|tail|wc|ls` and `git diff` ask when an argument is an absolute path, starts with `~` or has a `..` segment. `git branch` must only list. `git diff|log|show` ask with `--output`, `--ext-diff`, `--textconv` or `--no-index`. Dangerous patterns (`rm -rf /`, `curl | sh`, `dd`, `mkfs`, fork bomb) always ask. Destructive git (`push --force`, `reset --hard`, `clean -f`, `--no-verify`) asks with an extra note.
 
 ### `safetyCheck` hard-denies
 
@@ -466,6 +469,10 @@ Clearly read-only Bash (`isReadOnlyBashCommand` in `packages/core/src/tools/bash
 - shell rc: `~/.bashrc`, `~/.zshrc`, or a basename of those
 
 These run after `checkPermissions` and cannot be allow-ruled away.
+
+### Protected harness config
+
+`Edit` / `Write` / `ApplyPatch` / `NotebookEdit` to `.ravenclaw/permissions.json`, `.ravenclaw/hooks.json`, `.ravenclaw/lsp.json`, or anything under `.ravenclaw/plugins/` or `.ravenclaw/agents/` is never auto-allowed (`writesProtectedConfig` in `safety.ts`). This covers cwd, `projectCwd` and additional directories, follows symlinks and ignores case. Mode promotion, allow rules and hook `allow` do not apply. `default` and `acceptEdits` ask for one-time approval, `plan` denies as usual, and every `dontAsk` form denies. One protected path makes a whole `ApplyPatch` protected.
 
 ### Extra roots
 
