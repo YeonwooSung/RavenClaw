@@ -45,7 +45,7 @@ bun run typecheck
 bun test packages/cli/src/doctor.test.ts
 ```
 
-- `bun test` loads `scripts/test-home.ts` first (see `bunfig.toml`; a new package needs one too). It sets `HOME` and `RAVENCLAW_HOME` to a temporary folder. Pass `env: process.env` to a child process that must see it, and write only to temporary folders, never to a fixed path such as `/tmp/x`.
+- Run `bun test` from the root or from a package folder, where a `bunfig.toml` loads `scripts/test-home.ts` first (a new package needs one too). From a deeper folder nothing is loaded and the tests use your real home. It sets `HOME` and `RAVENCLAW_HOME` to a temporary folder. Pass `env: process.env` to a child process that must see it, and write only to temporary folders, never to a fixed path such as `/tmp/x`.
 - Prefer TDD for loop, persist, and permission changes.
 - Pairing invariant tests in `packages/core/src/loop/` must stay green.
 - Ads isolation test must stay green: `@ravenclaw/ads` has no core/ink/react import.

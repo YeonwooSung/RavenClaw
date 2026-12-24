@@ -33,9 +33,17 @@ export async function runAcpStdio(opts: RunAcpStdioOpts = {}): Promise<void> {
   const flags = opts.flags ?? {}
   const boot = opts.boot ?? (() => defaultBoot(flags))
   let booted: Awaited<ReturnType<AcpStdioBoot>> | undefined
-  const once = async () => {
-    booted ??= await boot()
-    return booted
+  let booting: ReturnType<AcpStdioBoot> | undefined
+  // The promise is kept, so that requests at the same time share one boot. A failed one is tried again.
+  const once = () => {
+    booting ??= boot().then(
+      (result) => (booted = result),
+      (error: unknown) => {
+        booting = undefined
+        throw error
+      },
+    )
+    return booting
   }
 
   const writeLine = (value: unknown) => {

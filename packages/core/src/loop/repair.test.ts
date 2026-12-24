@@ -61,6 +61,10 @@ describe('markStoredSummary', () => {
     expect(marked([user('s', 'hello', 9), asstText('stub', ASSISTANT_STUB_TEXT, 10), user('u', 'go', 5)])).toBe(true)
   })
 
+  test('marks a row behind the stub of an earlier version, also when newer turns follow it', () => {
+    expect(marked([asstText('s', '(conversation summary follows)', 1), user('u', 'hello', 1), user('n', 'new turn', 9)])).toBe(true)
+  })
+
   test('leaves a prompt with the text of the summary, which is older than its answer', () => {
     expect(marked([user('u', 'hello', 1), asstText('a', 'ok', 2)])).toBe(false)
   })

@@ -279,6 +279,17 @@ describe('an earlier summary', () => {
     expect(text.length).toBeLessThan(9_000)
   })
 
+  test('keeps words of the user that look like the line of a tool', () => {
+    const words = ['Bash scripts must stay POSIX', 'Grep before you edit', 'Write tests', 'Read docs/style.md', 'mcp__github is off limits']
+    const said: Message = { id: 'u', role: 'user', blocks: [{ type: 'text', text: `Rules:\n${words.join('\n')}\nBe brief` }], createdAt: 1 }
+    const work = Array.from({ length: 80 }, (_, i): Message => ({
+      id: `a${i}`, role: 'assistant', blocks: [{ type: 'tool_use', id: `c${i}`, name: 'Bash', input: { command: `run ${i} ${'x'.repeat(120)}` } }], createdAt: 2,
+    }))
+    let text = mechanicalSummary([said, ...work])
+    for (let i = 0; i < 3; i++) text = mechanicalSummary([summary(text), ...work.slice(-2)])
+    expect(text).toStartWith(['Rules:', ...words.map((line) => `User: ${line}`), 'Be brief', '[...]', 'Bash run '].join('\n'))
+  })
+
   test('is at most 8,000 characters, and keeps its beginning and its end', () => {
     const text = `GOAL ${'x'.repeat(20_000)} LATEST`
     const [first = ''] = mechanicalSummary(span(text)).split('\nppp')

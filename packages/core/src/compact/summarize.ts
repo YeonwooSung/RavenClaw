@@ -20,7 +20,7 @@ function textOf(msg: Message): string {
 }
 
 const CUT_MARK = '[...]'
-/** The lines that `mechanicalSummary` writes for tools. A path without spaces tells `Read a.ts` from what a user wrote. */
+/** The lines that `mechanicalSummary` writes for tools. Words of the user that look like one get `User: ` in front. */
 const TOOL_LINE = /^(?:(?:Bash|Grep|mcp__\S+) \S|(?:Read|Write|Edit|NotebookEdit|Glob|ListDir|ReadSubtree|AddDir|LSP|Skill) \S+$)/
 
 /** Shortens a summary to its cap. The oldest lines of tools go first, then the middle of the rest. */
@@ -58,7 +58,8 @@ export function mechanicalSummary(messages: Message[]): string {
     if (midTurnKind(msg) === 'hint') continue
     if (msg.role === 'user') {
       const text = userText(msg)
-      if (text) lines.push(text)
+      // Marked, so that the next summary does not take these words for the line of a tool.
+      if (text) lines.push(isSummary(msg) ? text : text.split('\n').map((line) => (TOOL_LINE.test(line) ? `User: ${line}` : line)).join('\n'))
       continue
     }
     if (msg.role !== 'assistant') continue

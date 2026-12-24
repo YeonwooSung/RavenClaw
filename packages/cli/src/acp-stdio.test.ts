@@ -130,6 +130,67 @@ describe('runAcpStdio', () => {
     expect(created).toEqual([sessionId])
   })
 
+  // session/new is answered before the boot is done, so these tests wait for `create`.
+  async function openWith(boot: (n: number) => void, act: (open: () => void, until: (done: () => boolean) => Promise<void>) => Promise<void>) {
+    const input = new PassThrough()
+    const seen = { boots: 0, settled: 0, creates: 0, closes: 0 }
+    const running = runAcpStdio({
+      input,
+      output: new PassThrough(),
+      boot: async () => {
+        const n = seen.boots += 1
+        await Bun.sleep(10)
+        seen.settled += 1
+        boot(n)
+        return {
+          create: async () => {
+            seen.creates += 1
+            return fakeEngine({})
+          },
+          close: async () => { seen.closes += 1 },
+        }
+      },
+    })
+    let id = 0
+    const open = () => writeJson(input, { jsonrpc: '2.0', id: id += 1, method: 'session/new', params: { cwd: '/tmp' } })
+    const until = async (done: () => boolean) => {
+      for (let i = 0; i < 500 && !done(); i++) await Bun.sleep(5)
+      expect(done()).toBe(true)
+    }
+    await act(open, until)
+    input.end()
+    await running
+    return seen
+  }
+
+  test('two session/new requests at the same time boot once', async () => {
+    let settled = 0
+    const seen = await openWith(() => { settled += 1 }, async (open, until) => {
+      open()
+      open()
+      await until(() => settled > 0)
+      await Bun.sleep(20)
+    })
+    expect(seen).toEqual({ boots: 1, settled: 1, creates: 2, closes: 1 })
+  })
+
+  test('a failed boot is tried again by the next session/new', async () => {
+    let settled = 0
+    const seen = await openWith((n) => {
+      settled = n
+      if (n === 1) throw new Error('no provider')
+    }, async (open, until) => {
+      open()
+      open()
+      await until(() => settled === 1)
+      await Bun.sleep(20)
+      open()
+      await until(() => settled === 2)
+      await Bun.sleep(20)
+    })
+    expect(seen).toEqual({ boots: 2, settled: 2, creates: 1, closes: 1 })
+  })
+
   test('the MCP servers of every session end when stdin closes', async () => {
     const home = mkdtempSync(join(tmpdir(), 'raven-acp-mcp-'))
     const before = process.env.RAVENCLAW_HOME
