@@ -132,7 +132,7 @@ Entry is `packages/cli/src/index.ts`. When `import.meta.main`, `main()` runs and
    - Loads MCP (`loadConfiguredMcpTools`) — a failed spawn is skipped, not fatal.
    - Merges local plugins (`loadLocalPlugins`) when the host did not pass an explicit tool list.
    - Loads file hooks unless `--bare`.
-   - `createSessionTools` → optional `--json-schema` adds `StructuredOutput` → `--agent` filters via `filterChildTools` → `--add-dir` extra roots → `--allowed-tools` filter.
+   - `createSessionTools` → optional `--json-schema` (root `type: object`, added when missing) adds `StructuredOutput` → `--agent` filters via `filterChildTools` → `--add-dir` extra roots → `--allowed-tools` filter.
    - Attaches `sessionLock`, `verifyOnStop` (TUI on by default; exec/cron off unless flagged), `backgroundReview` (interactive + `review.background` + not `dontAsk` + not included).
 
 Interactive TTY with no key runs `runFirstRun` and writes `~/.ravenclaw/.env`. `exec` and `acp` print `SETUP_HINT` instead of prompting.

@@ -226,7 +226,7 @@ Prefix session ids are ok.
 | `--allowed-tools a,b` | Restrict the tool pool (plan tools stay) |
 | `--tools-preset read\|write\|ci` | Fill `--allowed-tools` when unset (`ci` still needs a Bash project rule) |
 | `--worktree [name]` | Start in a detached git worktree under `.ravenclaw/worktrees` |
-| `--json-schema <json>` | Require a `StructuredOutput` call matching this object schema |
+| `--json-schema <json>` | Require a `StructuredOutput` call matching this object schema. A missing root `type` is set to `object`; another type is an error |
 | `--agent <id>` | Start with that catalog or disk agent's tools |
 | `--add-dir <path>` | Extra permission root (repeatable) |
 | `--cwd <dir>` | Working directory |

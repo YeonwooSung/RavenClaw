@@ -596,6 +596,12 @@ async function finishOpenEngine(
     if (!jsonSchema || typeof jsonSchema !== 'object' || Array.isArray(jsonSchema)) {
       throw new Error('--json-schema must be a JSON object')
     }
+    // Tool input is always an object, and the providers require the schema to say so.
+    const { type = 'object' } = jsonSchema as { type?: unknown }
+    if (type !== 'object') {
+      throw new Error(`--json-schema must have the root type "object", not ${JSON.stringify(type)}`)
+    }
+    jsonSchema = { type, ...jsonSchema }
     pooled = [...pooled, createStructuredOutputTool(jsonSchema)]
   }
   if (opts.config.agent !== undefined && opts.config.agent !== '') {

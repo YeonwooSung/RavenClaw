@@ -430,7 +430,7 @@ CLI `createRootTools` (`packages/cli/src/engine.ts`)가 실제로 조립하는 �
 | `EnterPlanMode` `ExitPlanMode` | `.ravenclaw/plan.md` |
 | `Agent` | `createSessionTools`가 루트 뒤에 붙인다 |
 | `ToolSearch` `ToolCall` | deferred 카탈로그(네트워크, MCP)를 연다 |
-| `StructuredOutput` | `--json-schema`가 있을 때만 풀에 들어간다. complete 전에 호출해야 한다 |
+| `StructuredOutput` | `--json-schema`가 있을 때만 풀에 들어간다. 스키마 루트에 `type`이 없으면 `object`를 넣고, 다른 타입이면 시작할 때 거부한다. complete 전에 호출해야 한다 |
 | `ListMcpResources` `ReadMcpResource` | MCP가 붙어 있을 때. deferred unlock |
 
 트리에는 있지만 **기본 prefix가 아닌** 툴:

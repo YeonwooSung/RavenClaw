@@ -7,6 +7,7 @@ import {
   defaultConfig,
   type ModelProfile,
   type Provider,
+  type ProviderRequest,
   type ResolvedConfig,
 } from '@ravenclaw/core'
 import type { Entitlement } from '@ravenclaw/ads'
@@ -931,5 +932,39 @@ describe('included gateway access', () => {
       }),
     ).rejects.toThrow('--json-schema is not valid JSON')
     await store.acquireSessionLock(session.id, { holderId: 'holder-b', holderName: 'tui' })
+  })
+
+  test('--json-schema gets a missing root type, and another root type is refused at startup', async () => {
+    const open = async (jsonSchema: object) => {
+      const schemas: unknown[] = []
+      const provider = {
+        ...stubProvider(),
+        async *stream(req: ProviderRequest) {
+          schemas.push(req.tools.find((tool) => tool.name === 'StructuredOutput')?.inputSchema)
+          yield { type: 'stop' as const, reason: 'stop' }
+        },
+      }
+      const { engine } = await openEngine({
+        provider,
+        store: createMemoryStore(),
+        config: { ...config(), jsonSchema: JSON.stringify(jsonSchema) },
+        cwd: '/tmp',
+        async askUser() {
+          return 'deny'
+        },
+      })
+      try {
+        for await (const _ of engine.submitMessage('hi')) void _
+      } finally {
+        await engine.close()
+      }
+      return schemas[0]
+    }
+    const properties = { ok: { type: 'boolean' } }
+    expect(await open({ properties })).toEqual({ type: 'object', properties })
+    expect(await open({ type: 'object', properties })).toEqual({ type: 'object', properties })
+    for (const type of ['array', ['object', 'null'], null]) {
+      await expect(open({ type })).rejects.toThrow(`--json-schema must have the root type "object", not ${JSON.stringify(type)}`)
+    }
   })
 })
