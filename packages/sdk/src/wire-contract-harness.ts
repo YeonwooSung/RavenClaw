@@ -184,9 +184,11 @@ export class WireHarness {
         continue
       }
       const end = next.value
-      const expected = this.overflowText !== undefined && String(end.error).includes(this.overflowText)
-      if (end.reason === 'model_error' && !expected) {
-        this.vendors.problems.push(`the turn "${text}" ended with a model error: ${String(end.error)}`)
+      if (end.reason === 'model_error') {
+        const error = String(end.error)
+        if (this.overflowText === undefined || !error.includes(this.overflowText)) {
+          this.vendors.problems.push(`the turn "${text}" ended with a model error: ${error}`)
+        }
       }
       if (end.reason === 'persist_failed' || end.reason === 'results_persist_failed') {
         this.vendors.problems.push(`the turn "${text}" could not be saved: ${String(end.error)}`)

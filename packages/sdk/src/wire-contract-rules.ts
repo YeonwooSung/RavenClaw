@@ -48,7 +48,7 @@ export const RULES = {
   // The guide only shows this order. The API error says it: "An assistant message with 'tool_calls' must be followed
   // by tool messages responding to each 'tool_call_id'".
   'tool messages follow their call directly': FUNCTIONS,
-  // Deprecated for `max_completion_tokens`, and "not compatible with o-series models".
+  // The page calls it deprecated, and names `max_completion_tokens` for the o-series models.
   'max_tokens is not used': CHAT,
   'tool call id is unique': CHAT,
   'arguments are a JSON object': FUNCTIONS,
