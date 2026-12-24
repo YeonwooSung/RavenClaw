@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { maybeCompact, type LoopState } from '../loop/phases'
 import { midTurnKind } from '../loop/repair'
 import { createSessionEngine } from '../loop/session-engine'
+import { setSkillDisabled } from '../skills/disable'
 import { Verification } from '../loop/verification'
 import { createMemoryStore } from '../session/memory-store'
 import { rebuildMessagesFts } from '../session/search'
@@ -95,6 +96,13 @@ async function save(store: SessionStore, messages: Message[]): Promise<void> {
   }
 }
 
+function addSkill(cwd: string, name: string): string {
+  const dir = join(cwd, '.ravenclaw', 'skills', name)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${name}\n---\nbody`)
+  return dir
+}
+
 const textOf = (msg: Message | undefined): string =>
   (msg?.blocks ?? []).map((block) => (block.type === 'text' ? block.text : `[${block.type}]`)).join('')
 const lines = (messages: Message[]): string[] =>
@@ -183,6 +191,7 @@ for (const [name, open] of stores) {
         { id: `st${n}`, role: 'tool', toolUseId: `s${n}`, ok: true, blocks: [{ type: 'text', text: `${name} body ${n}` }], createdAt: 1 },
       ]
       for (const path of ['a.ts', 'b.ts', 'c.ts']) writeFileSync(join(cwd, path), path)
+      for (const name of ['deploy', 'lint']) addSkill(cwd, name)
       const first = [
         say('u0', 'user', 'go'), ...read(1, 'a.ts'), ...read(2, 'b.ts'), ...read(3, 'c.ts'), ...skill(1, 'deploy'),
         ...skill(2, 'lint'), ...chat(1),
@@ -448,6 +457,120 @@ for (const [name, open] of stores) {
     })
   })
 }
+
+describe('what may be restored', () => {
+  /** A project with two files and two skills, and a session whose rows are compacted step by step. */
+  async function project() {
+    const cwd = temp()
+    for (const path of ['a.ts', 'b.ts']) writeFileSync(join(cwd, path), path)
+    const store = createMemoryStore()
+    await store.createSession(sessionOf({ cwd }))
+    let id = 0
+    let generation = 0
+    let live: Message[] = []
+    const call = (name: string, input: Record<string, unknown>, text: string, ok = true): Message[] => {
+      id += 1
+      const mtime = name === 'Read' && ok ? { readMtimeMs: statSync(join(cwd, String(input.path))).mtimeMs } : {}
+      return [
+        { id: `c${id}`, role: 'assistant', blocks: [{ type: 'tool_use', id: `t${id}`, name, input }], createdAt: 1 },
+        { id: `r${id}`, role: 'tool', toolUseId: `t${id}`, ok, blocks: [{ type: 'text', text }], createdAt: 1, ...mtime },
+      ]
+    }
+    const later = () => chat(1000 + (id += 1))
+    /** Adds the rows, keeps `tail` rows and returns the notes. */
+    const compact = async (rows: Message[], tail = 2): Promise<string> => {
+      await save(store, rows)
+      const out = await runAutocompact({
+        messages: [...live, ...rows], compact: policy(tail), model, store, sessionId: 's1', generation,
+        summary: 'SUMMARY', cwd, todos: [],
+      })
+      generation = out.generation
+      live = out.messages
+      const last = live.at(-1)
+      return last?.role === 'user' && midTurnKind(last) === 'hint' ? textOf(last) : ''
+    }
+    return { cwd, store, call, later, compact }
+  }
+
+  test('not a carried file that a Read rule now denies', async () => {
+    const t = await project()
+    const rows = [...t.call('Read', { path: 'a.ts' }, 'A'), ...t.call('Read', { path: 'b.ts' }, 'B')]
+    expect(await t.compact([...rows, ...t.later()])).toBe('File b.ts:\nB\n\nFile a.ts:\nA')
+    mkdirSync(join(t.cwd, '.ravenclaw'), { recursive: true })
+    const rule = (path: string, behavior: string) => ({ tool: 'Read', spec: { path }, behavior })
+    writeFileSync(
+      join(t.cwd, '.ravenclaw', 'permissions.json'), JSON.stringify([rule('b.ts', 'deny'), rule('a.ts', 'allow')]),
+    )
+    expect(await t.compact([])).toBe('File a.ts:\nA')
+    await t.store.setPermissionRules('s1', [
+      { id: 'r', sessionId: 's1', tool: 'Read', spec: { path: join(t.cwd, 'a.ts') }, behavior: 'deny' },
+    ])
+    expect(await t.compact([])).toBe('')
+  })
+
+  test('not a carried skill that is disabled or gone', async () => {
+    const t = await project()
+    const home = process.env.RAVENCLAW_HOME
+    process.env.RAVENCLAW_HOME = temp()
+    try {
+      const gone = addSkill(t.cwd, 'gone')
+      for (const name of ['off', 'kept']) addSkill(t.cwd, name)
+      const rows = [
+        ...t.call('Skill', { name: 'gone' }, 'G'), ...t.call('Skill', { name: 'off' }, 'O'),
+        ...t.call('Skill', { name: 'off', path: 'ref.md' }, 'R'), ...t.call('Skill', { name: 'kept', path: 'ref.md' }, 'K'),
+      ]
+      expect(await t.compact([...rows, ...t.later()])).toBe(
+        'Skill kept/ref.md:\nK\n\nSkill off/ref.md:\nR\n\nSkill off:\nO\n\nSkill gone:\nG',
+      )
+      rmSync(gone, { recursive: true })
+      setSkillDisabled('off', true)
+      expect(await t.compact([])).toBe('Skill kept/ref.md:\nK')
+    } finally {
+      if (home === undefined) delete process.env.RAVENCLAW_HOME
+      else process.env.RAVENCLAW_HOME = home
+    }
+  })
+
+  for (const where of ['summarised', 'kept'] as const) {
+    test(`a failed call that is ${where} neither becomes a note nor replaces one`, async () => {
+      const t = await project()
+      addSkill(t.cwd, 'deploy')
+      const good = [...t.call('Read', { path: 'a.ts' }, 'A'), ...t.call('Skill', { name: 'deploy' }, 'D')]
+      const failed = () => [
+        ...t.call('Read', { path: 'a.ts' }, 'Read failed: no', false),
+        ...t.call('Skill', { name: 'deploy' }, 'Skill failed: no', false),
+        ...t.call('Skill', { name: 'nope' }, 'Skill failed: unknown skill: nope', false),
+      ]
+      const tail = where === 'kept' ? 6 : 2
+      const end = () => (where === 'kept' ? [] : t.later())
+      const both = 'File a.ts:\nA\n\nSkill deploy:\nD'
+      expect(await t.compact([...good, ...failed(), ...end()], tail)).toBe(both)
+      expect(await t.compact([...failed(), ...end()], tail)).toBe(both)
+    })
+
+    test(`a partial Read that is ${where} does not replace a full copy of an unchanged file`, async () => {
+      const t = await project()
+      const part = (text: string) => t.call('Read', { path: 'a.ts', offset: 2, limit: 1 }, text)
+      const tail = 2
+      const end = () => (where === 'kept' ? [] : t.later())
+      expect(await t.compact([...t.call('Read', { path: 'a.ts' }, 'FULL'), ...part('P1'), ...end()], tail)).toBe('File a.ts:\nFULL')
+      expect(await t.compact([...part('P2'), ...end()], tail)).toBe('File a.ts:\nFULL')
+      // Once the file changed, only the new part is right.
+      utimesSync(join(t.cwd, 'a.ts'), 5, 5)
+      expect(await t.compact([...part('P3'), ...end()], tail)).toBe(where === 'kept' ? '' : 'File a.ts:\nP3')
+      expect(await t.compact([...t.call('Read', { path: 'a.ts' }, 'NEW'), ...t.later()], tail)).toBe('File a.ts:\nNEW')
+    })
+  }
+
+  test('not a file that was edited after its Read', async () => {
+    const t = await project()
+    const rows = [...t.call('Read', { path: 'a.ts' }, 'OLD'), ...t.call('Read', { path: 'b.ts' }, 'B')]
+    writeFileSync(join(t.cwd, 'a.ts'), 'edited')
+    utimesSync(join(t.cwd, 'a.ts'), 5, 5)
+    rows.push(...t.call('Edit', { path: 'a.ts' }, 'Edited a.ts'), ...t.later())
+    expect(await t.compact(rows)).toBe('File b.ts:\nB')
+  })
+})
 
 test('an error that stops compaction is shown once per turn, without a stack trace', async () => {
   const store = createMemoryStore()

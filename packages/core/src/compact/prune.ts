@@ -1,9 +1,11 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { buildPostCompactMessages, isRestoredNotes, selectProtectedTail } from '../loop/repair'
+import { loadPermissionRules, ruleMatches } from '../permissions/rules'
 import { planFilePath } from '../tools/plan-file'
+import { discoverSkills } from '../tools/skill'
 import { loadTodos, type TodoItem } from '../tools/todo'
-import type { CompactPolicy, Message, ModelProfile, NoteSource, Provider, SessionStore, UserOrToolBlock } from '../types'
+import type { CompactPolicy, Message, ModelProfile, NoteSource, PermissionRule, Provider, SessionStore, UserOrToolBlock } from '../types'
 import { compactSummary, mechanicalSummary } from './summarize'
 
 const DEFAULT_TOOL_RESULT_CAP = 100_000
@@ -103,15 +105,39 @@ function unchangedSinceRead(source: Extract<NoteSource, { kind: 'file' }>): bool
   }
 }
 
-/** The file and skill notes of an earlier compaction, without files that changed since they were read. */
-function carriedNotes(messages: Message[]): RestoredNote[] {
-  const row = messages.findLast(isRestoredNotes)
+/**
+ * The file and skill notes of an earlier compaction that may be shown again: no file that changed
+ * since its Read or that a rule now denies, and no skill that is disabled or gone.
+ */
+async function carriedNotes(opts: {
+  messages: Message[]
+  store: SessionStore
+  sessionId: string
+  cwd?: string
+}): Promise<RestoredNote[]> {
+  const row = opts.messages.findLast(isRestoredNotes)
   if (row?.role !== 'user') return []
-  return row.blocks.flatMap((block, index) => {
-    if (block.type !== 'text' || !block.source) return []
-    const { source } = block
-    if (source.kind === 'file' && !unchangedSinceRead(source)) return []
-    return [{ text: index === 0 ? block.text : block.text.slice(NOTE_SEPARATOR.length), source }]
+  const notes = row.blocks.flatMap((block, index) =>
+    block.type === 'text' && block.source
+      ? [{ text: index === 0 ? block.text : block.text.slice(NOTE_SEPARATOR.length), source: block.source }]
+      : [],
+  )
+  if (notes.length === 0) return []
+  const cwd = opts.cwd ?? process.cwd()
+  let denied: PermissionRule[] | undefined
+  try {
+    const rules = await loadPermissionRules({ cwd, store: opts.store, sessionId: opts.sessionId })
+    denied = [...rules.session, ...rules.user, ...rules.project].filter((rule) => rule.behavior === 'deny')
+  } catch {
+    // Without the rules no file can be shown to be allowed.
+  }
+  const skills = notes.some((note) => note.source.kind === 'skill')
+    ? new Set(discoverSkills(cwd).filter((skill) => !skill.disabled).map((skill) => skill.name))
+    : new Set<string>()
+  return notes.filter(({ source }) => {
+    if (source.kind === 'skill') return skills.has(source.name)
+    if (!denied || !unchangedSinceRead(source)) return false
+    return !denied.some((rule) => [source.input, source.path].some((path) => ruleMatches(rule, 'Read', { path })))
   })
 }
 
@@ -121,82 +147,103 @@ function capNotes(notes: RestoredNote[], maxCharsPerItem: number, maxCharsTotal:
     .map((text, index) => ({ ...notes[index], text }))
 }
 
-function skillKey(input: unknown): string {
-  const name = stringField(input, 'name') ?? 'skill'
+function skillSource(input: unknown): Extract<NoteSource, { kind: 'skill' }> {
   const path = stringField(input, 'path')
-  return path ? `${name}/${path}` : name
+  return { kind: 'skill', name: stringField(input, 'name') ?? 'skill', ...(path ? { path } : {}) }
 }
 
-function collectRestoredNotes(
-  messages: Message[],
-  tailIds: Set<string>,
-  compact: CompactPolicy,
-  cwd?: string,
-  todos?: TodoItem[],
-  readCwd = cwd,
-): RestoredNote[] {
-  const absolute = (path: string) => (readCwd ? resolve(readCwd, path) : path)
+function skillKey(source: Extract<NoteSource, { kind: 'skill' }>): string {
+  return source.path ? `${source.name}/${source.path}` : source.name
+}
+
+function isPartialRead(input: unknown): boolean {
+  const { offset, limit } = input as { offset?: unknown; limit?: unknown }
+  return limit !== undefined || (offset !== undefined && offset !== 1)
+}
+
+/** The text of a call that succeeded, unless it was cleared. */
+function usableText(result: Extract<Message, { role: 'tool' }> | undefined): string {
+  const text = result?.ok ? textOf(result) : ''
+  return text.startsWith('[cleared ') ? '' : text
+}
+
+function collectRestoredNotes(opts: {
+  messages: Message[]
+  tailIds: Set<string>
+  carried: RestoredNote[]
+  compact: CompactPolicy
+  cwd?: string
+  readCwd?: string
+  todos?: TodoItem[]
+}): RestoredNote[] {
+  const { messages, compact, cwd } = opts
+  const readCwd = opts.readCwd ?? cwd
   const results = new Map(messages.flatMap((msg) => (msg.role === 'tool' ? [[msg.toolUseId, msg] as const] : [])))
-  const seenFiles = new Set<string>()
-  const seenSkills = new Set<string>()
-  // Anything the tail still shows needs no note.
-  for (const msg of messages) {
-    if (!tailIds.has(msg.id) || msg.role !== 'assistant') continue
-    for (const block of msg.blocks) {
-      if (block.type !== 'tool_use') continue
-      if (block.name === 'Read') {
-        const path = stringField(block.input, 'path')
-        if (path) seenFiles.add(results.get(block.id)?.externalReadPath ?? absolute(path))
-      }
-      if (block.name === 'Skill') seenSkills.add(skillKey(block.input))
-    }
-  }
+  // What the tail still shows needs no note. Part of a file does not stand in for all of it.
+  const shownFiles = new Set<string>()
+  const shownParts = new Set<string>()
+  const shownSkills = new Set<string>()
+  // Older copies of a file that changed after a later Read are out of date too.
+  const changed = new Set<string>()
+  const fileNotes: Array<{ text: string; source: Extract<NoteSource, { kind: 'file' }> }> = []
+  const skillNotes: Array<{ text: string; source: Extract<NoteSource, { kind: 'skill' }> }> = []
 
-  const files: RestoredNote[] = []
-  const skills: RestoredNote[] = []
-
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i]
-    if (msg?.role !== 'assistant') continue
+  for (const msg of messages.toReversed()) {
+    if (msg.role !== 'assistant') continue
+    const kept = opts.tailIds.has(msg.id)
     for (const block of msg.blocks) {
       if (block.type !== 'tool_use') continue
       const result = results.get(block.id)
+      const text = usableText(result)
+      if (!result || !text) continue
       if (block.name === 'Read') {
-        const path = stringField(block.input, 'path')
-        if (!path || !result) continue
-        const target = result.externalReadPath ?? absolute(path)
-        if (seenFiles.has(target)) continue
-        const body = textOf(result)
-        if (!body || body.startsWith('[cleared ')) continue
-        seenFiles.add(target)
-        files.push({
-          text: `File ${path}:\n${body}`,
-          source: { kind: 'file', path: target, ...(result.readMtimeMs !== undefined ? { mtimeMs: result.readMtimeMs } : {}) },
-        })
+        const input = stringField(block.input, 'path')
+        if (!input) continue
+        const path = result.externalReadPath ?? (readCwd ? resolve(readCwd, input) : input)
+        const partial = isPartialRead(block.input)
+        if (kept) {
+          (partial ? shownParts : shownFiles).add(path)
+          continue
+        }
+        const source: Extract<NoteSource, { kind: 'file' }> = {
+          kind: 'file', path, input,
+          ...(result.readMtimeMs !== undefined ? { mtimeMs: result.readMtimeMs } : {}),
+          ...(partial ? { partial } : {}),
+        }
+        // Results of older versions have no mtime to compare.
+        if (source.mtimeMs !== undefined && !unchangedSinceRead(source)) changed.add(path)
+        else if (source.mtimeMs !== undefined || !changed.has(path)) fileNotes.push({ text: `File ${input}:\n${text}`, source })
       } else if (block.name === 'Skill') {
-        const name = skillKey(block.input)
-        if (seenSkills.has(name)) continue
-        const text = stringField(block.input, 'body') ?? (result ? textOf(result) : '')
-        if (!text || text.startsWith('[cleared ')) continue
-        seenSkills.add(name)
-        skills.push({ text: `Skill ${name}:\n${text}`, source: { kind: 'skill', name } })
+        const source = skillSource(block.input)
+        if (kept) shownSkills.add(skillKey(source))
+        else skillNotes.push({ text: `Skill ${skillKey(source)}:\n${stringField(block.input, 'body') ?? text}`, source })
       }
     }
   }
-
-  for (const note of carriedNotes(messages)) {
-    if (note.source?.kind === 'file' && !seenFiles.has(note.source.path)) {
-      seenFiles.add(note.source.path)
-      files.push(note)
-    }
-    if (note.source?.kind === 'skill' && !seenSkills.has(note.source.name)) skills.push(note)
+  for (const { text, source } of opts.carried) {
+    if (source?.kind === 'file') fileNotes.push({ text, source })
+    if (source?.kind === 'skill') skillNotes.push({ text, source })
   }
+
+  const isCurrentCopy = (source: Extract<NoteSource, { kind: 'file' }>) => !source.partial && unchangedSinceRead(source)
+  const withCopy = new Set(fileNotes.filter((note) => isCurrentCopy(note.source)).map((note) => note.source.path))
+  const files = fileNotes.filter(({ source }) => {
+    if (shownFiles.has(source.path)) return false
+    if (!isCurrentCopy(source) && (withCopy.has(source.path) || shownParts.has(source.path))) return false
+    shownFiles.add(source.path)
+    return true
+  })
+  const skills = skillNotes.filter(({ source }) => {
+    if (shownSkills.has(skillKey(source))) return false
+    shownSkills.add(skillKey(source))
+    return true
+  })
 
   return [
     ...capNotes(files.slice(0, compact.keepRecentFiles), compact.maxCharsPerRestoredFile, compact.maxCharsRestoredFilesTotal),
     ...capNotes(skills, compact.maxCharsPerRestoredSkill, compact.maxCharsRestoredSkillsTotal),
-    ...collectPlanNote(cwd, compact, seenFiles).map((text) => ({ text })),
-    ...collectTodoNote(todos, cwd).map((text) => ({ text })),
+    ...collectPlanNote(cwd, compact, shownFiles).map((text) => ({ text })),
+    ...collectTodoNote(opts.todos, cwd).map((text) => ({ text })),
   ]
 }
 
@@ -325,14 +372,7 @@ export async function runAutocompact(opts: {
   })
   const tailIds = new Set(tail.map((msg) => msg.id))
   const summary = await resolveCompactSummary(opts, middle)
-  const restored = collectRestoredNotes(
-    opts.messages,
-    tailIds,
-    opts.compact,
-    opts.cwd,
-    opts.todos,
-    opts.readCwd,
-  )
+  const restored = collectRestoredNotes({ ...opts, tailIds, carried: await carriedNotes(opts) })
   const built = buildPostCompactMessages(summary, tail)
   const generation = opts.generation + 1
   const inserted = built.filter((msg) => !tailIds.has(msg.id))

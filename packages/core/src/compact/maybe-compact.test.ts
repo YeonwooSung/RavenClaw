@@ -1,6 +1,6 @@
 import { Verification } from '../loop/verification'
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { estimateTokens } from '../loop/budget'
@@ -541,6 +541,80 @@ describe('maybeCompact', () => {
     while (!next.done) next = await gen.next()
     expect(next.value).toEqual({ action: 'return', end: { reason: 'context_full' } })
     expect(attempts).toBe(2)
+  })
+
+  test('a recovery after a proactive compaction fits together with a carried skill note', async () => {
+    const skill = `Skill deploy:\n${'k'.repeat(5_000)}`
+    const notes: Message = {
+      id: 'n', role: 'user', createdAt: 1,
+      blocks: [{ type: 'text', text: skill, midTurn: 'hint', restored: true, source: { kind: 'skill', name: 'deploy' } }],
+    }
+    const rows = Array.from({ length: 6 }, (_, i) => [
+      user(`u${i}`, 'q'.repeat(10_000), 2), asstText(`a${i}`, 'r'.repeat(10_000), 2),
+    ]).flat()
+    const state = await makeState({ messages: [notes, ...rows], compact: compact({ protectLastMessages: 20 }) })
+    const dir = join(state.turn.cwd, '.ravenclaw', 'skills', 'deploy')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'SKILL.md'), '---\nname: deploy\n---\nbody')
+    state.compactBoundaryId = 'n'
+    let sent = 0
+    state.provider = {
+      ...dummyProvider(),
+      async *stream(req) {
+        sent += 1
+        if (JSON.stringify(req.messages).length > 55_000) {
+          throw Object.assign(new Error('context length exceeded'), { retryable: false, status: 400 })
+        }
+        yield { type: 'text_delta', text: 'ok' }
+        yield { type: 'stop', reason: 'end' }
+      },
+    }
+    const gen = streamModel(state, assembleRequest(state))
+    let next = await gen.next()
+    while (!next.done) next = await gen.next()
+    expect(next.value).toEqual({ action: 'continue' })
+    expect(sent).toBe(2)
+    expect(JSON.stringify(state.turn.messages.at(-1))).toContain('Skill deploy')
+  })
+
+  test('a recovery of a very short transcript keeps the current prompt and whole tool pairs', async () => {
+    const tools = (n: number): Message[] => [
+      { id: `c${n}`, role: 'assistant', blocks: [{ type: 'tool_use', id: `t${n}`, name: 'Echo', input: {} }], createdAt: 3 },
+      { id: `r${n}`, role: 'tool', toolUseId: `t${n}`, ok: true, blocks: [{ type: 'text', text: 'x' }], createdAt: 3 },
+    ]
+    const old = [user('u0', 'old', 1), asstText('a0', 'ok', 1)]
+    const prompt = user('p', 'now', 2)
+    const cases: Array<[Message[], string[]]> = [
+      [[...old, prompt], ['p']],
+      [[...old, prompt, ...tools(1)], ['p', 'c1', 'r1']],
+      [[...old, user('u1', 'old', 1), asstText('a1', 'ok', 1), prompt, ...tools(1), ...tools(2)], ['p', 'c1', 'r1', 'c2', 'r2']],
+      // Keeping the prompt here would free nothing.
+      [[old[0]!, prompt, ...tools(1), ...tools(2), ...tools(3)], ['c3', 'r3']],
+    ]
+    for (const [messages, kept] of cases) {
+      const state = await makeState({ messages: [], compact: compact({ protectLastMessages: 20 }) })
+      for (const msg of messages) {
+        if (msg.role === 'user') await state.store.persistUser('s1', msg)
+        else if (msg.role === 'tool') await state.store.persistToolResults('s1', [msg])
+        else if (msg.blocks.some((block) => block.type === 'tool_use')) await state.store.persistToolCalls('s1', msg)
+        else await state.store.persistAssistant('s1', msg)
+      }
+      state.turn.messages = messages
+      state.compactBoundaryId = messages[0]!.id
+      let calls = 0
+      state.provider = {
+        ...dummyProvider(),
+        async *stream() {
+          calls += 1
+          if (calls === 1) throw Object.assign(new Error('context length exceeded'), { retryable: false, status: 400 })
+          yield { type: 'stop', reason: 'end' }
+        },
+      }
+      const gen = streamModel(state, assembleRequest(state))
+      while (!(await gen.next()).done) { /* run to the end */ }
+      const ids = new Set(messages.map((msg) => msg.id))
+      expect(state.turn.messages.map((msg) => msg.id).filter((id) => ids.has(id))).toEqual(kept)
+    }
   })
 
   test('compact leaves MEMORY system snapshot untouched', async () => {

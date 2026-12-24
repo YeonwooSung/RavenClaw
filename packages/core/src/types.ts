@@ -112,10 +112,13 @@ export type ContentBlock =
  */
 export type MidTurnKind = 'hint' | 'steer'
 
-/** Where a restored note came from. `mtimeMs` is the file's at the time of the Read. */
+/**
+ * Where a restored note came from. For a file, `path` is absolute, `input` is the path the Read
+ * was given, `mtimeMs` is the file's at that time, and `partial` marks a Read of some lines only.
+ */
 export type NoteSource =
-  | { kind: 'file'; path: string; mtimeMs?: number }
-  | { kind: 'skill'; name: string }
+  | { kind: 'file'; path: string; input: string; mtimeMs?: number; partial?: true }
+  | { kind: 'skill'; name: string; path?: string }
 
 export type UserOrToolBlock =
   /** `restored`: a note a compaction added. The next compaction replaces the row, and keeps what `source` allows. */

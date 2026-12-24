@@ -556,7 +556,7 @@ TUI 트랜스크립트 창은 `TRANSCRIPT_WINDOW = 200`이다. compact의 `prote
 
 라운드 전 `maybeCompact`는 먼저 tool-result budget과 microcompact(`Read`/`Grep`/`Glob`/`Bash`/`Agent` 결과를 stub)를 한다. 그래도 임계를 넘으면 중간을 요약하고 `runAutocompact`가 요약을 남긴 꼬리 앞에 잇는다. 옛 행은 active로 남지만 현재 경로에서 빠진다. 요약은 user 행으로 맨 앞에 들어가고, 남긴 꼬리가 user 행으로 시작하면 짧은 assistant 행이 뒤따른다. `/compact`는 `compactNow`로 같은 경로를 탄다. `liveTurn !== null`이면 한 슬롯 플래그만 세우고, `liveTurn`이 null이 된 뒤에 돌린다 (라이브 transcript를 splice하지 않음).
 
-할 일, 계획, 최근 파일, 스킬은 맨 끝에 user 행 하나로 복원한다(`midTurn: 'hint'`, `restored: true`). 이 행은 splice 다음에 따로 저장한다. 저장에 실패하거나 결과를 기다리는 tool 호출이 있으면 노트 없이 압축만 유지한다. 다음 압축은 옛 노트 행을 경로에서 빼고(`dropIds`) 새로 쓴다. 파일과 스킬 노트는 같은 한도 안에서 이어 간다. 단, 남은 대화에 같은 대상의 더 새로운 Read나 Skill이 있거나, 파일의 mtime이 Read 때와 다르면(기록이 없어도) 버린다. 검색과 `listBranchNodes`는 이 행을 제외한다. 꼬리는 `selectCompactSpan`이 고르며, 스토어의 현재 경로에 있는 행에서 시작한다. 그래서 저장된 적 없는 행 때문에 splice가 실패하지 않는다.
+할 일, 계획, 최근 파일, 스킬은 맨 끝에 user 행 하나로 복원한다(`midTurn: 'hint'`, `restored: true`). 이 행은 splice 다음에 따로 저장한다. 저장에 실패하거나 결과를 기다리는 tool 호출이 있으면 노트 없이 압축만 유지한다. 다음 압축은 옛 노트 행을 경로에서 빼고(`dropIds`) 새로 쓴다. 파일과 스킬 노트는 같은 한도 안에서 이어 간다. 단, 남은 대화에 같은 대상의 더 새로운 Read나 Skill이 있거나, 파일의 mtime이 Read 때와 다르거나(기록이 없어도), 현재 규칙이 그 파일의 Read를 거부하거나, 스킬이 비활성화되었거나 없어졌으면 버린다. 새 Read도 그 뒤에 파일이 바뀌었으면 복원하지 않는다. 실패한 호출은 무시하고, `offset`이나 `limit`을 쓴 Read는 바뀌지 않은 파일의 전체 사본을 대신하지 않는다. 검색과 `listBranchNodes`는 이 행을 제외한다. 꼬리는 `selectCompactSpan`이 고르며, 스토어의 현재 경로에 있는 행에서 시작한다. 그래서 저장된 적 없는 행 때문에 splice가 실패하지 않는다.
 
 `maybeCompact`를 멈춘 오류는 `level: 'warning'`인 `status` 이벤트로 알린다. 같은 메시지는 턴마다 한 번만 낸다. 턴 도중 큐에 넣은 `/compact`가 실패하면 턴이 끝난 뒤 같은 방식으로 알리고, 턴의 종료 이유는 바뀌지 않는다.
 

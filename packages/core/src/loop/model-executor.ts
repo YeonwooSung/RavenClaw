@@ -10,6 +10,7 @@ import { forgetReadsNotInTail } from '../tools/read-files'
 import { filterToolsForTurn } from '../tools/skill'
 import { isAbortError, nextOrAbort } from './abort'
 import { suffixGraceNotice } from './budget'
+import { isRestoredNotes, startsUserTurn } from './repair'
 
 function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
   return {
@@ -87,6 +88,7 @@ function wireToolsForTurn(
   return tools
 }
 
+const SHORT_TRANSCRIPT = 12
 const OMITTED_TEXT = '(earlier conversation omitted)'
 
 /** One user message per run, since some servers require alternating roles. Keeps every block. */
@@ -324,17 +326,27 @@ export async function* streamModel(
   }
 }
 
+/** A third of the rows. A very short transcript also keeps the current prompt if half of it holds that. */
+function recoveryTail(messages: Message[]): number {
+  const third = Math.max(1, Math.floor(messages.length / 3))
+  if (messages.length >= SHORT_TRANSCRIPT) return third
+  const rows = messages.filter((msg) => !isRestoredNotes(msg))
+  const prompt = rows.findLastIndex(startsUserTurn)
+  const fromPrompt = rows.length - prompt
+  return prompt > 0 && fromPrompt <= Math.ceil(messages.length / 2) ? Math.max(third, fromPrompt) : third
+}
+
 async function* reactiveCompact(
   state: LoopState,
 ): AsyncGenerator<StreamEvent, { ok: boolean; aborted: boolean }> {
   if (state.turn.abort.signal.aborted) return { ok: false, aborted: true }
   try {
-    // A provider rejection after proactive compaction needs a smaller tail.
-    // selectCompactSpan still keeps complete tool-call/result pairs.
+    // A provider rejection after proactive compaction needs a smaller tail. The notes are written next to it,
+    // and there is only one retry. selectCompactSpan still keeps complete tool-call/result pairs.
     const compact = state.compactBoundaryId === undefined ? state.compact : {
       ...state.compact,
       protectLastMessages: Math.min(state.compact.protectLastMessages,
-        Math.max(1, Math.floor(state.turn.messages.length / 2))),
+        recoveryTail(state.turn.messages)),
     }
     const { middle } = await selectCompactSpan({
       messages: state.turn.messages,
