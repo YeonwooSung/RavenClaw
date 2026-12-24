@@ -255,6 +255,15 @@ for (const [name, open] of stores) {
       expect(existsSync(join(t.cwd, 'one.txt'))).toBe(false)
     }, SLOW)
 
+    test('a worktree that is gone is named as the reason', async () => {
+      const t = await setup(open, true)
+      await t.turn('one')
+      const before = await t.rows()
+      rmSync(t.cwd, { recursive: true })
+      expect(await t.engine.rewindLast()).toEqual({ ok: false, notice: expect.stringContaining('not a git worktree') })
+      expect(await t.rows()).toEqual(before)
+    }, SLOW)
+
     test('a target that is gone changes nothing, and the session goes on', async () => {
       const t = await setup(open, true)
       await t.turn('one')

@@ -1,6 +1,6 @@
 import { isSummary, startsUserTurn } from '../loop/repair'
 import { runGit, type GitResult } from '../git-guard'
-import { commitAt, getSessionWorktree } from '../tools/session-worktree'
+import { commitAt, getSessionWorktree, gitToplevel } from '../tools/session-worktree'
 import { projectSessionTodos } from '../tools/todo'
 import type { ProjectTrust } from '../trust'
 import type { JobCheckpoint, Message, SessionJob, SessionRecord, SessionStore } from '../types'
@@ -161,6 +161,7 @@ async function resetTarget(
   store: SessionStore,
   sessionId: string,
 ): Promise<{ ok: true; sha: string; checkpoint?: JobCheckpoint } | { ok: false; notice: string }> {
+  if (gitToplevel(job.worktreePath) === undefined) return { ok: false, notice: saveFailedNotice('not a git worktree') }
   const checkpoint = lastGitCheckpoint(kept)
   const sha = checkpoint?.commitSha ?? job.baseCommitSha
   const target = commitAt(job.worktreePath, sha)
