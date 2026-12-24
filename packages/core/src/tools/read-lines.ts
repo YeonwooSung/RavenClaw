@@ -3,6 +3,11 @@ import { createReadStream } from 'node:fs'
 export const READ_CHAR_CAP = 100_000
 export const TRUNCATION_NOTE = '\n... [truncated: output exceeds 100000 characters]'
 
+/** Whether a result has to be cut before it is sent. The note a tool ends its own cut with does not count. */
+export function isOverResultCap(text: string, cap = READ_CHAR_CAP): boolean {
+  return text.length - (text.endsWith(TRUNCATION_NOTE) ? TRUNCATION_NOTE.length : 0) > cap
+}
+
 export function sliceUtf8Lines(text: string, offset?: number, limit?: number): string {
   const lines = text.split(/\r?\n/)
   const start = Math.max(0, (offset ?? 1) - 1)

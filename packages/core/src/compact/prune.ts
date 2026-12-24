@@ -4,6 +4,7 @@ import { buildPostCompactMessages, isRestoredNotes, selectProtectedTail } from '
 import { resolveToolAlias } from '../loop/pairing'
 import { loadPermissionRules, ruleMatches } from '../permissions/rules'
 import { planFilePath } from '../tools/plan-file'
+import { isOverResultCap } from '../tools/read-lines'
 import { discoverSkills } from '../tools/skill'
 import { loadTodos, type TodoItem } from '../tools/todo'
 import type { CompactPolicy, Message, ModelProfile, NoteSource, PermissionRule, Provider, SessionStore, UserOrToolBlock } from '../types'
@@ -71,7 +72,7 @@ function isReadResult(messages: Message[], toolUseId: string): boolean {
   return name !== undefined && (resolveToolAlias(name, ['Read']) ?? name) === 'Read'
 }
 
-/** Cuts long results. Read has a cap of its own, and its note about that makes a full result longer than `cap`. */
+/** Cuts long results. Read has a cap of its own, and instructions can be added to its result. */
 export function applyToolResultBudget(
   messages: Message[],
   cap = DEFAULT_TOOL_RESULT_CAP,
@@ -79,7 +80,7 @@ export function applyToolResultBudget(
   return messages.map((msg) => {
     if (msg.role !== 'tool' || msg.persistPath) return msg
     const text = textOf(msg)
-    if (text.length <= cap || isReadResult(messages, msg.toolUseId)) return msg
+    if (!isOverResultCap(text, cap) || isReadResult(messages, msg.toolUseId)) return msg
     return { ...msg, blocks: [{ type: 'text', text: headTailPreview(text) }] }
   })
 }

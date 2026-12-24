@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { isOverResultCap } from '../tools/read-lines'
 import type { Message, MidTurnKind, SystemPart } from '../types'
 
 /**
@@ -21,6 +22,7 @@ export function hashSystemParts(parts: SystemPart[]): string {
 /**
  * Adds text to messages that were not sent yet. Touches nothing but the end of the list: suffixes
  * a final tool result, else appends a marked user row, so a request ends with the user role.
+ * A result that is too long with the text also gets a row, since the cut would drop part of the text.
  */
 export function injectMidTurnHint(
   messages: Message[],
@@ -30,7 +32,9 @@ export function injectMidTurnHint(
   if (text.length === 0) return messages.slice()
   const last = messages[messages.length - 1]
   if (last?.role === 'tool' && last.blocks.some((block) => block.type === 'text')) {
-    return suffixTextBlock(messages, messages.length - 1, text.startsWith('\n') ? text : `\n${text}`)
+    const added = text.startsWith('\n') ? text : `\n${text}`
+    const body = last.blocks.map((block) => (block.type === 'text' ? block.text : '')).join('')
+    if (!isOverResultCap(body + added)) return suffixTextBlock(messages, messages.length - 1, added)
   }
   return [...messages, midTurnRow(text, kind)]
 }

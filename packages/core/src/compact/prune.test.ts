@@ -1,4 +1,4 @@
-import { READ_CHAR_CAP, capReadText } from '../tools/read-lines'
+import { READ_CHAR_CAP, TRUNCATION_NOTE, capReadText } from '../tools/read-lines'
 import { describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -183,6 +183,17 @@ describe('applyToolResultBudget', () => {
       ]
       expect(applyToolResultBudget(messages)).toEqual(messages)
     }
+  })
+
+  test('allows for the note with which a tool ends its own cut', () => {
+    const capped = 'z'.repeat(100_000) + TRUNCATION_NOTE
+    const run = (text: string) => textOf(applyToolResultBudget([
+      user('u1', 'go', 1),
+      asstTools('a1', [{ id: 'f1', name: 'ToolCall', input: { name: 'Fetch', arguments: {} } }], 2),
+      tool('t1', 'f1', text, 3),
+    ])[2]!)
+    expect(run(capped)).toBe(capped)
+    expect(run(`z${capped}`).length).toBeLessThan(1_000)
   })
 
   test('gives the same bytes again, from the full text and from the cut one', () => {

@@ -106,6 +106,25 @@ async function drain(state: LoopState) {
   }
 }
 
+/** One old Read of `size` characters that a clearing removes, then a reply for which the server reported `reported` tokens. */
+async function clearOne(size: number, reported: number, compactFailures: number) {
+  const messages: Message[] = [
+    user('u0', 'go', 1),
+    { id: 'a0', role: 'assistant', blocks: [{ type: 'tool_use', id: 'r1', name: 'Read', input: { path: 'a.ts' } }], createdAt: 2 },
+    { id: 't0', role: 'tool', toolUseId: 'r1', ok: true, blocks: [{ type: 'text', text: 'x'.repeat(size) }], createdAt: 3 },
+    asstText('a1', 'read', 4), user('u1', 'and?', 5),
+    asstText('a2', 'ok', 6, { input: 1_000, output: 0, cacheRead: reported - 2_000, cacheWrite: 1_000 }),
+  ]
+  const state = await makeState({ messages, compactFailures, persist: false })
+  for (const msg of messages) {
+    if (msg.role === 'user') await state.store.persistUser('s1', msg)
+    else if (msg.role === 'tool') await state.store.persistToolResults('s1', [msg])
+    else if (msg.id === 'a0') await state.store.persistToolCalls('s1', msg)
+    else await state.store.persistAssistant('s1', msg)
+  }
+  return { state, ...(await drain(state)) }
+}
+
 async function makeState(over: {
   messages: Message[]
   compact?: CompactPolicy
@@ -728,6 +747,22 @@ describe('maybeCompact', () => {
       expect(state.turn.messages).toEqual(messages)
     })
   }
+
+  // A compaction starts at 14,776 reported tokens. Of the 16,000 here, 6,000, 14,000 or 15,750 are left.
+  for (const [size, failures, decision] of [
+    [40_000, 0, 'skip'], [8_000, 0, 'skip'], [1_000, 0, 'compact'], [40_000, 2, 'skip'],
+  ] as const) {
+    test(`a reported size counts without the results cleared since: ${size} characters, ${failures} failures`, async () => {
+      const { events, state } = await clearOne(size, 16_000, failures)
+      expect(events.map((event) => event.type)).toEqual(decision === 'skip' ? [] : ['compact'])
+      if (decision === 'skip') expect(JSON.stringify(state.turn.messages)).toContain('[cleared Read output]')
+    })
+  }
+
+  test('at the failure limit the reported size decides as it is', async () => {
+    const { events } = await clearOne(40_000, 29_500, 3)
+    expect(events.map((event) => event.type)).toEqual(['compact'])
+  })
 
   test('a result over the budget is cut before its first request, also after compaction stopped', async () => {
     for (const compactFailures of [0, 3]) {

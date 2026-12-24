@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { PrefixCheck } from './wire-contract-prefix.ts'
+import { MAX_CLEARS_IN_A_ROW, PrefixCheck } from './wire-contract-prefix.ts'
 import {
   checkAnthropicRequest,
   checkChatRequest,
@@ -214,13 +214,33 @@ describe('the prefix of a conversation', () => {
     expect(send(check, 3, [user('go!')])[0]).toStartWith('request 3 changes block 1 of request 2')
   })
 
-  test('starts again after an allowed event or with other tools, but not with another system prompt', () => {
+  test('starts again after an allowed event, but not with other tools or another system prompt', () => {
     const check = new PrefixCheck(false)
     expect(send(check, 0, [user('a')])).toEqual([])
     check.allow('compaction')
     expect(send(check, 1, [user('b')])).toEqual([])
-    expect(send(check, 2, [user('c')], { tools: [{ name: 'Grep' }] })).toEqual([])
-    expect(send(check, 3, [user('b')], { system: 'other' })).toEqual(['request 3: the system prompt changed'])
+    // A compaction does not explain other tools.
+    check.allow('compaction')
+    expect(send(check, 2, [user('b')], { tools: [{ name: 'Grep' }] })).toEqual(['request 2: the tool list changed'])
+    expect(send(check, 3, [user('b')], { tools: [{ name: 'Grep' }], system: 'other' })).toEqual(['request 3: the system prompt changed'])
+    check.allow('tool list')
+    expect(send(check, 4, [user('b')], { system: 'other' })).toEqual([])
+    expect(send(check, 5, [user('b')], { system: 'other', model: 'm2', tools: [{ name: 'Glob' }] })).toEqual([])
+  })
+
+  test('clearing results in request after request is reported', () => {
+    const results = (cleared: number) => Array.from({ length: 20 }, (_, i) => ({
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: `t${i}`, content: i < cleared ? '[cleared Read output]' : 'text' }],
+    }))
+    const check = new PrefixCheck(true)
+    expect(send(check, 0, results(0))).toEqual([])
+    for (let i = 1; i <= MAX_CLEARS_IN_A_ROW; i++) expect(send(check, i, results(i))).toEqual([])
+    const next = MAX_CLEARS_IN_A_ROW + 1
+    expect(send(check, next, results(next))[0]).toContain(`${next} requests in a row`)
+    // A request without a clearing starts the count again.
+    expect(send(check, next + 1, results(next))).toEqual([])
+    expect(send(check, next + 2, results(next + 1))).toEqual([])
   })
 
   test('cleared results are allowed only where a compaction can be due', () => {

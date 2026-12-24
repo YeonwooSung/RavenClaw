@@ -5,7 +5,7 @@ import type { WireRequest } from './wire-contract-vendor.ts'
  * uncached (https://platform.claude.com/docs/en/build-with-claude/prompt-caching). So each request has to begin with
  * what the one before it sent. These are the only events that may break that.
  */
-export type Rewrite = 'compaction' | 'cleared results' | 'rewind' | '/clear' | 'branch' | 'resume'
+export type Rewrite = 'compaction' | 'cleared results' | 'rewind' | '/clear' | 'branch' | 'resume' | 'tool list'
 
 type Json = Record<string, unknown>
 interface Sent {
@@ -35,12 +35,20 @@ export function firstChange(before: string[], next: string[]): number {
 const isCleared = (block: string | undefined): boolean =>
   block !== undefined && /"content":"\[cleared \w+ output\]/.test(block)
 
+/**
+ * A clearing should free enough for several requests. The random run had at most 1 in a row in 3,000 conversations, and
+ * up to 4 with old results cleared before every request.
+ */
+export const MAX_CLEARS_IN_A_ROW = 2
+
 export class PrefixCheck {
   readonly rewrites: Rewrite[] = []
-  /** By model, tools and system: a change of these starts another cache. */
+  /** By model and system: a change of these starts another cache. */
   private sent = new Map<string, Sent>()
   private system: string | undefined
+  private tools = new Map<unknown, string>()
   private cleared = false
+  private clearsInARow = 0
 
   /** `mayClear`: whether the window is small enough for old results to be cleared. */
   constructor(private readonly mayClear: boolean) {}
@@ -49,6 +57,7 @@ export class PrefixCheck {
   allow(rewrite: Rewrite): void {
     this.rewrites.push(rewrite)
     this.sent.clear()
+    if (rewrite === 'tool list') this.tools.clear()
   }
 
   /**
@@ -57,6 +66,7 @@ export class PrefixCheck {
    */
   resumed(lostReply: boolean): void {
     this.system = undefined
+    this.tools.clear()
     if (lostReply || this.cleared) this.allow('resume')
     this.cleared = false
   }
@@ -68,15 +78,24 @@ export class PrefixCheck {
     const system = JSON.stringify(withoutMarks(body.system))
     if (this.system !== undefined && this.system !== system) problems.push(`request ${index}: the system prompt changed`)
     this.system = system
+    const tools = JSON.stringify(body.tools)
+    const known = this.tools.get(body.model)
+    if (known !== undefined && known !== tools) problems.push(`request ${index}: the tool list changed`)
+    this.tools.set(body.model, tools)
 
-    const key = JSON.stringify([body.model, body.tools, system])
+    const key = JSON.stringify([body.model, system])
     const blocks = sentBlocks(body.messages)
     const before = this.sent.get(key)
     const at = before ? firstChange(before.blocks, blocks) : -1
+    const clears = this.mayClear && isCleared(blocks[at]) && !isCleared(before?.blocks[at])
+    this.clearsInARow = clears ? this.clearsInARow + 1 : 0
     if (before && at >= 0) {
-      if (this.mayClear && isCleared(blocks[at]) && !isCleared(before.blocks[at])) {
-        this.allow('cleared results')
+      if (clears) {
+        this.rewrites.push('cleared results')
         this.cleared = true
+        if (this.clearsInARow > MAX_CLEARS_IN_A_ROW) {
+          problems.push(`request ${index}: ${this.clearsInARow} requests in a row cleared results`)
+        }
       } else {
         problems.push(`request ${index} changes block ${at} of request ${before.index}: ` +
           `${before.blocks[at]?.slice(0, 200)} became ${blocks[at]?.slice(0, 200)}`)

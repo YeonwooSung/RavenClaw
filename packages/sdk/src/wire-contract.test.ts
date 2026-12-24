@@ -241,6 +241,14 @@ describe('loop to wire', () => {
     })
   })
 
+  test('a small window that is mostly free clears no results', async () => {
+    const replies = [write('a.txt'), ...Array.from({ length: 8 }, () => calls(['Read', { path: 'a.txt' }])), done]
+    await withHarness({ vendor: 'anthropic', contextWindow: 32_000, compact: { protectLastMessages: 2 }, replies }, async (h) => {
+      await h.submit('go')
+      expect(h.prefix.rewrites).toEqual([])
+    })
+  })
+
   test('cached tokens count for the size of the context, and cost their own price', async () => {
     const replies: Reply[] = [
       done, done, { ...write('a.txt'), promptTokens: 28_000, cache: { read: 27_000, write: 900 } },

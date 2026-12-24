@@ -257,7 +257,8 @@ function compactBoundary(state: LoopState): number {
     ? -1 : state.turn.messages.findIndex(msg => msg.id === state.compactBoundaryId)
 }
 
-function compactDecision(state: LoopState): 'skip' | 'compact' | 'context_full' {
+/** `cleared`: the estimated tokens of results cleared just now, which the last reported size still counts. */
+function compactDecision(state: LoopState, cleared = 0): 'skip' | 'compact' | 'context_full' {
   const messages = state.turn.messages
   const boundary = compactBoundary(state)
   const fresh = messages.slice(boundary + 1)
@@ -278,7 +279,11 @@ function compactDecision(state: LoopState): 'skip' | 'compact' | 'context_full' 
     compact: state.compact,
     consecutiveFailures: state.compactFailures,
   }
-  if (anchoredTokens !== undefined) opts.anchoredTokens = anchoredTokens
+  if (anchoredTokens !== undefined) {
+    // At the failure limit the reported size stays as it is, since it decides whether to try once more.
+    const stopped = state.compactFailures >= state.compact.maxConsecutiveFailures
+    opts.anchoredTokens = stopped ? anchoredTokens : anchoredTokens - cleared
+  }
   if (lastRequestAt !== undefined) opts.lastRequestAt = lastRequestAt
   return shouldAutocompact(opts)
 }
@@ -300,10 +305,11 @@ export async function* maybeCompact(
   // Clearing results changes messages that were sent, and with them the provider's prompt cache.
   if (decision === 'skip') return { action: 'continue' }
 
+  const uncleared = estimateTokens(state.turn.messages)
   state.turn.messages = microcompact(state.turn.messages, state.compact.protectLastMessages)
   forgetReadsNotInTail(state.turn, state.turn.messages)
 
-  const afterCheap = compactDecision(state)
+  const afterCheap = compactDecision(state, uncleared - estimateTokens(state.turn.messages))
   if (afterCheap === 'skip') return { action: 'continue' }
 
   const before = estimateTokens(state.turn.messages)
@@ -775,8 +781,10 @@ async function injectHintTexts(state: LoopState, texts: string[]): Promise<strin
 }
 
 function emptyNudgeCap(state: LoopState): number {
-  const tokens = estimateTokens(state.turn.messages)
-  const costUsd = (tokens * state.model.inputUsdPerMTok) / 1e6
+  // The retry can read from the cache what the request before it read or wrote there.
+  const cached = state.pendingUsage.cacheRead + state.pendingUsage.cacheWrite
+  const rest = Math.max(0, estimateTokens(state.turn.messages) - cached)
+  const costUsd = (cached * state.model.cacheReadUsdPerMTok + rest * state.model.inputUsdPerMTok) / 1e6
   return costUsd > EMPTY_NUDGE_COST_USD ? EMPTY_NUDGE_EXPENSIVE_CAP : EMPTY_NUDGE_DEFAULT_CAP
 }
 

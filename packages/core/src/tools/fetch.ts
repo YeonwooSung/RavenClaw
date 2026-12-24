@@ -2,6 +2,7 @@ import { lookup } from 'node:dns/promises'
 import type { Tool, ToolContext } from '../types'
 import { htmlToMarkdown, isHtmlPayload } from './html-to-md'
 import { parseWithSchema } from './parse'
+import { TRUNCATION_NOTE } from './read-lines'
 
 export interface FetchInput {
   url: string
@@ -9,7 +10,6 @@ export interface FetchInput {
 
 const FETCH_TIMEOUT_MS = 10_000
 const FETCH_CHAR_CAP = 100_000
-const TRUNCATION_NOTE = '\n... [truncated: output exceeds 100000 characters]'
 
 const inputSchema = {
   type: 'object',

@@ -320,7 +320,7 @@ Default `maxRounds` is 80 (`defaultConfig`). Child agents run for `min(childMaxR
 
 ### `maybeCompact`
 
-Policy in `packages/core/src/compact/policy.ts`. With compaction on, `applyToolResultBudget` runs every round: a result over 100k chars becomes a preview before it is first sent, except a Read, which has its own cap, and a result saved to disk. Nothing else changes while the context is under the threshold, so that sent messages stay the same and the provider's prompt cache stays valid. Over it, `microcompact` first clears old Read/Grep/Glob/Bash/Agent results outside the protected tail. If still over threshold and LLM summarize is on, `compactSummary` + `runAutocompact`. At the hard limit the turn ends with `context_full` when compaction is off, or when it cannot shrink the transcript and the provider reports no usage. Reactive compact also runs from `streamModel` on 413 / "prompt too long".
+Policy in `packages/core/src/compact/policy.ts`. With compaction on, `applyToolResultBudget` runs every round: a result over 100k chars becomes a preview before it is first sent, except a Read, which has its own cap, and a result saved to disk. The note a tool ends its own cut with does not count. Nothing else changes while the context is under the threshold, so that sent messages stay the same and the provider's prompt cache stays valid. Over it, `microcompact` first clears old Read/Grep/Glob/Bash/Agent results outside the protected tail, and the size the provider reported counts without them (except at the failure limit, where it decides as it is). If still over threshold and LLM summarize is on, `compactSummary` + `runAutocompact`. At the hard limit the turn ends with `context_full` when compaction is off, or when it cannot shrink the transcript and the provider reports no usage. Reactive compact also runs from `streamModel` on 413 / "prompt too long".
 
 ### `assembleRequest`
 
@@ -352,7 +352,7 @@ Builds the assistant message from pending text / thinking / tool_calls.
 |---|---|---|---|
 | Truncated stop | 3 | `output truncated; continuing` | Continue from where you left off |
 | Thinking-only (empty text, non-empty thinking) | 2 | `thinking-only; continuing` | Continue with visible text |
-| Empty text | 3, or 1 if estimated cost > $0.25 | `empty completion; retrying` | Continue the task. Do not apologize |
+| Empty text | 3, or 1 if estimated cost > $0.25 (cached tokens at the cache-read price) | `empty completion; retrying` | Continue the task. Do not apologize |
 | Identical empty fingerprint as last empty | — | stop retrying | — |
 | Grace used | — | return `max_rounds` | — |
 | `jsonSchema` set and no `SetOutput` | 2 | `structured output required` | Call StructuredOutput now |
@@ -362,7 +362,7 @@ Builds the assistant message from pending text / thinking / tool_calls.
 
 Identical-fingerprint empty replies do not burn another nudge. Empty assistant rows with no persistable content are dropped (`persistAssistantOnce`).
 
-`injectMidTurnHint` (`packages/core/src/prompt/cache.ts`) only touches the end of the conversation. If the last row is a tool result it suffixes that text; otherwise it appends a user row, so the request ends with the user role. It is for text added before the next request (steering, queued prompts, the blocked-calls notice, the last-round notice). The nudges in the table above go through `applyMidTurnHint`, which always appends a row, because the last tool result may have been sent already. The reply is persisted first, then the hint. The appended row is saved with `midTurn: 'hint'` on its text block (`'steer'` for `/steer` text). Marked rows do not start a turn: `/rewind` and `/retry` drop them with the prompt before them, role repair never joins them to a prompt, and `/branch` labels them `hint` or `steer`.
+`injectMidTurnHint` (`packages/core/src/prompt/cache.ts`) only touches the end of the conversation. If the last row is a tool result it suffixes that text, unless the result would then be over the 100k budget; otherwise it appends a user row, so the request ends with the user role. It is for text added before the next request (steering, queued prompts, the blocked-calls notice, the last-round notice). The nudges in the table above go through `applyMidTurnHint`, which always appends a row, because the last tool result may have been sent already. The reply is persisted first, then the hint. The appended row is saved with `midTurn: 'hint'` on its text block (`'steer'` for `/steer` text). Marked rows do not start a turn: `/rewind` and `/retry` drop them with the prompt before them, role repair never joins them to a prompt, and `/branch` labels them `hint` or `steer`.
 
 ### `runToolRound` — persist-before-execute
 

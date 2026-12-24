@@ -363,6 +363,27 @@ for (const [storeName, open] of stores) {
       ])
     })
 
+    test('steering after a long result is sent whole, and the result is cut as without it', async () => {
+      const steer = `use tabs ${'and spaces '.repeat(100)}end`
+      for (const size of [150_000, 99_999]) {
+        const long: Tool = { ...edit, execute: async () => 'r'.repeat(size) }
+        const sent = async (text?: string) => {
+          const t = await setup(open, [call('e1'), call('e2'), say('done')], {
+            tools: [long], compact: { ...compactPolicy, enabled: true }, model: { ...model, contextWindow: 1_000_000 },
+          }, (n, engine) => {
+            if (n === 1 && text) engine.enqueueSteer(text)
+          })
+          await run(t.engine, 'go')
+          return { requests: t.requests.map((req) => wire(req.messages)), stored: wire(await t.store.loadMessages?.(t.session.id)) }
+        }
+        const plain = await sent()
+        const steered = await sent(steer)
+        expect(steered.requests[1]).toEqual([...(plain.requests[1] ?? []), `user: ${steer}`])
+        expect(steered.requests[2]?.slice(0, 4)).toEqual(steered.requests[1])
+        expect(steered.stored[2]).toBe(`tool: ${'r'.repeat(size)}`)
+      }
+    })
+
     test('the notice about blocked calls is saved and stays in later requests', async () => {
       const unknown = (id: string) => call(id, 'NoSuchTool')
       const t = await setup(open, [unknown('n1'), unknown('n2'), call('e1'), call('e2'), say('done')])

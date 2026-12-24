@@ -2784,6 +2784,26 @@ describe('queryLoop via SessionEngine', () => {
     ).toHaveLength(1)
   })
 
+  // 1,000,000 characters are 250,000 tokens: $0.50 at the full price and $0.05 from the cache.
+  test.each([[0, 0, 1], [240_000, 0, 3], [0, 240_000, 3], [100_000, 0, 1]])(
+    'the price of an empty nudge counts cached tokens at their own rate (read %p, written %p)',
+    async (cacheRead, cacheWrite, nudges) => {
+      const store = createMemoryStore()
+      const session = makeSession({ id: `sess_empty_cached_${cacheRead}_${cacheWrite}` })
+      await store.createSession(session)
+      const usage = { type: 'usage' as const, usage: { input: 1_000, output: 1, cacheRead, cacheWrite } }
+      const provider = createFakeProvider(
+        ['a', 'b', 'c', 'd', 'e'].map((reason) => [usage, { type: 'stop' as const, reason }]),
+      )
+      const engine = await createSessionEngine(engineOpts({
+        provider, store, session,
+        model: { ...defaultModel(), contextWindow: 1_000_000, inputUsdPerMTok: 2, cacheReadUsdPerMTok: 0.2, cacheWriteUsdPerMTok: 2.5 },
+      }))
+      const { events } = await collect(engine.submitMessage('x'.repeat(1_000_000)))
+      expect(events.filter((event) => event.type === 'status' && event.message === 'empty completion; retrying')).toHaveLength(nudges)
+    },
+  )
+
   test('tools then empty completion adds a hint row and leaves the sent tool result alone', async () => {
     const store = createMemoryStore()
     const session = makeSession({ id: 'sess_empty_after_tool' })
