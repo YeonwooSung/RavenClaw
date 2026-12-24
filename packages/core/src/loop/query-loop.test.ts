@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, test } from 'bun:test'
 import {
   mkdirSync,
   mkdtempSync,
@@ -36,6 +36,9 @@ import { skillTool } from '../tools/skill'
 import { toolCallTool } from '../tools/tool-call'
 import { todoWriteTool } from '../tools/todo'
 import { GRACE_NOTICE } from './budget'
+
+const TEST_DIR = mkdtempSync(join(tmpdir(), 'raven-test-cwd-'))
+afterAll(() => rmSync(TEST_DIR, { recursive: true, force: true }))
 
 const INCOMPLETE_TEXT =
   'incomplete: the process ended before this tool result was saved. The tool was not re-run.'
@@ -76,7 +79,7 @@ function makeSession(over: Partial<SessionRecord> = {}): SessionRecord {
     id: 'sess_1',
     createdAt: 1,
     updatedAt: 1,
-    cwd: '/tmp',
+    cwd: TEST_DIR,
     model: 'dummy',
     permissionMode: 'default',
     compactGeneration: 0,
@@ -2695,7 +2698,23 @@ describe('queryLoop via SessionEngine', () => {
     expect(assistantNudges).toHaveLength(0)
   })
 
-  test.each([['refusal', ''], ['content_filter', ''], ['content_filter', 'half an ans'], ['refusal', 'I cannot help with that.']])(
+  test('a withheld reply with tool calls also gives a warning', async () => {
+    const store = createMemoryStore()
+    const session = makeSession({ id: 'sess_withheld_tools' })
+    await store.createSession(session)
+    const provider = createFakeProvider([
+      [{ type: 'tool_call', id: 'c1', name: 'Echo', input: {} }, { type: 'stop', reason: 'refusal' }],
+      textThenStop('fine'),
+    ])
+    const engine = await createSessionEngine({ ...engineOpts({ provider, store, session }), tools: [stubNamedTool('Echo')] })
+    const { result, events } = await collect(engine.submitMessage('hi'))
+    expect(result).toEqual({ reason: 'completed' })
+    expect(events.filter((event) => event.type === 'status')).toEqual([
+      { type: 'status', message: 'the model withheld its reply (stop reason: refusal)', level: 'warning' },
+    ])
+  })
+
+  test.each([['refusal', ''], ['CONTENT_FILTER', ''], ['content_filter', ''], ['content_filter', 'half an ans'], ['refusal', 'I cannot help with that.']])(
     'a withheld reply is not asked for again: %s %p', async (reason, text) => {
       const store = createMemoryStore()
       const session = makeSession({ id: `sess_withheld_${reason}_${text.length}` })

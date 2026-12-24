@@ -1,3 +1,4 @@
+import { headOf, tailOf } from '../cut-text'
 import type { Message, ToolCallParseError } from '../types'
 
 export const INCOMPLETE_TEXT =
@@ -117,10 +118,7 @@ const SAMPLE_CHARS = 200
 function clipMiddle(text: string): string {
   if (text.length <= SAMPLE_CHARS) return text
   const half = SAMPLE_CHARS / 2
-  // Do not cut a surrogate pair: some providers reject the lone half.
-  const start = text.slice(0, half).replace(/[\uD800-\uDBFF]$/, '')
-  const end = text.slice(-half).replace(/^[\uDC00-\uDFFF]/, '')
-  return `${start} ... ${end}`
+  return `${headOf(text, half)} ... ${tailOf(text, half)}`
 }
 
 export function badArgumentsText(error: ToolCallParseError): string {

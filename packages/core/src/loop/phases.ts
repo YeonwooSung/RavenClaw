@@ -499,15 +499,15 @@ export async function* normalizeResponse(
     return { action: 'return', end: abortEnd(state.turn) }
   }
 
+  const withheld = isWithheldStop(state.lastStopReason)
+  if (withheld) {
+    yield {
+      type: 'status', level: 'warning', message: `the model withheld its reply (stop reason: ${state.lastStopReason})`,
+    }
+  }
   if (!hasTools) {
-    const withheld = isWithheldStop(state.lastStopReason)
     // The same request would be withheld again.
     const mayNudge = !withheld && !state.stalls?.finalRound
-    if (withheld) {
-      yield {
-        type: 'status', level: 'warning', message: `the model withheld its reply (stop reason: ${state.lastStopReason})`,
-      }
-    }
     if (mayNudge && isTruncatedStop(state.lastStopReason) && state.outputNudges < 3) {
       state.outputNudges += 1
       const fail = await applyMidTurnHint(state, asst, TRUNCATION_NUDGE)

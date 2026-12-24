@@ -131,6 +131,18 @@ for (const [name, open] of stores) {
       })
     }
 
+    for (const usage of [true, false]) {
+      test(`large results after a short chat do not end the turn, ${usage ? 'with' : 'without'} reported usage`, async () => {
+        const t = await setup(open, { usage })
+        // Cutting only the chat frees something, but not enough.
+        for (let i = 0; i < 6; i++) await t.turn(`chat ${i}`)
+        for (let i = 0; i < 3; i++) {
+          const { end } = await t.turn(`go ${i}`, { rounds: rounds(5, 36_000), tool: 'Fetch' })
+          expect([i, end.reason]).toEqual([i, 'completed'])
+        }
+      })
+    }
+
     test('one row more than the protected ones does not end the turn', async () => {
       const t = await setup(open, { usage: false, compact: { protectLastMessages: 6 } })
       // Before the fourth request, the prompt is the only row that is not protected.
@@ -241,6 +253,30 @@ describe('an earlier summary', () => {
     expect(seen).toContain(text)
     expect(seen).not.toContain('p'.repeat(801))
     expect(mechanicalSummary(span(text))).toStartWith(`${text}\n`)
+  })
+
+  test('loses the lines of tools before the words of the user', () => {
+    const long = (n: number): string => `bun test packages/core/src/some/long/path/number-${n}.test.ts --timeout 20000 --bail && echo finished ${n}`
+    const messages: Message[] = []
+    const say = (text: string) => messages.push({ id: text, role: 'user', blocks: [{ type: 'text', text }], createdAt: 1 })
+    const use = (name: string, input: object) =>
+      messages.push({ id: 'a', role: 'assistant', blocks: [{ type: 'tool_use', id: 'c', name, input }], createdAt: 1 })
+    say('GOAL port the parser')
+    for (let i = 0; i < 90; i++) {
+      if (i === 45) say('Read the notes first.\nkeep prod safe')
+      use('Bash', { command: i === 20 ? `cat <<EOF\nscript line\nEOF` : long(i) })
+      use('mcp__docs__find', { path: `docs/${i}.md` })
+    }
+    // The summary of a summary, as in a session with many compactions.
+    let text = mechanicalSummary(messages)
+    for (let i = 0; i < 3; i++) text = mechanicalSummary([summary(text), ...messages.slice(-2)])
+    expect(text).toContain('GOAL port the parser')
+    expect(text).toContain('Read the notes first.\nkeep prod safe')
+    expect(text).toContain(`Bash ${long(89)}`)
+    expect(text).not.toContain(`Bash ${long(0)}`)
+    expect(text).not.toContain('script line')
+    expect(text.split('\n').filter((line) => line === '[...]')).toHaveLength(1)
+    expect(text.length).toBeLessThan(9_000)
   })
 
   test('is at most 8,000 characters, and keeps its beginning and its end', () => {

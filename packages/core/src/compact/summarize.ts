@@ -1,3 +1,4 @@
+import { headOf, tailOf } from '../cut-text'
 import { isSummary, midTurnKind } from '../loop/repair'
 import type { CompactPolicy, Message, ModelProfile, Provider } from '../types'
 
@@ -18,19 +19,31 @@ function textOf(msg: Message): string {
     .join('')
 }
 
-function clip(text: string, max: number): string {
-  return text.length <= max ? text : text.slice(0, max)
+const CUT_MARK = '[...]'
+/** The lines that `mechanicalSummary` writes for tools. A path without spaces tells `Read a.ts` from what a user wrote. */
+const TOOL_LINE = /^(?:(?:Bash|Grep|mcp__\S+) \S|(?:Read|Write|Edit|NotebookEdit|Glob|ListDir|ReadSubtree|AddDir|LSP|Skill) \S+$)/
+
+/** Shortens a summary to its cap. The oldest lines of tools go first, then the middle of the rest. */
+function cutSummary(text: string): string {
+  if (text.length <= EARLIER_SUMMARY_CHARS) return text
+  const lines = text.split('\n').filter((line) => line !== CUT_MARK)
+  const isTool = lines.map((line) => TOOL_LINE.test(line))
+  const others = lines.filter((_, at) => !isTool[at])
+  let left = EARLIER_SUMMARY_CHARS - CUT_MARK.length - others.reduce((sum, line) => sum + line.length + 1, 0)
+  if (left < 0) {
+    const rest = others.join('\n')
+    // The oldest goals are at its beginning and the latest work at its end.
+    const half = Math.floor((EARLIER_SUMMARY_CHARS - CUT_MARK.length - 2) / 2)
+    return `${headOf(rest, half)}\n${CUT_MARK}\n${tailOf(rest, half)}`
+  }
+  const lastDropped = lines.findLastIndex((line, at) => isTool[at] && (left -= line.length + 1) < 0)
+  return lines.flatMap((line, at) => (at === lastDropped ? [CUT_MARK] : at < lastDropped && isTool[at] ? [] : [line])).join('\n')
 }
 
 /** What the user wrote, or an earlier summary without the prompt that is kept next to it. */
 function userText(msg: Message): string {
-  if (!isSummary(msg)) return clip(textOf(msg).trim(), SPAN_ITEM_CHARS)
-  const text = textOf({ ...msg, blocks: msg.blocks.filter((block) => block.type !== 'text' || !block.prompt) }).trim()
-  if (text.length <= EARLIER_SUMMARY_CHARS) return text
-  // The oldest goals are at its beginning and the latest work at its end.
-  const cut = '\n[...]\n'
-  const half = Math.floor((EARLIER_SUMMARY_CHARS - cut.length) / 2)
-  return `${text.slice(0, half)}${cut}${text.slice(-half)}`
+  if (!isSummary(msg)) return headOf(textOf(msg).trim(), SPAN_ITEM_CHARS)
+  return cutSummary(textOf({ ...msg, blocks: msg.blocks.filter((block) => block.type !== 'text' || !block.prompt) }).trim())
 }
 
 function stringField(input: unknown, key: string): string | undefined {
@@ -55,7 +68,7 @@ export function mechanicalSummary(messages: Message[]): string {
       const command = stringField(block.input, 'command')
       const pattern = stringField(block.input, 'pattern')
       if (path) lines.push(`${block.name} ${path}`)
-      if (command) lines.push(`${block.name} ${command}`)
+      if (command) lines.push(`${block.name} ${command.trim().replace(/\s*\n\s*/g, ' ')}`)
       if (pattern) lines.push(`${block.name} ${pattern}`)
     }
   }
@@ -70,7 +83,7 @@ function renderSpan(messages: Message[]): string {
       if (msg.role === 'assistant') {
         const bits: string[] = []
         for (const block of msg.blocks) {
-          if (block.type === 'text' && block.text.trim()) bits.push(clip(block.text, SPAN_ITEM_CHARS))
+          if (block.type === 'text' && block.text.trim()) bits.push(headOf(block.text, SPAN_ITEM_CHARS))
           if (block.type === 'tool_use') {
             const path = stringField(block.input, 'path')
             const command = stringField(block.input, 'command')
@@ -82,7 +95,7 @@ function renderSpan(messages: Message[]): string {
         }
         return `Assistant: ${bits.join('; ')}`
       }
-      return `Tool: ${clip(textOf(msg), 200)}`
+      return `Tool: ${headOf(textOf(msg), 200)}`
     })
     .join('\n')
 }

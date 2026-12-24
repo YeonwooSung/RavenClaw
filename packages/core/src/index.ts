@@ -36,6 +36,7 @@ export {
   repairRoleAlternation,
   selectProtectedTail,
 } from './loop/repair'
+export { SHARED_WITH_BRANCH } from './session/branch-nodes'
 export { createMemoryStore } from './session/memory-store'
 export { createSqliteStore, searchSessionStore, sqliteStoreDatabase } from './session/sqlite-store'
 export type { PendingAsk, PendingAskAnswer, PendingAskKind } from './session/pending-asks'
@@ -352,7 +353,7 @@ export {
   CHILD_RESULT_CHAR_BOUND,
 } from './agent/definition'
 export { queryLoop } from './loop/query-loop'
-export { isTruncatedStop } from './loop/model-executor'
+export { isContextOverflow, isTruncatedStop } from './loop/model-executor'
 export { createSessionEngine } from './loop/session-engine'
 export { runEvalDir, DEFAULT_EVAL_FIXTURES_DIR } from './eval/run'
 

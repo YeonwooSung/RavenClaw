@@ -24,13 +24,16 @@ export function isSummary(msg: Message): msg is Extract<Message, { role: 'user' 
 
 /**
  * Marks a summary that an earlier version stored without a mark. It is the first user row of
- * its path, and its text is that of a recorded boundary.
+ * its path, its text is that of a recorded boundary, and it was written after the row that follows it.
  */
 export function markStoredSummary(path: Message[], boundaries: () => string[]): Message[] {
   const at = isLeadingStub(path[0]) ? 1 : 0
   const row = path[at]
   const [block, ...more] = row && startsUserTurn(row) ? row.blocks : []
   if (row?.role !== 'user' || block?.type !== 'text' || more.length > 0) return path
+  // A prompt can have the same text, but it is older than its answer.
+  const next = path[at + 1]
+  if (next && !isAssistantStub(next) && row.createdAt < next.createdAt) return path
   const recorded = boundaries()
   const summaries = recorded.slice(recorded.lastIndexOf('clear') + 1).filter((text) => text !== 'rewind')
   if (!summaries.includes(block.text)) return path

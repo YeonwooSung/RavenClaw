@@ -21,7 +21,7 @@ import type {
 import { clipAgentMailBody } from '../tasks/mailbox'
 import { isIncompleteResult } from '../loop/pairing'
 import { addedTailResults, isRestoredNotes, markStoredSummary, repairRoleAlternation } from '../loop/repair'
-import { withoutNotesNodes } from './branch-nodes'
+import { SHARED_WITH_BRANCH, withoutNotesNodes } from './branch-nodes'
 import { parseTodoItems, type TodoItem } from '../tools/todo'
 import { applyMigrations } from './schema'
 import {
@@ -186,7 +186,7 @@ function throwIfCompactMovesBranch(
       if (seen.has(id)) throw new PersistError('unknown', 'message cycle')
       seen.add(id)
       if (id === boundaryId) {
-        throw new PersistError('unknown', 'compact would move another branch')
+        throw new PersistError('unknown', SHARED_WITH_BRANCH)
       }
       id = byId.get(id)?.parent_id ?? null
     }

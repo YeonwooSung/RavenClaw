@@ -10,10 +10,12 @@ import { defaultCompactPolicy } from './policy'
 import {
   applyRestoreCaps,
   applyToolResultBudget,
+  compactFailureNotice,
   microcompact,
   runAutocompact,
   truncateRestoredText,
 } from './prune'
+import { mechanicalSummary } from './summarize'
 
 function user(id: string, text: string, createdAt: number): Message {
   return { id, role: 'user', blocks: [{ type: 'text', text }], createdAt }
@@ -266,6 +268,20 @@ describe('microcompact', () => {
 })
 
 describe('restore caps', () => {
+  test('no cut leaves half of a surrogate pair', async () => {
+    const emoji = '\u{1F600}'.repeat(30_000)
+    for (const text of [emoji, `a${emoji}`]) {
+      const user = (blocks: object): Message => ({ id: 'u', role: 'user', blocks: [{ type: 'text', text, ...blocks }], createdAt: 1 })
+      const cuts = [
+        truncateRestoredText(text, 5), truncateRestoredText(text, 4), ...applyRestoreCaps([text, text], 101, 150),
+        mechanicalSummary([user({})]), mechanicalSummary([user({ summary: true })]), compactFailureNotice(new Error(text)),
+        ...applyToolResultBudget([{ id: 't', role: 'tool', toolUseId: 'x', ok: true, blocks: [{ type: 'text', text }], createdAt: 1 }], 1_000)
+          .map((msg) => msg.blocks.map((block) => (block.type === 'text' ? block.text : '')).join('')),
+      ]
+      expect(cuts.map((cut) => [cut.length > 0, cut.isWellFormed()])).toEqual(cuts.map(() => [true, true]))
+    }
+  })
+
   test('truncateRestoredText cuts on characters, not tokens', () => {
     expect(truncateRestoredText('hello world', 5)).toBe('hello')
     expect(truncateRestoredText('hi', 5)).toBe('hi')

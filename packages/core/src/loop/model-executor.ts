@@ -36,7 +36,7 @@ export function isTruncatedStop(reason: string | null): boolean {
 
 /** The provider or the model declined to answer. */
 export function isWithheldStop(reason: string | null): boolean {
-  return reason === 'refusal' || reason === 'content_filter'
+  return ['refusal', 'content_filter'].includes(reason?.toLowerCase() ?? '')
 }
 
 const ESCALATED_OUTPUT_TOKENS = 64_000

@@ -1,5 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { headOf, tailOf } from '../cut-text'
+import { estimateTokens } from '../loop/budget'
 import { buildPostCompactMessages, isAssistantStub, isRestoredNotes, isSummary, selectProtectedTail, startsUserTurn } from '../loop/repair'
 import { resolveToolAlias } from '../loop/pairing'
 import { loadPermissionRules, ruleMatches } from '../permissions/rules'
@@ -10,7 +12,7 @@ import { discoverSkills } from '../tools/skill'
 import { loadTodos, type TodoItem } from '../tools/todo'
 import type { CompactPolicy, Message, ModelProfile, NoteSource, PermissionRule, Provider, SessionStore, UserOrToolBlock } from '../types'
 import { lastCheckpoint } from '../session/checkpoint'
-import { compactThreshold } from './policy'
+import { compactThreshold, hardLimit } from './policy'
 import { compactSummary, mechanicalSummary } from './summarize'
 
 const DEFAULT_TOOL_RESULT_CAP = 100_000
@@ -40,7 +42,7 @@ function toolNameOf(messages: Message[], toolUseId: string): string | undefined 
 
 function headTailPreview(text: string, head = 400, tail = 400): string {
   if (text.length <= head + tail) return text
-  return `${text.slice(0, head)}\n... [truncated ${text.length} characters] ...\n${text.slice(-tail)}`
+  return `${headOf(text, head)}\n... [truncated ${text.length} characters] ...\n${tailOf(text, tail)}`
 }
 
 function microcompactStub(name: string): string {
@@ -48,8 +50,7 @@ function microcompactStub(name: string): string {
 }
 
 export function truncateRestoredText(text: string, maxChars: number): string {
-  if (maxChars <= 0) return ''
-  return text.length <= maxChars ? text : text.slice(0, maxChars)
+  return headOf(text, maxChars)
 }
 
 export function applyRestoreCaps(
@@ -293,7 +294,7 @@ function collectPlanNote(
 /** One line, since the text of an error can carry a stack trace. */
 export function compactFailureNotice(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error)
-  return `compaction failed: ${(text.trim().split('\n')[0] || 'unknown error').slice(0, 300)}`
+  return `compaction failed: ${headOf(text.trim().split('\n')[0] || 'unknown error', 300)}`
 }
 
 /** One block per note, so that the next compaction can keep some of them. */
@@ -338,7 +339,7 @@ function recoveryTail(messages: Message[]): number {
   return prompt > 0 && fromPrompt <= Math.ceil(messages.length / 2) ? Math.max(third, fromPrompt) : third
 }
 
-/** When to keep fewer rows than `protectLastMessages`: always, or only if keeping that many frees nothing. */
+/** When to keep fewer rows than `protectLastMessages`: always, or only if keeping that many frees nothing or too little. */
 export type SmallTail = 'always' | 'if needed'
 
 export interface CompactSpan {
@@ -356,6 +357,8 @@ export async function selectCompactSpan(opts: {
   messages: Message[]
   protectLastMessages: number
   smallTail?: SmallTail
+  /** The estimate that a smaller tail has to stay under. */
+  limit?: number
   store: SessionStore
   sessionId: string
 }): Promise<CompactSpan> {
@@ -363,9 +366,14 @@ export async function selectCompactSpan(opts: {
   let start = rows.length - selectProtectedTail(rows, opts.protectLastMessages).length
   // The last prompt and an earlier summary are kept in any case, so cutting only those frees nothing.
   const frees = (cut: number) => rows.slice(0, cut).some((msg) => msg.role !== 'user' && !isAssistantStub(msg))
-  if (opts.smallTail === 'always' || (opts.smallTail === 'if needed' && !frees(start))) {
-    const keep = Math.min(opts.protectLastMessages, recoveryTail(opts.messages))
-    const smaller = rows.length - selectProtectedTail(rows, keep).length
+  const tooLarge = (cut: number) => opts.limit !== undefined && estimateTokens(rows.slice(cut)) >= opts.limit
+  if (opts.smallTail === 'always' || (opts.smallTail === 'if needed' && (!frees(start) || tooLarge(start)))) {
+    let keep = Math.min(opts.protectLastMessages, recoveryTail(opts.messages))
+    const cutFor = (count: number) => rows.length - selectProtectedTail(rows, count).length
+    // A few large rows can fill the window even then. A very short transcript keeps the current prompt.
+    const shrinks = opts.messages.length >= SHORT_TRANSCRIPT
+    while (shrinks && keep > 1 && tooLarge(cutFor(keep))) keep = Math.floor(keep / 2)
+    const smaller = cutFor(keep)
     if (opts.smallTail === 'always' || frees(smaller)) start = smaller
   }
   let known: Set<string> | undefined
@@ -401,6 +409,7 @@ export async function compactTranscript(opts: Omit<AutocompactOptions, 'summary'
     messages: opts.messages,
     protectLastMessages: opts.compact.protectLastMessages,
     ...(opts.smallTail ? { smallTail: opts.smallTail } : {}),
+    limit: hardLimit(opts.model, opts.compact),
     store: opts.store,
     sessionId: opts.sessionId,
   })

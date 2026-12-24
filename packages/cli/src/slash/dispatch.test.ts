@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +8,7 @@ import {
   createModelResolver,
   createTaskRegistry,
   PersistError,
+  SHARED_WITH_BRANCH,
   type Message,
   type Provider,
   type ResolvedConfig,
@@ -21,6 +22,9 @@ import { formatBranchNotice } from '../branch-cmd'
 import { CREW_LIST_NOTICE, formatCrewTurn, SLASH_HELP, type SlashResult } from '../commands'
 import { type CliRuntime } from '../engine'
 import { dispatchSharedSlash, type SlashHost } from './dispatch'
+
+const TEST_DIR = mkdtempSync(join(tmpdir(), 'raven-test-cwd-'))
+afterAll(() => rmSync(TEST_DIR, { recursive: true, force: true }))
 
 function makeSession(over: Partial<SessionRecord> = {}): SessionRecord {
   return {
@@ -125,7 +129,7 @@ function fakeRuntime(engine: SessionEngine, store: Partial<SessionStore> = {}): 
     config: {
       ads: { feedUrl: '' },
       profile: { id: 'dummy' },
-      home: '/tmp/ravenclaw-home-dispatch',
+      home: join(TEST_DIR, 'home'),
       model: 'dummy',
       mcp: { servers: [] },
     },
@@ -293,14 +297,14 @@ describe('dispatchSharedSlash', () => {
     expect(host.notices[0]).toBe(SLASH_HELP)
   })
 
-  test('/compact notices when compact would move another branch', async () => {
+  test('/compact notices when the kept messages belong to another branch too', async () => {
     const engine = fakeEngine(makeSession())
     engine.compactNow = async () => {
-      throw new PersistError('unknown', 'compact would move another branch')
+      throw new PersistError('unknown', SHARED_WITH_BRANCH)
     }
     const host = fakeHost(fakeRuntime(engine))
     expect(await dispatchSharedSlash(cmd('compact'), host)).toBe('handled')
-    expect(host.notices).toEqual(['compact would move another branch'])
+    expect(host.notices).toEqual([SHARED_WITH_BRANCH])
     expect(host.notices).not.toContain('compact requested')
   })
 
@@ -317,11 +321,11 @@ describe('dispatchSharedSlash', () => {
   test('/compact notices a plain Error with a refusal message', async () => {
     const engine = fakeEngine(makeSession())
     engine.compactNow = async () => {
-      throw new Error('compact would move another branch')
+      throw new Error(SHARED_WITH_BRANCH)
     }
     const host = fakeHost(fakeRuntime(engine))
     expect(await dispatchSharedSlash(cmd('compact'), host)).toBe('handled')
-    expect(host.notices).toEqual(['compact would move another branch'])
+    expect(host.notices).toEqual([SHARED_WITH_BRANCH])
     expect(host.notices).not.toContain('compact requested')
   })
 

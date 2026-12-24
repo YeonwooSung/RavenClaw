@@ -32,6 +32,7 @@ import {
   type Message,
   type SessionBranchNode,
   type SyntaxTheme,
+  SHARED_WITH_BRANCH,
 } from '@ravenclaw/core'
 import {
   INTERVIEW_PROMPT,
@@ -124,7 +125,7 @@ export async function dispatchSharedSlash(
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         if (
-          message === 'compact would move another branch' ||
+          message === SHARED_WITH_BRANCH ||
           message === 'compact boundary is not on this path'
         ) {
           host.notice(message)

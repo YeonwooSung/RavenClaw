@@ -15,7 +15,7 @@ import type {
 import type { PendingAsk } from './pending-asks'
 import { isIncompleteResult } from '../loop/pairing'
 import { addedTailResults, isRestoredNotes, markStoredSummary, repairRoleAlternation } from '../loop/repair'
-import { withoutNotesNodes } from './branch-nodes'
+import { SHARED_WITH_BRANCH, withoutNotesNodes } from './branch-nodes'
 import { clipAgentMailBody } from '../tasks/mailbox'
 import { streamEventAskCallId, toSequencedStreamEvent } from './stream-events'
 
@@ -616,7 +616,7 @@ export function createMemoryStore(): SessionStore {
               if (walked.has(id)) throw new PersistError('unknown', 'message cycle')
               walked.add(id)
               if (id === opts.boundaryId) {
-                throw new PersistError('unknown', 'compact would move another branch')
+                throw new PersistError('unknown', SHARED_WITH_BRANCH)
               }
               id = byId.get(id)?.parentId ?? null
             }

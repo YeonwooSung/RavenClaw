@@ -311,6 +311,17 @@ describe('the name of the output limit', () => {
     ])
   })
 
+  for (const message of [
+    "This model's maximum context length is 32000 tokens. However, your messages resulted in 40000 tokens.",
+    'prompt is too long: 40000 tokens > 32000 maximum',
+  ]) {
+    test(`a prompt that is too long is reported after the other name: ${message.slice(0, 20)}`, async () => {
+      const payloads = serve(rejected('Unknown parameter: max_tokens'), rejected(message))
+      expect(String(await failure(other()))).toContain(message)
+      expect(payloads).toHaveLength(2)
+    })
+  }
+
   test('works together with the retry without stream_options, in either order', async () => {
     const limit = rejected('max_tokens is not supported')
     for (const replies of [[limit, rejected()], [rejected(), limit]]) {
@@ -367,6 +378,20 @@ describe('session on a chat completions server', () => {
     await engine.close()
     return { end: next.value, events, messages, usage }
   }
+
+  test('compacts when the prompt is refused as too long under the second name of the limit', async () => {
+    const payloads = serve(
+      call(1),
+      rejected("Unsupported parameter: 'max_completion_tokens' is not supported with this model."),
+      rejected('prompt is too long: 40000 tokens > 32000 maximum'),
+      rejected("Unsupported parameter: 'max_completion_tokens' is not supported with this model."),
+      ok,
+    )
+    const { end, events } = await run()
+    expect(end).toEqual({ reason: 'completed' })
+    expect(events.filter((e) => e.type === 'compact')).toHaveLength(1)
+    expect(payloads).toHaveLength(5)
+  })
 
   test('compacts on the estimate when no usage is reported', async () => {
     const payloads = serve(...[1, 2, 3, 4, 5, 6].map((n) => call(n)), ok)

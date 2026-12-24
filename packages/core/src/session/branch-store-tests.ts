@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { SHARED_WITH_BRANCH } from './branch-nodes'
 import { PersistError, type Message, type SessionRecord, type SessionStore } from '../types'
 
 function session(over: Partial<SessionRecord> = {}): SessionRecord {
@@ -6,7 +7,7 @@ function session(over: Partial<SessionRecord> = {}): SessionRecord {
     id: 's1',
     createdAt: 1,
     updatedAt: 1,
-    cwd: '/tmp',
+    cwd: '/work',
     model: 'dummy',
     permissionMode: 'default',
     compactGeneration: 0,
@@ -219,11 +220,24 @@ export function registerBranchStoreTests(open: () => SessionStore): void {
           inserted: [user('summary', 'sum', 10)],
           boundaryId: 'b',
         }),
-      ).rejects.toThrow('compact would move another branch')
+      ).rejects.toThrow(/other branch.*Send more messages.*\/new/)
       expect(await ids(store, 's1')).toEqual(['a', 'b', 'd'])
       expect((await store.loadSession('s1')).session.compactGeneration).toBe(0)
       const nodes = await store.listBranchNodes('s1')
       expect(nodes.find((node) => node.message.id === 'b')?.parentId).toBe('a')
+    })
+
+    test('a compaction works again once the kept messages belong to this branch only', async () => {
+      const store = open()
+      await store.createSession(session())
+      for (const [at, id] of ['a', 'b', 'c'].entries()) await store.persistUser('s1', user(id, at + 1))
+      await store.branchAt('s1', 'b')
+      for (const [at, id] of ['d', 'e'].entries()) await store.persistUser('s1', user(id, at + 4))
+      const splice = (boundaryId: string) =>
+        store.spliceCompactPath('s1', { generation: 1, summaryText: 'sum', inserted: [user('summary', 'sum', 10)], boundaryId })
+      await expect(splice('b')).rejects.toThrow(SHARED_WITH_BRANCH)
+      await splice('e')
+      expect(await ids(store, 's1')).toEqual(['summary', 'e'])
     })
 
     test('splice rejects a boundary off the leaf path', async () => {

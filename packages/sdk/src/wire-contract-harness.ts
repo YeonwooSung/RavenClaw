@@ -8,6 +8,7 @@ import {
   defaultCompactPolicy,
   getModelProfile,
   resumeSession,
+  SHARED_WITH_BRANCH,
   type CompactPolicy,
   type ModelProfile,
   type RoundEnd,
@@ -44,7 +45,7 @@ const LOCK = 'wire-contract'
 
 /** The store refuses such a compaction on purpose. */
 export function isBranchRefusal(message: string): boolean {
-  return message.includes('compact would move another branch')
+  return message.includes(SHARED_WITH_BRANCH)
 }
 
 export function tool(name: string, execute: Tool['execute']): Tool {

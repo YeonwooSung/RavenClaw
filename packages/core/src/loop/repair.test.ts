@@ -1,7 +1,10 @@
 import { describe, expect, test } from 'bun:test'
 import type { ContentBlock, Message } from '../types'
 import {
+  ASSISTANT_STUB_TEXT,
   buildPostCompactMessages,
+  isSummary,
+  markStoredSummary,
   repairRoleAlternation,
   selectProtectedTail,
 } from './repair'
@@ -47,6 +50,21 @@ function tool(
     createdAt,
   }
 }
+
+describe('markStoredSummary', () => {
+  const marked = (path: Message[]): boolean => markStoredSummary(path, () => ['hello']).some(isSummary)
+
+  test('marks a row that is as new as what follows it', () => {
+    expect(marked([user('s', 'hello', 9), asstText('a', 'ok', 5)])).toBe(true)
+    expect(marked([user('s', 'hello', 9), asstText('a', 'ok', 9)])).toBe(true)
+    expect(marked([user('s', 'hello', 9)])).toBe(true)
+    expect(marked([user('s', 'hello', 9), asstText('stub', ASSISTANT_STUB_TEXT, 10), user('u', 'go', 5)])).toBe(true)
+  })
+
+  test('leaves a prompt with the text of the summary, which is older than its answer', () => {
+    expect(marked([user('u', 'hello', 1), asstText('a', 'ok', 2)])).toBe(false)
+  })
+})
 
 describe('repairRoleAlternation', () => {
   test('drops leading orphan tool results', () => {

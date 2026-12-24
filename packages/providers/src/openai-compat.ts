@@ -8,7 +8,7 @@ import type {
   SystemPart,
   TokenUsage,
 } from '@ravenclaw/core'
-import { getModelProfile } from '@ravenclaw/core'
+import { getModelProfile, isContextOverflow } from '@ravenclaw/core'
 import {
   fetchWithSingleRetry,
   isAbortError,
@@ -145,8 +145,9 @@ export class OpenAICompatProvider implements Provider {
       if (!omitStreamOptions && refusal.includes('stream_options')) {
         omitStreamOptions = true
       } else if (firstRefusal && refusal !== '') {
-        // The other name did not help, so the first answer says what the problem is.
-        return firstRefusal
+        // The other name did not help, so the first answer says what the problem is. A prompt that is too long is
+        // a problem of its own, which a compaction solves.
+        return isContextOverflow(new Error(refusal)) ? response : firstRefusal
       } else if (!firstRefusal && refusesName(refusal, limitField, other)) {
         firstRefusal = response
         limitField = other
