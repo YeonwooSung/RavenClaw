@@ -381,8 +381,10 @@ describe('an ordinary repository in a project that is not trusted', () => {
       ['pull.rebase', 'true'], ['push.default', 'simple'], ['init.defaultBranch', 'main'], ['gc.auto', '0'],
       ['http.https://github.com/.extraheader', 'AUTHORIZATION: basic eDp5'],
       ['fetch.prune', 'true'], ['rerere.enabled', 'true'], ['merge.conflictStyle', 'zdiff3'],
-      ['gitflow.branch.master', 'main'], ['gitflow.prefix.feature', 'feature/'], ['gitflow.prefix.versiontag', ''],
+      ['gitflow.branch.master', 'main'], ['gitflow.prefix.feature', 'feature/'],
     ] as const) git(clone, 'config', key, value)
+    // Written by hand, since spawnSync of Bun 1.1.29 drops an empty argument.
+    appendFileSync(join(clone, '.git/config'), '[gitflow "prefix"]\n\tversiontag =\n')
     git(clone, 'worktree', 'add', '-q', join(base, 'linked'), '-b', 'linked')
     for (const [index, dir] of [init, clone, join(base, 'linked')].entries()) {
       expect(prompt(dir)).toContain('dirty: false')
