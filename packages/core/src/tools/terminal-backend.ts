@@ -1,4 +1,5 @@
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from 'node:child_process'
+import { StringDecoder } from 'node:string_decoder'
 
 export interface TerminalExecOpts {
   command: string
@@ -53,6 +54,23 @@ export type TerminalBackendKind = 'local' | 'docker'
 
 const DEFAULT_TIMEOUT_MS = 120_000
 const KILL_GRACE_MS = 200
+/*
+ * `exit` can arrive before the last output was read, so a run ends on `close`. A
+ * background process that inherited the pipes can hold `close` back for as long as
+ * it lives, so after `exit` the wait for it is bounded. What the command wrote is
+ * already in the pipes by then, ahead of anything a holder adds, and only has to be
+ * read. The wait therefore counts turns of the event loop (timer ticks), each of
+ * which reads what is available, and not elapsed time, which a blocked loop would
+ * use up without reading. It ends after DRAIN_QUIET_TICKS ticks in a row without
+ * output, or after DRAIN_MAX_TICKS in total when a holder keeps writing: about
+ * 0.1s and 1s. A stream is also dropped once DRAIN_MAX_BYTES came from it after
+ * `exit`: that is more than a pipe can hold (1 MiB at most by default on Linux), so
+ * the rest is a holder's, and one that floods the pipe would exhaust memory first.
+ */
+const DRAIN_TICK_MS = 20
+const DRAIN_QUIET_TICKS = 5
+const DRAIN_MAX_TICKS = 50
+const DRAIN_MAX_BYTES = 4 * 1024 * 1024
 const DOCKER_ENV_KEYS = ['PATH', 'HOME', 'TERM', 'LANG'] as const
 const DOCKER_ENV_FALLBACKS: Record<(typeof DOCKER_ENV_KEYS)[number], string> = {
   PATH: '/usr/bin:/bin',
@@ -275,12 +293,14 @@ async function runDockerJob(
   }
 }
 
-function runSpawned(
+/** Exported for tests, which pass `spawnChild` to control the order of child events. */
+export function runSpawned(
   req: TerminalRunRequest,
   opts: {
     spawnError: 'reject' | 'result'
     marker: string
     fallbackCwd: string
+    spawnChild?: (command: string, args: string[], options: SpawnOptions) => ChildProcess
   },
 ): Promise<TerminalExecResult> {
   return new Promise((resolvePromise, reject) => {
@@ -289,8 +309,13 @@ function runSpawned(
     let timedOut = false
     let settled = false
     let killTimer: ReturnType<typeof setTimeout> | undefined
+    let drainTimer: ReturnType<typeof setTimeout> | undefined
+    let exited: { code: number | null; signal: NodeJS.Signals | null } | undefined
+    let quietTicks = 0
+    const stdoutDecoder = new StringDecoder('utf8')
+    const stderrDecoder = new StringDecoder('utf8')
 
-    const child = spawn(req.command, req.args, {
+    const child = (opts.spawnChild ?? spawn)(req.command, req.args, {
       cwd: req.cwd,
       env: req.env,
       stdio: [req.stdin !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
@@ -308,10 +333,17 @@ function runSpawned(
           }, req.timeoutMs)
         : undefined
 
-    const cleanup = () => {
-      req.signal.removeEventListener('abort', onAbort)
+    const clearKillTimers = () => {
       if (timeoutTimer !== undefined) clearTimeout(timeoutTimer)
       if (killTimer !== undefined) clearTimeout(killTimer)
+    }
+
+    const cleanup = () => {
+      req.signal.removeEventListener('abort', onAbort)
+      clearKillTimers()
+      if (drainTimer !== undefined) clearTimeout(drainTimer)
+      child.stdout?.destroy()
+      child.stderr?.destroy()
     }
 
     const finish = (fn: () => void) => {
@@ -331,21 +363,59 @@ function runSpawned(
     }
 
     const onAbort = () => {
-      requestKill()
+      // After exit there is nothing left to kill, and the pid may be reused.
+      if (exited !== undefined) finishRun()
+      else requestKill()
     }
 
     req.signal.addEventListener('abort', onAbort)
 
-    child.stdout?.on('data', (chunk: Buffer | string) => {
-      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
-      stdout += text
+    const append = (stream: 'stdout' | 'stderr', text: string) => {
+      if (text === '') return
+      if (stream === 'stdout') stdout += text
+      else stderr += text
       req.onOutput?.(text)
-    })
-    child.stderr?.on('data', (chunk: Buffer | string) => {
-      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
-      stderr += text
-      req.onOutput?.(text)
-    })
+    }
+    const onData = (stream: 'stdout' | 'stderr', decoder: StringDecoder) => {
+      let drained = 0
+      return (chunk: Buffer | string) => {
+        if (settled || drained > DRAIN_MAX_BYTES) return
+        quietTicks = 0
+        append(stream, typeof chunk === 'string' ? chunk : decoder.write(chunk))
+        if (exited === undefined) return
+        drained += chunk.length
+        if (drained > DRAIN_MAX_BYTES) child[stream]?.destroy()
+      }
+    }
+    child.stdout?.on('data', onData('stdout', stdoutDecoder))
+    child.stderr?.on('data', onData('stderr', stderrDecoder))
+
+    const finishRun = () => {
+      finish(() => {
+        if (req.signal.aborted) {
+          reject(abortError())
+          return
+        }
+        append('stdout', stdoutDecoder.end())
+        append('stderr', stderrDecoder.end())
+        const parsed = splitCwdMarker(stdout, opts.marker, opts.fallbackCwd)
+        const exitCode = timedOut ? 124 : (exited?.code ?? (exited?.signal ? 128 : 1))
+        resolvePromise({
+          stdout: parsed.stdout,
+          stderr,
+          exitCode,
+          cwd: parsed.cwd,
+        })
+      })
+    }
+
+    const drain = (ticks: number) => {
+      drainTimer = setTimeout(() => {
+        quietTicks += 1
+        if (quietTicks >= DRAIN_QUIET_TICKS || ticks >= DRAIN_MAX_TICKS) finishRun()
+        else drain(ticks + 1)
+      }, DRAIN_TICK_MS)
+    }
 
     child.on('error', (error) => {
       finish(() => {
@@ -367,22 +437,14 @@ function runSpawned(
     })
 
     child.on('exit', (code, signal) => {
-      finish(() => {
-        child.stdout?.destroy()
-        child.stderr?.destroy()
-        if (req.signal.aborted) {
-          reject(abortError())
-          return
-        }
-        const parsed = splitCwdMarker(stdout, opts.marker, opts.fallbackCwd)
-        const exitCode = timedOut ? 124 : (code ?? (signal ? 128 : 1))
-        resolvePromise({
-          stdout: parsed.stdout,
-          stderr,
-          exitCode,
-          cwd: parsed.cwd,
-        })
-      })
+      if (settled) return
+      exited = { code, signal }
+      clearKillTimers()
+      if (req.signal.aborted) finishRun()
+      else drain(1)
+    })
+    child.on('close', () => {
+      if (exited !== undefined) finishRun()
     })
   })
 }
