@@ -40,9 +40,10 @@ export async function listOwnedPendingAsks(
 ): Promise<unknown[]> {
   if (!store?.listPendingAsks) return []
   const own = await store.listPendingAsks(sessionId)
-  if (!store.listSessions) return own
+  const listSessions = store.listSessions?.bind(store)
+  if (!listSessions) return own
   const nested: unknown[] = []
-  for (const id of await listDescendantSessionIds(store, sessionId)) {
+  for (const id of await listDescendantSessionIds({ listSessions }, sessionId)) {
     nested.push(...(await store.listPendingAsks(id)))
   }
   return [...own, ...nested]
@@ -96,9 +97,9 @@ export type FollowupGate = 'run' | 'cancelled' | 'detached'
 
 /** Lets an interactive host render the follow-up turn, which runs inside the helper. */
 export type FollowupObserver = {
-  onStart?: (text: string) => void
-  onEvent?: (event: StreamEvent) => void
-  onEnd?: (end: RoundEnd) => void
+  onStart?: ((text: string) => void) | undefined
+  onEvent?: ((event: StreamEvent) => void) | undefined
+  onEnd?: ((end: RoundEnd) => void) | undefined
 }
 
 export async function maybeRunFollowup(opts: FollowupObserver & {
@@ -112,8 +113,8 @@ export async function maybeRunFollowup(opts: FollowupObserver & {
   }
   listPendingAsks: () => Promise<unknown[]>
   lastEnd: RoundEnd
-  chain?: boolean
-  shouldRun?: () => FollowupGate
+  chain?: boolean | undefined
+  shouldRun?: (() => FollowupGate) | undefined
 }): Promise<'ran' | 'cleared' | 'skipped'> {
   const gate = (): FollowupGate => opts.shouldRun?.() ?? 'run'
   if (opts.chain === true) return 'skipped'
@@ -172,8 +173,8 @@ export async function runFollowupAfterSubmit(opts: FollowupObserver & {
   }
   sessionId: string
   beforeLastEnd: RoundEnd | undefined
-  chain?: boolean
-  shouldRun?: () => FollowupGate
+  chain?: boolean | undefined
+  shouldRun?: (() => FollowupGate) | undefined
 }): Promise<'ran' | 'cleared' | 'skipped'> {
   const lastEnd = lastEndWrittenThisTurn(opts.beforeLastEnd, opts.engine.session.lastEnd)
   if (!lastEnd) return 'skipped'

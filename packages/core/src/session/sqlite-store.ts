@@ -370,7 +370,7 @@ function lockError(row: LockRow | null, now: number): SessionLockError {
   const holderName = row?.holder_name ?? undefined
   return new SessionLockError(
     sessionLockedMessage(holderName, row?.expires_at ?? now),
-    row ? { holderName, expiresAt: row.expires_at } : undefined,
+    row ? { ...(holderName !== undefined ? { holderName } : {}), expiresAt: row.expires_at } : undefined,
   )
 }
 

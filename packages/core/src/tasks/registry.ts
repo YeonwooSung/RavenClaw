@@ -89,7 +89,7 @@ export function createTaskRegistry(): TaskRegistry {
       task.status = exitCode === 0 ? 'completed' : 'failed'
       task.exitCode = exitCode
       task.endedAt = Date.now()
-      task.engine = undefined
+      delete task.engine
       return snapshotOf(task)
     },
 
@@ -104,7 +104,7 @@ export function createTaskRegistry(): TaskRegistry {
         }
         task.status = 'killed'
         task.endedAt = Date.now()
-        task.engine = undefined
+        delete task.engine
       }
       return snapshotOf(task)
     },

@@ -44,7 +44,7 @@ export function createHttpMcpTransport(opts: HttpMcpTransportOpts): McpTransport
   function startSseGet(): Promise<void> {
     if (sseReady) return sseReady
     sseAbort = new AbortController()
-    let resolveReady: () => void
+    let resolveReady: () => void = () => undefined
     sseReady = new Promise<void>((resolve) => {
       resolveReady = resolve
     })

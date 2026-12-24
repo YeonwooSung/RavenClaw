@@ -13,8 +13,7 @@ const MICROCOMPACT_TOOLS = new Set(['Read', 'Grep', 'Glob', 'Bash', 'Agent'])
 
 function textOf(msg: Message): string {
   return msg.blocks
-    .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
-    .map((block) => block.text)
+    .map((block) => (block.type === 'text' ? block.text : ''))
     .join('')
 }
 

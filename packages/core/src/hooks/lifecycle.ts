@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ravenclawHome } from '../home'
@@ -83,7 +83,7 @@ export function runHookCommand(
   payload: Record<string, unknown>,
   cwd: string,
 ): HookCommandResult | undefined {
-  let result: ReturnType<typeof spawnSync>
+  let result: SpawnSyncReturns<string>
   try {
     result = spawnSync(command, {
       input: JSON.stringify(payload),

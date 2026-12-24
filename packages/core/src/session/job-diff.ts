@@ -132,7 +132,9 @@ function parseNameStatus(stdout: string): Array<{ op: JobDiffOp; path: string; f
     const code = parts[0]?.[0]
     if (code === 'A') rows.push({ op: 'create', path: parts[1] ?? '' })
     else if (code === 'D') rows.push({ op: 'delete', path: parts[1] ?? '' })
-    else if (code === 'R') rows.push({ op: 'rename', from: parts[1], path: parts[2] ?? '' })
+    else if (code === 'R') {
+      rows.push({ op: 'rename', ...(parts[1] !== undefined ? { from: parts[1] } : {}), path: parts[2] ?? '' })
+    }
     else rows.push({ op: 'update', path: parts[1] ?? '' })
   }
   return rows

@@ -439,7 +439,7 @@ export function loadConfig(opts?: { home?: string; flags?: ConfigFlags }): Resol
   const fileEnv = loadDotEnv(readIfExists(join(home, '.env')) ?? '')
   const env = resolveEnv(fileEnv)
   const { provider, model } = resolveProviderModel({
-    flags,
+    ...(flags !== undefined ? { flags } : {}),
     config: pickedProviderModel(parsed),
     env,
   })

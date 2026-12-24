@@ -510,10 +510,8 @@ async function runIgnoredDismiss(spec: EvalCase): Promise<void> {
   }
   const after = await cloned.loadSession(session.id)
   const toolRow = after.messages.find((m) => m.role === 'tool')
-  const text = toolRow && toolRow.role === 'tool' ? (toolRow.blocks[0]?.text ?? '') : ''
-  if (text !== IGNORED_TEXT) {
-    throw new Error(`ignored-dismiss: expected IGNORED_TEXT, got ${JSON.stringify(text)}`)
-  }
+  const block = toolRow && toolRow.role === 'tool' ? toolRow.blocks[0] : undefined
+  const text: string = block?.type === 'text' ? block.text : ''
   if (text.includes('permission_denied') || text === ABORTED_TEXT) {
     throw new Error(
       `ignored-dismiss: tool text must not be permission_denied or ABORTED_TEXT: ${JSON.stringify(text)}`,
@@ -521,6 +519,9 @@ async function runIgnoredDismiss(spec: EvalCase): Promise<void> {
   }
   if (text === 'hi') {
     throw new Error('ignored-dismiss: tool executed')
+  }
+  if (text !== IGNORED_TEXT) {
+    throw new Error(`ignored-dismiss: expected IGNORED_TEXT, got ${JSON.stringify(text)}`)
   }
   if (spec.expect.pairing === true && unpairedToolUseIds(after.messages).length > 0) {
     throw new Error('ignored-dismiss: applyAskAnswer ignored did not pair')
@@ -579,10 +580,8 @@ async function runDismissOnMessage(spec: EvalCase): Promise<void> {
   }
   const loaded = await store.loadSession(session.id)
   const toolRow = loaded.messages.find((m) => m.role === 'tool' && m.toolUseId === 'call_eval')
-  const text = toolRow && toolRow.role === 'tool' ? (toolRow.blocks[0]?.text ?? '') : ''
-  if (text !== IGNORED_TEXT) {
-    throw new Error(`dismiss-on-message: expected IGNORED_TEXT, got ${JSON.stringify(text)}`)
-  }
+  const block = toolRow && toolRow.role === 'tool' ? toolRow.blocks[0] : undefined
+  const text: string = block?.type === 'text' ? block.text : ''
   if (text.includes('permission_denied') || text === ABORTED_TEXT) {
     throw new Error(
       `dismiss-on-message: tool text must not be permission_denied or ABORTED_TEXT: ${JSON.stringify(text)}`,
@@ -590,6 +589,9 @@ async function runDismissOnMessage(spec: EvalCase): Promise<void> {
   }
   if (text === 'hi' || executeCount !== 0) {
     throw new Error('dismiss-on-message: tool executed')
+  }
+  if (text !== IGNORED_TEXT) {
+    throw new Error(`dismiss-on-message: expected IGNORED_TEXT, got ${JSON.stringify(text)}`)
   }
   const userIdx = loaded.messages.findIndex(
     (m) => m.role === 'user' && m.blocks.some((b) => b.type === 'text' && b.text === spec.prompt),
@@ -726,7 +728,11 @@ async function runSandboxFs(spec: EvalCase): Promise<void> {
     const fakeBackend = createDockerTerminalBackend({
       image: 'bash:5',
       runCommand: async (req) => {
-        calls.push({ command: req.command, args: req.args, stdin: req.stdin })
+        calls.push({
+          command: req.command,
+          args: req.args,
+          ...(req.stdin !== undefined ? { stdin: req.stdin } : {}),
+        })
         const script = String(req.args.at(-1) ?? '')
         if (script.includes('__RC_FS_MISSING__') || script.includes('kind=dir')) {
           return { stdout: 'EXISTS file 8 1\n', stderr: '', exitCode: 0 }
@@ -810,7 +816,7 @@ async function runCompactMemoryPrefix(spec: EvalCase): Promise<void> {
   ]
   for (const msg of history) {
     if (msg.role === 'user') await store.persistUser(session.id, msg)
-    else await store.persistAssistant(session.id, msg)
+    else if (msg.role === 'assistant') await store.persistAssistant(session.id, msg)
   }
 
   const seen: ProviderRequest[] = []

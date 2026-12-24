@@ -81,7 +81,11 @@ export function createModelResolver(opts: ModelResolverOptions): ModelResolver {
     getModelProfile(
       id,
       profileOverridesFor(
-        { model: configuredModel, contextWindow: config.contextWindow, prices: config.prices },
+        {
+          model: configuredModel,
+          ...(config.contextWindow !== undefined ? { contextWindow: config.contextWindow } : {}),
+          ...(config.prices !== undefined ? { prices: config.prices } : {}),
+        },
         id,
       ),
     )

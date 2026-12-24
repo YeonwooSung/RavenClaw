@@ -44,7 +44,9 @@ function assertCompactSpliceInserted(inserted: Message[]): void {
 function lockError(row: MemoryLock | undefined, now: number): SessionLockError {
   return new SessionLockError(
     sessionLockedMessage(row?.holderName, row?.expiresAt ?? now),
-    row ? { holderName: row.holderName, expiresAt: row.expiresAt } : undefined,
+    row
+      ? { ...(row.holderName !== undefined ? { holderName: row.holderName } : {}), expiresAt: row.expiresAt }
+      : undefined,
   )
 }
 

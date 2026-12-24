@@ -285,11 +285,12 @@ async function runChild(
       ? Math.min(opts.childMaxRounds, definition.maxRounds)
       : (opts.childMaxRounds ?? definition.maxRounds ?? DEFAULT_CHILD_MAX_ROUNDS)
   const now = Date.now()
+  const specialistModel = ctx.turn.specialistModel ?? opts.specialistModel
   const childModel = resolveChildModel(
     {
       model: ctx.turn.model,
       funding: ctx.turn.funding,
-      specialistModel: ctx.turn.specialistModel ?? opts.specialistModel,
+      ...(specialistModel !== undefined ? { specialistModel } : {}),
     },
     definition,
   )
@@ -713,8 +714,8 @@ function bindChildTurnFields(
     projectCwd: string
     agentId: string
     agentDepth: number
-    skillAllowedTools?: string[]
-    unlockedToolNames?: string[]
+    skillAllowedTools: string[] | undefined
+    unlockedToolNames: string[] | undefined
   },
 ): Tool[] {
   const stamp = (turn: Turn) => {

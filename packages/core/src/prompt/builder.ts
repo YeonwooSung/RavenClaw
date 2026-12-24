@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from 'node:child_process'
 import type { PermissionMode, SystemPart } from '../types'
 import { discoverSkills } from '../tools/skill'
 import { loadCodingPosture } from './coding-posture'
@@ -142,11 +142,11 @@ function resolveGit(
 
 function tryGitSnapshot(cwd: string): { branch: string; head: string; dirty: boolean } | null {
   try {
-    const opts = {
+    const opts: ExecFileSyncOptionsWithStringEncoding = {
       cwd,
-      encoding: 'utf8' as const,
+      encoding: 'utf8',
       timeout: 2_000,
-      stdio: ['ignore', 'pipe', 'ignore'] as const,
+      stdio: ['ignore', 'pipe', 'ignore'],
     }
     const branch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], opts).trim()
     const head = execFileSync('git', ['rev-parse', 'HEAD'], opts).trim()

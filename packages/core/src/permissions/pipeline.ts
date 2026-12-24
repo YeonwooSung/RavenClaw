@@ -97,7 +97,7 @@ export async function decidePermission(opts: DecidePermissionOpts): Promise<Perm
     if (opts.name === 'Fetch') {
       return { behavior: 'deny', reason: 'mode', message: leftover.message }
     }
-    if (opts.tool.isReadOnly()) return { behavior: 'allow', reason: 'mode' }
+    if (opts.tool.isReadOnly(opts.input)) return { behavior: 'allow', reason: 'mode' }
     if (
       isAcceptEditsPromote(
         opts.name,

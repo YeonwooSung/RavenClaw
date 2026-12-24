@@ -24,8 +24,7 @@ export function isRestoredNotes(msg: Message): boolean {
 
 function textOf(msg: Message): string {
   return msg.blocks
-    .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
-    .map((block) => block.text)
+    .map((block) => (block.type === 'text' ? block.text : ''))
     .join('')
 }
 

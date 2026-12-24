@@ -103,7 +103,7 @@ function replaceCell(
   if (!cell) return { ok: false, message: 'no cells to replace' }
   cell.source = toSourceArray(edit.new_source)
   if (edit.cell_type !== undefined) cell.cell_type = edit.cell_type
-  return { ok: true, cellId: cell.id, index }
+  return { ok: true, ...(cell.id !== undefined ? { cellId: cell.id } : {}), index }
 }
 
 function insertCell(

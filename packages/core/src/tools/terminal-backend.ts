@@ -35,7 +35,7 @@ export interface TerminalRunRequest {
   env: NodeJS.ProcessEnv
   timeoutMs: number
   signal: AbortSignal
-  onOutput?: (text: string) => void
+  onOutput?: ((text: string) => void) | undefined
   stdin?: string | Uint8Array
 }
 
@@ -108,7 +108,10 @@ export function createTerminalBackend(
   opts?: { image?: string; extraArgs?: string[] },
 ): TerminalBackend {
   if (kind === 'docker' && opts?.image) {
-    return createDockerTerminalBackend({ image: opts.image, extraArgs: opts.extraArgs })
+    return createDockerTerminalBackend({
+      image: opts.image,
+      ...(opts.extraArgs !== undefined ? { extraArgs: opts.extraArgs } : {}),
+    })
   }
   return createLocalTerminalBackend()
 }
@@ -495,7 +498,7 @@ function splitCwdMarker(
 }
 
 function killTree(
-  child: { pid?: number; kill(signal?: NodeJS.Signals): boolean },
+  child: { pid?: number | undefined; kill(signal?: NodeJS.Signals): boolean },
   signal: NodeJS.Signals,
 ): void {
   const pid = child.pid

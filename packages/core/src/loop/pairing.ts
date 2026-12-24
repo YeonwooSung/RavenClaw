@@ -103,7 +103,7 @@ export function resolveToolAlias(
 ): string | undefined {
   const alias = TOOL_NAME_ALIASES[name]
   if (alias === undefined) return undefined
-  if (Array.isArray(registered) ? registered.includes(alias) : registered.has(alias)) return alias
+  if ('has' in registered ? registered.has(alias) : registered.includes(alias)) return alias
   return undefined
 }
 

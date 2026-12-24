@@ -63,7 +63,7 @@ export function workspaceFsFor(turn: { cwd: string }): WorkspaceFs {
 
 export function createWorkspaceFs(opts: {
   cwd: string
-  exec?: TerminalBackend
+  exec?: TerminalBackend | undefined
   signal?: AbortSignal
   externalFiles?: readonly ExternalFile[]
 }): WorkspaceFs {

@@ -242,7 +242,7 @@ function gitToplevel(cwd: string): string | undefined {
 
 function runGit(cwd: string, args: string[]): { ok: boolean; stdout: string } {
   try {
-    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+    const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' }
     delete env.GIT_DIR
     delete env.GIT_WORK_TREE
     delete env.GIT_INDEX_FILE

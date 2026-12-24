@@ -88,7 +88,7 @@ async function searchQuery(
   if (sessionId !== undefined && typeof resolved === 'string') return resolved
   const hits = runSearch(store, query, {
     limit: limit * 4,
-    sessionId: resolved && typeof resolved !== 'string' ? resolved.session.id : undefined,
+    ...(resolved && typeof resolved !== 'string' ? { sessionId: resolved.session.id } : {}),
   })
   const scoped = await scopeHits(store, hits, ctx)
   if (scoped.length === 0) return 'No matching session messages.'

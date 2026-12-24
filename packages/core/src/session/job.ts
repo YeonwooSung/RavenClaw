@@ -260,11 +260,11 @@ export function setJobAutoCommit(session: SessionRecord, on: boolean): void {
   session.jobAutoCommit = on
 }
 
-export function setSessionJobError(session: SessionRecord, notice: string): void {
+export function setSessionJobError(session: Pick<SessionRecord, 'jobError'>, notice: string): void {
   session.jobError = notice
 }
 
-export function clearSessionJobError(session: SessionRecord): void {
+export function clearSessionJobError(session: Pick<SessionRecord, 'jobError'>): void {
   delete session.jobError
 }
 

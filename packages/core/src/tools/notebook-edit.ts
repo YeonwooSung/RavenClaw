@@ -88,9 +88,9 @@ export function createNotebookEditTool(
 
       const mode = input.edit_mode ?? 'replace'
       const edited = applyNotebookEdit(parsed.value, {
-        cell_id: input.cell_id,
+        ...(input.cell_id !== undefined ? { cell_id: input.cell_id } : {}),
         new_source: input.new_source,
-        cell_type: input.cell_type,
+        ...(input.cell_type !== undefined ? { cell_type: input.cell_type } : {}),
         edit_mode: mode,
       })
       if (!edited.ok) return `NotebookEdit failed: ${edited.message}`

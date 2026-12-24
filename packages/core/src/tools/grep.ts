@@ -62,7 +62,7 @@ const HIT_FILES_NOTICE = `results truncated: showing the first ${WALK_MAX_FILES}
 let ripgrepCached: { path: string | undefined; found: boolean } | undefined
 
 export function isolatedSpawnEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' }
   delete env.GIT_DIR
   delete env.GIT_WORK_TREE
   delete env.GIT_INDEX_FILE
@@ -146,7 +146,7 @@ async function grepByDocker(
       cwd,
       searchRoot,
       pattern: input.pattern,
-      fileFilter,
+      ...(fileFilter !== undefined ? { fileFilter } : {}),
       ignoreDirNames: DEFAULT_IGNORE_DIR_NAMES,
       maxVisited,
       maxDepth: WALK_MAX_DEPTH,

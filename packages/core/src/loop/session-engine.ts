@@ -415,7 +415,8 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
     session.updatedAt = next.updatedAt
     session.compactGeneration = next.compactGeneration
     session.usage = next.usage
-    session.todos = next.todos
+    if (next.todos !== undefined) session.todos = next.todos
+    else delete session.todos
     delete session.title
     delete session.followup
     delete session.lastEnd
@@ -638,7 +639,8 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
     answer: PendingAskAnswer,
   ): Promise<'matched' | 'unmatched'> {
     const existing = applyFlights.get(callId)
-    const task = (async () => {
+    let task: Promise<'matched' | 'unmatched'> | undefined
+    task = (async () => {
       try {
         if (existing) {
           try {
@@ -1232,7 +1234,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         }
         if (
           shouldStartBackgroundReview({
-            enabled: opts.backgroundReview,
+            ...(opts.backgroundReview !== undefined ? { enabled: opts.backgroundReview } : {}),
             reason: end.reason,
             funding: session.funding,
             permissionMode: session.permissionMode,

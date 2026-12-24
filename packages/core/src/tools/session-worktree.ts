@@ -61,10 +61,11 @@ export function enterSessionWorktree(
 ): { ok: boolean; cwd: string; job?: SessionJob; error?: string } {
   const existing = getSessionWorktree(sessionId)
   if (existing) {
+    const job = jobFromSessionWorktree(existing)
     return {
       ok: false,
       cwd: existing.worktreePath,
-      job: jobFromSessionWorktree(existing),
+      ...(job !== undefined ? { job } : {}),
       error: 'session already has a worktree',
     }
   }
@@ -100,7 +101,8 @@ export function enterSessionWorktree(
   }
   sessions.set(sessionId, row)
   saveSidecar(sessionId, row)
-  return { ok: true, cwd: worktreePath, job: jobFromSessionWorktree(row) }
+  const job = jobFromSessionWorktree(row)
+  return { ok: true, cwd: worktreePath, ...(job !== undefined ? { job } : {}) }
 }
 
 export function exitSessionWorktree(

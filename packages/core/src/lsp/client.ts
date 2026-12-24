@@ -352,7 +352,7 @@ function startSession(
     )
   }
 
-  let buffer = Buffer.alloc(0)
+  let buffer: Buffer = Buffer.alloc(0)
   let skipRemaining = 0
   const session: LspSession = {
     key,

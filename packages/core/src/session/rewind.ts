@@ -1,7 +1,7 @@
 import { startsUserTurn } from '../loop/repair'
 import { getSessionWorktree, runGit } from '../tools/session-worktree'
 import { projectSessionTodos } from '../tools/todo'
-import type { JobCheckpoint, Message, SessionRecord, SessionStore } from '../types'
+import type { JobCheckpoint, Message, SessionJob, SessionRecord, SessionStore } from '../types'
 import { formatUndoNotice, type FileHistory, type UndoResult } from './file-history'
 import { clearSessionJobError, setSessionJobError } from './job'
 import { saveUncommitted } from './save-uncommitted'
@@ -180,10 +180,11 @@ export async function rewindToCheckpoint(opts: {
 
   // A generation names one boundary, so every rewind takes the next one.
   const generation = opts.session.compactGeneration + 1
+  const pendingJob: SessionJob = { ...job, pendingResetSha: sha }
   const nextSession: SessionRecord = {
     ...opts.session,
     ...(droppedIds.length > 0 ? { compactGeneration: generation } : {}),
-    job: { ...job, pendingResetSha: sha },
+    job: pendingJob,
     updatedAt: Date.now(),
   }
   try {
@@ -196,7 +197,7 @@ export async function rewindToCheckpoint(opts: {
   } catch {
     return { ok: false, notice: `rewind persist failed${savedNotice(saved)}`, messages: opts.messages }
   }
-  opts.session.job = nextSession.job
+  opts.session.job = pendingJob
   opts.session.compactGeneration = nextSession.compactGeneration
   opts.session.updatedAt = nextSession.updatedAt
 
@@ -214,7 +215,7 @@ export async function rewindToCheckpoint(opts: {
     return { ok: false, notice: `${notice}${savedNotice(saved)}`, messages: next }
   }
 
-  const nextJob = { ...opts.session.job }
+  const nextJob = { ...pendingJob }
   delete nextJob.pendingResetSha
   opts.session.job = nextJob
   opts.session.todos = checkpoint

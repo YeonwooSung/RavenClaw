@@ -92,8 +92,7 @@ export function isStaleSinceRead(turn: Turn, resolved: string, candidate: string
 
 function textOf(msg: Message): string {
   return msg.blocks
-    .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
-    .map((block) => block.text)
+    .map((block) => (block.type === 'text' ? block.text : ''))
     .join('')
 }
 

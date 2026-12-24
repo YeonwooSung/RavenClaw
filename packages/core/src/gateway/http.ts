@@ -55,14 +55,14 @@ export function parseResolveBody(
   const callId = rec.callId.trim()
   if (callId === '') return { ok: false, error: 'callId is required' }
   const hasAllow = rec.allow !== undefined
-  const hasAnswer = rec.answer !== undefined
+  const fromAnswer = rec.answer
   if (hasAllow && typeof rec.allow !== 'boolean') {
     return { ok: false, error: 'allow must be a boolean' }
   }
-  if (hasAnswer && !isPendingAskAnswer(rec.answer)) {
+  if (fromAnswer !== undefined && !isPendingAskAnswer(fromAnswer)) {
     return { ok: false, error: 'answer must be allow, deny, allow_always, or ignored' }
   }
-  if (!hasAllow && !hasAnswer) {
+  if (!hasAllow && fromAnswer === undefined) {
     return { ok: false, error: 'allow or answer is required' }
   }
   const fromAllow: PendingAskAnswer | undefined = hasAllow
@@ -70,7 +70,6 @@ export function parseResolveBody(
       ? 'allow'
       : 'deny'
     : undefined
-  const fromAnswer = hasAnswer ? rec.answer : undefined
   if (fromAllow !== undefined && fromAnswer !== undefined && fromAllow !== fromAnswer) {
     return { ok: false, error: 'allow and answer disagree' }
   }
