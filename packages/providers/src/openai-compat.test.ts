@@ -148,13 +148,13 @@ describe('OpenAICompatProvider', () => {
     const payload = JSON.parse(String(call?.init?.body)) as {
       model: string
       stream: boolean
-      max_tokens: number
+      max_completion_tokens: number
       messages: Array<Record<string, unknown>>
       tools: unknown[]
     }
     expect(payload.stream).toBe(true)
     expect(payload.model).toBe('openai/gpt-4o')
-    expect(payload.max_tokens).toBe(128)
+    expect(payload.max_completion_tokens).toBe(128)
     expect(payload.messages[0]).toEqual({ role: 'system', content: 'ALPHABETAGAMMA' })
     expect(payload.messages[1]).toEqual({ role: 'user', content: 'hello' })
     expect(payload.messages[2]).toEqual({

@@ -710,7 +710,7 @@ File history copies pre-images under `$RAVENCLAW_HOME/file-history/<sessionId>/0
 | `openai_responses` | `OpenAIResponsesProvider` | OpenAI Responses | used internally / tests |
 | `included` | `createIncludedGatewayProvider` | `included.gatewayUrl` | `RAVENCLAW_INCLUDED_TOKEN` |
 
-`TokenUsage.input` leaves out cached tokens on every provider, so the prompt size is `input + cacheRead + cacheWrite` (`promptTokens`). Chat Completions requests send `stream_options: { include_usage: true }`. If a server rejects that field with 400 or 422, the request is sent once more without it, and the provider instance stops sending it.
+`TokenUsage.input` leaves out cached tokens on every provider, so the prompt size is `input + cacheRead + cacheWrite` (`promptTokens`). Chat Completions requests send `stream_options: { include_usage: true }`. If a server rejects that field with 400 or 422, the request is sent once more without it, and the provider instance stops sending it. The output limit goes out as `max_completion_tokens` to `api.openai.com` and as `max_tokens` to other servers. A 400 or 422 that names the field is retried once with the other name, which the instance keeps if the retry succeeds.
 
 Model ids are **opaque pass-through**. RavenClaw does not rewrite them to a remote catalog and does not fetch vendor `/models` at runtime.
 

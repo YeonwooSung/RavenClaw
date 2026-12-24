@@ -218,6 +218,73 @@ describe('servers that reject stream_options', () => {
   })
 })
 
+describe('the name of the output limit', () => {
+  const other = (baseUrl = 'https://llm.example/v1') => new OpenAICompatProvider({ apiKey: 'k', baseUrl })
+  const names = (payloads: Payload[]) =>
+    payloads.map((p) => ['max_tokens', 'max_completion_tokens', 'stream_options'].filter((name) => name in p).join(' '))
+  const unsupported = rejected("Unsupported parameter: 'max_completion_tokens' is not supported with this model.")
+
+  test('OpenAI gets max_completion_tokens, other servers get max_tokens', async () => {
+    const payloads = serve(ok)
+    await collect(chat())
+    await collect(other())
+    await collect(other('https://api.openai.com.example/v1'))
+    expect(names(payloads)).toEqual([
+      'max_completion_tokens stream_options', 'max_tokens stream_options', 'max_tokens stream_options',
+    ])
+    expect(payloads[0]?.max_completion_tokens).toBe(128)
+    expect(payloads[1]?.max_tokens).toBe(128)
+  })
+
+  test('one retry with the other name, remembered for the provider instance', async () => {
+    const payloads = serve(
+      rejected("Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."),
+      ok,
+    )
+    const provider = other()
+    await collect(provider)
+    await collect(provider)
+    expect(names(payloads)).toEqual([
+      'max_tokens stream_options', 'max_completion_tokens stream_options', 'max_completion_tokens stream_options',
+    ])
+
+    const openai = serve(unsupported, ok)
+    await collect(chat())
+    expect(names(openai)).toEqual(['max_completion_tokens stream_options', 'max_tokens stream_options'])
+  })
+
+  test('it is remembered only after the retry succeeds', async () => {
+    const payloads = serve(rejected('max_tokens is not supported'), rejected('busy', 503), ok)
+    const provider = other()
+    expect(await failure(provider)).toMatchObject({ status: 503 })
+    await collect(provider)
+    expect(names(payloads)).toEqual([
+      'max_tokens stream_options', 'max_completion_tokens stream_options', 'max_tokens stream_options',
+    ])
+  })
+
+  test('a server that refuses both names is asked twice, and the first error is reported', async () => {
+    const payloads = serve(
+      rejected('max_tokens is too large: 128. The context length is 100 tokens'),
+      rejected('unknown field max_completion_tokens'),
+    )
+    expect(String(await failure(other()))).toContain('context length')
+    expect(payloads).toHaveLength(2)
+  })
+
+  test('works together with the retry without stream_options, in either order', async () => {
+    const limit = rejected('max_tokens is not supported')
+    for (const replies of [[limit, rejected()], [rejected(), limit]]) {
+      const payloads = serve(...replies, ok)
+      const provider = other()
+      await collect(provider)
+      await collect(provider)
+      expect(payloads).toHaveLength(4)
+      expect(names(payloads).slice(2)).toEqual(['max_completion_tokens', 'max_completion_tokens'])
+    }
+  })
+})
+
 describe('session on a chat completions server', () => {
   const big = 'x'.repeat(24_000)
   const readBig: Tool<object, string> = {

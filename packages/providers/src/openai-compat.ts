@@ -39,11 +39,14 @@ export class OpenAICompatProvider implements Provider {
   private readonly defaultModel?: string
   /** Set when the server rejected `stream_options`. */
   private omitStreamOptions = false
+  /** OpenAI replaced `max_tokens`, and its reasoning models reject it. Many other servers know only the old name. */
+  private limitField: LimitField
 
   constructor(opts: OpenAICompatProviderOptions) {
     this.id = opts.id ?? 'openai_compat'
     this.apiKey = opts.apiKey
     this.baseUrl = (opts.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '')
+    this.limitField = isOpenAIHost(this.baseUrl) ? 'max_completion_tokens' : 'max_tokens'
     if (opts.defaultModel !== undefined) this.defaultModel = opts.defaultModel
   }
 
@@ -57,12 +60,11 @@ export class OpenAICompatProvider implements Provider {
     const payload: Record<string, unknown> = {
       model,
       messages: buildOpenAIMessages(req.system, req.messages, includeThinking),
-      max_tokens: req.maxTokens,
       stream: true,
     }
     if (req.tools.length > 0) payload.tools = req.tools.map(toOpenAITool)
 
-    const response = await this.request(payload, signal)
+    const response = await this.request(payload, req.maxTokens, signal)
     if (!response.ok) await throwForHttpError(response)
     if (!response.body) throw streamDroppedError(0)
 
@@ -117,15 +119,39 @@ export class OpenAICompatProvider implements Provider {
     yield { type: 'stop', reason: stopReason }
   }
 
-  /** Asks for usage, and asks again without it when the server does not know `stream_options`. */
-  private async request(payload: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
-    if (this.omitStreamOptions) return this.post(payload, signal)
-    const response = await this.post({ ...payload, stream_options: { include_usage: true } }, signal)
-    if (!(await rejectsStreamOptions(response))) return response
-    const retried = await this.post(payload, signal)
-    // Only a success shows that the field was the problem. An error can also quote the request.
-    if (retried.ok) this.omitStreamOptions = true
-    return retried
+  /**
+   * Asks for usage and sets the output limit. When the server rejects `stream_options` or the name of the limit,
+   * asks again without the first or with the other name, once for each.
+   */
+  private async request(payload: Record<string, unknown>, maxTokens: number, signal: AbortSignal): Promise<Response> {
+    let omitStreamOptions = this.omitStreamOptions
+    let limitField = this.limitField
+    /** The answer to the first name of the limit, once the other one is tried. */
+    let firstRefusal: Response | undefined
+    while (true) {
+      const response = await this.post({
+        ...payload,
+        [limitField]: maxTokens,
+        ...(omitStreamOptions ? {} : { stream_options: { include_usage: true } }),
+      }, signal)
+      if (response.ok) {
+        // Only a success shows that a field was the problem. An error can also quote the request.
+        this.omitStreamOptions = omitStreamOptions
+        this.limitField = limitField
+        return response
+      }
+      const refusal = await fieldRefusal(response)
+      if (!omitStreamOptions && refusal.includes('stream_options')) {
+        omitStreamOptions = true
+      } else if (refusal.includes(limitField)) {
+        // With both names refused, the name was not the problem and the first answer says what is.
+        if (firstRefusal) return firstRefusal
+        firstRefusal = response
+        limitField = limitField === 'max_tokens' ? 'max_completion_tokens' : 'max_tokens'
+      } else {
+        return response
+      }
+    }
   }
 
   private post(payload: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
@@ -176,12 +202,22 @@ interface ToolSlots {
   inDelta: Set<PendingToolCall>
 }
 
-async function rejectsStreamOptions(response: Response): Promise<boolean> {
+type LimitField = 'max_tokens' | 'max_completion_tokens'
+
+function isOpenAIHost(baseUrl: string): boolean {
+  try {
+    return new URL(baseUrl).host === 'api.openai.com'
+  } catch {
+    return false
+  }
+}
+
+/** The body of an answer that can mean an unknown field, else ''. */
+async function fieldRefusal(response: Response): Promise<string> {
   // Some servers send 422 for an unknown field.
-  if (response.status !== 400 && response.status !== 422) return false
+  if (response.status !== 400 && response.status !== 422) return ''
   // A copy, since the caller reads the body for its error message.
-  const body = await response.clone().text().catch(() => '')
-  return body.includes('stream_options')
+  return response.clone().text().catch(() => '')
 }
 
 function orcaAttributionHeaders(id: string, baseUrl: string): Record<string, string> {
