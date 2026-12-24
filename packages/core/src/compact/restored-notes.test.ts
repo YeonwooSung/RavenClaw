@@ -328,7 +328,7 @@ for (const [name, open] of stores) {
       execute: async () => 'echoed',
     }
 
-    async function setup(protect: number, onRequest?: (n: number, engine: SessionEngine) => ProviderChunk[] | undefined) {
+    async function setup(protect: number, onRequest?: (n: number, engine: SessionEngine) => Iterable<ProviderChunk> | undefined) {
       const store = open()
       const session = sessionOf()
       await store.createSession(session)
@@ -378,6 +378,18 @@ for (const [name, open] of stores) {
       expect(noteCount(await t.stored())).toBe(1)
       expect(t.requests.at(-1)?.messages[0]?.role).toBe('user')
       expect(t.requests.at(-1)?.messages.at(-1)?.role).toBe('user')
+    })
+
+    test('/compact does nothing after a cancelled first turn whose reply was not stored', async () => {
+      const t = await setup(1, (n, engine) => (n > 1 ? undefined : (function* (): Generator<ProviderChunk> {
+        yield { type: 'text_delta', text: 'partial' }
+        engine.abort('cancel')
+      })()))
+      expect((await run(t.engine, '1')).end).toEqual({ reason: 'cancelled' })
+      expect(lines(await t.stored())).toEqual(['user: 1'])
+      await t.engine.compactNow()
+      expect(t.engine.session.compactGeneration).toBe(0)
+      expect((await run(t.engine, '2')).end).toEqual({ reason: 'completed' })
     })
 
     test('/compact during a turn runs after it and the turn completes', async () => {

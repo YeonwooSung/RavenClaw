@@ -337,7 +337,7 @@ export async function selectCompactSpan(opts: {
     const next = rows.findIndex((msg, at) => at >= start && canStart(msg))
     const previous = rows.slice(0, start).findLastIndex(canStart)
     if (next >= 0) start = next
-    else if (previous > 0) start = previous
+    else if (previous >= 0) start = previous
   }
   const tail = rows.slice(start)
   const boundary = tail[0] ? opts.messages.indexOf(tail[0]) : opts.messages.length
