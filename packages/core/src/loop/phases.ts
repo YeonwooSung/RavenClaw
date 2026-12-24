@@ -646,14 +646,13 @@ export async function* runToolRound(
       break
     }
 
-    const signal =
-      batch.length > 1
-        ? mergeAbortSignals(state.turn.abort.signal, BATCH_TIMEOUT_MS)
-        : state.turn.abort.signal
+    const limited = batch.length > 1 ? mergeAbortSignals(state.turn.abort.signal, BATCH_TIMEOUT_MS) : undefined
+    const signal = limited?.signal ?? state.turn.abort.signal
     const live = createLiveEvents()
     const work = Promise.all(
       batch.map((call) => executeOneCall(state, call, box, serializedAsk, signal, live.emit)),
     )
+    if (limited) void work.then(limited.release, limited.release)
     yield* live.drain(work.then(() => undefined))
     const settled = await work
     for (const item of settled) {
@@ -868,21 +867,19 @@ function steerPreview(text: string): string {
 
 const BATCH_TIMEOUT_MS = 300_000
 
-function mergeAbortSignals(parent: AbortSignal, timeoutMs: number): AbortSignal {
+/** `release` stops the timer, which would otherwise keep the process alive. */
+function mergeAbortSignals(parent: AbortSignal, timeoutMs: number): { signal: AbortSignal; release: () => void } {
   const extra = new AbortController()
   const timer = setTimeout(() => extra.abort(), timeoutMs)
   const onParent = () => extra.abort()
+  const release = () => {
+    clearTimeout(timer)
+    parent.removeEventListener('abort', onParent)
+  }
+  extra.signal.addEventListener('abort', release, { once: true })
   if (parent.aborted) extra.abort()
   else parent.addEventListener('abort', onParent, { once: true })
-  extra.signal.addEventListener(
-    'abort',
-    () => {
-      clearTimeout(timer)
-      parent.removeEventListener('abort', onParent)
-    },
-    { once: true },
-  )
-  return extra.signal
+  return { signal: extra.signal, release }
 }
 
 type SerializedAsk = <T>(fn: () => Promise<T>) => Promise<T>

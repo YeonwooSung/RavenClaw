@@ -1,5 +1,5 @@
 import { Verification } from './verification'
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -489,6 +489,53 @@ describe('persistResultsWithRetry', () => {
     expect(tools[0]?.id).toBe('tr1')
     expect(tools[0] && tools[0].role === 'tool' ? tools[0].ok : undefined).toBe(true)
     expect(await store.listPendingAsks('s1')).toHaveLength(1)
+  })
+})
+
+describe('the time limit of a parallel batch', () => {
+  const batch = (tool: Tool) => state({
+    tools: [tool],
+    pendingToolCalls: [{ id: 'c1', name: 'Echo', input: {} }, { id: 'c2', name: 'Echo', input: {} }],
+    lastHadToolUse: true,
+  })
+
+  test('its timer is cleared when the batch is done', async () => {
+    const open = new Set<unknown>()
+    const realSet = globalThis.setTimeout
+    const realClear = globalThis.clearTimeout
+    const set = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number) => {
+      const timer = realSet(run, ms)
+      if (ms === 300_000) open.add(timer)
+      return timer
+    }) as typeof setTimeout)
+    const clear = spyOn(globalThis, 'clearTimeout').mockImplementation(((timer?: ReturnType<typeof setTimeout>) => {
+      open.delete(timer)
+      realClear(timer)
+    }) as typeof clearTimeout)
+    try {
+      let during = 0
+      await drainToolRound(batch({ ...echo(), async execute() { during = open.size; return 'ok' } }))
+      expect(during).toBe(1)
+      expect(open.size).toBe(0)
+    } finally {
+      for (const timer of open) realClear(timer as ReturnType<typeof setTimeout>)
+      set.mockRestore()
+      clear.mockRestore()
+    }
+  })
+
+  test('an abort of the turn still reaches the tools', async () => {
+    const current: LoopState = batch({
+      ...echo(),
+      async execute(_input, ctx) {
+        current.turn.abort.abort()
+        ctx.signal.throwIfAborted()
+        return 'ran on'
+      },
+    })
+    await drainToolRound(current)
+    expect(current.toolResults.map((row) => row.ok)).toEqual([false, false])
+    expect(JSON.stringify(current.toolResults)).not.toContain('ran on')
   })
 })
 
