@@ -41,7 +41,7 @@ jobs:
         with:
           bun-version: 1.3.14
       - run: bun install --frozen-lockfile
-      - run: bun test packages/cli/src/interactive-terminal.test.ts packages/cli/src/workspace-panels.test.ts
+      - run: bun test packages/cli/src/interactive-terminal.test.ts packages/cli/src/workspace-panels.test.ts packages/cli/src/terminal-layout.test.ts
 
   statechart:
     runs-on: ubuntu-latest

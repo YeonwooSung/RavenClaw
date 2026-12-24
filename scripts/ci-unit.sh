@@ -7,12 +7,23 @@ trap 'rm -rf "$test_home"' EXIT
 export HOME="$test_home"
 export RAVENCLAW_HOME="$test_home/.ravenclaw"
 
-bun test packages/core
-bun test packages/cli
-bun test packages/providers
-bun test packages/ads
-bun test packages/sdk
-bun test packages/acp
-bun test packages/tui-opentui
-bun test packages/durable
-bun test scripts/benchmark.test.ts
+# Every group runs even if an earlier one failed.
+failed=''
+for group in \
+  packages/core \
+  packages/cli \
+  packages/providers \
+  packages/ads \
+  packages/sdk \
+  packages/acp \
+  packages/tui-opentui \
+  packages/durable \
+  scripts/benchmark.test.ts
+do
+  bun test "$group" || failed="$failed $group"
+done
+
+if [ -n "$failed" ]; then
+  echo "Failed test groups:$failed" >&2
+  exit 1
+fi
