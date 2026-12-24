@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "allowImportingTsExtensions": true,
+    "types": ["bun"]
+  },
+  "include": ["packages/*/src", "scripts"],
+  "exclude": ["**/node_modules", "packages/core/src/skills/builtin", "**/*.test.ts", "**/*.test.tsx"]
+}

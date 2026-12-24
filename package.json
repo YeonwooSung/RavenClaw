@@ -8,11 +8,14 @@
   ],
   "devDependencies": {
     "@modelcontextprotocol/sdk": "1.32.3",
-    "fast-check": "4.5.3"
+    "@types/bun": "1.5.0",
+    "fast-check": "4.5.3",
+    "typescript": "7.1.2"
   },
   "scripts": {
     "test": "bash scripts/ci-unit.sh",
     "test:ci": "bash scripts/ci-unit.sh",
+    "typecheck": "tsc -p tsconfig.json",
     "test:statechart": "npm --prefix packages/core/src/skills/builtin/cursor-pack/catalog/statechart/scripts test",
     "raven": "bun packages/cli/src/index.ts",
     "smoke": "bun packages/cli/src/index.ts smoke"
