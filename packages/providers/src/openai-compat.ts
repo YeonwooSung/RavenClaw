@@ -315,10 +315,7 @@ function accumulateOpenAITool(calls: PendingToolCalls, slots: ToolSlots, part: O
     }
     byId.set(part.id, call)
   }
-  if (name) {
-    // Before the arguments, a name can come whole again, growing, or in pieces.
-    call.name = name.startsWith(call.name) ? name : call.name + name
-  }
+  if (name) call.name = name
   if (typeof args === 'string') call.append(args)
   else call.replace(argumentText(args) ?? '')
 }
@@ -326,17 +323,13 @@ function accumulateOpenAITool(calls: PendingToolCalls, slots: ToolSlots, part: O
 /** The call that the index or the id points to. Without either, the last one. */
 function findOpenAITool(slots: ToolSlots, part: OpenAIToolDelta): PendingToolCall | undefined {
   const { byIndex, byId, ids, last } = slots
-  if (typeof part.index === 'number') {
-    const call = byIndex.get(part.index)
-    if (!call || !part.id || ids.get(call) === part.id) return call
-    const known = byId.get(part.id)
-    if (known) return known
-    // Some servers send index 0 for every call. A new call has a name; without one only the id has changed.
-    return ids.has(call) && part.function?.name ? undefined : call
-  }
-  // Some servers send no index.
-  if (part.id) return byId.get(part.id) ?? (last && !ids.has(last) ? last : undefined)
-  return last
+  const call = typeof part.index === 'number' ? byIndex.get(part.index) : last
+  if (!call || !part.id || ids.get(call) === part.id) return call
+  const known = byId.get(part.id)
+  if (known) return known
+  // Some servers send index 0 for every call, or send the id late. A new id with a name is a new call.
+  if (part.function?.name && call.name !== '') return undefined
+  return typeof part.index === 'number' || !ids.has(call) ? call : undefined
 }
 
 /** A named delta can start another call where the index and the id do not say so. */
@@ -347,12 +340,10 @@ function startsNewCall(
   name: string,
   args: string,
 ): boolean {
-  const renamed = call.name !== '' && call.name !== name
-  // A call must never run with arguments that came under another name.
-  if (renamed && call.hasArguments) return true
-  const identified = slots.ids.has(call) && (typeof part.index === 'number' || Boolean(part.id))
-  if (identified) return false
-  return renamed || (call.name !== '' && slots.inDelta.has(call)) || call.isPast(args)
+  // A name may grow until the arguments start. Any other change is another call, which must not get these arguments.
+  if (call.name !== '' && name !== call.name) return call.hasArguments || !name.startsWith(call.name)
+  if (slots.ids.has(call) && (typeof part.index === 'number' || part.id)) return false
+  return slots.inDelta.has(call) || call.isPast(args)
 }
 
 function mapOpenAIUsage(usage: Record<string, unknown>): TokenUsage {

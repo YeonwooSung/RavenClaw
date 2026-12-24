@@ -397,14 +397,15 @@ describe('Chat Completions never runs a call with the arguments of another', () 
     'after an empty delta': (n) => ['', `{"n":${n}}`],
     'an object': (n) => [{ n }],
   }
+  const firsts = ['full', 'empty'] as const
   const shapes = Object.keys(indexes).flatMap((index) =>
-    Object.keys(ids).flatMap((id) => Object.keys(argKinds).map((args) => [index, id, args] as const)))
+    Object.keys(ids).flatMap((id) => Object.keys(argKinds).flatMap((args) => firsts.map((first) => [index, id, args, first] as const))))
 
-  test.each(shapes)('two calls with %s, %s, arguments %s', async (indexKey, idKey, argKey) => {
+  test.each(shapes)('two calls with %s, %s, arguments %s, %s first call', async (indexKey, idKey, argKey, firstKind) => {
     for (const names of [['A', 'B'], ['A', 'AB'], ['A', 'A']]) {
       for (const repeatName of [false, true]) {
         const parts = [0, 1].map((k) =>
-          (argKinds[argKey]?.(k + 1) ?? []).map((args, at) => {
+          (k === 0 && firstKind === 'empty' ? [''] : (argKinds[argKey]?.(k + 1) ?? [])).map((args, at) => {
             const index = indexes[indexKey]?.[k]
             const id = ids[idKey]?.[k]
             return {
@@ -416,45 +417,62 @@ describe('Chat Completions never runs a call with the arguments of another', () 
         const [first = [], second = []] = parts
         const streams = [[...first, ...second].map((part) => delta(part))]
         // One delta can list both calls when each is sent in one piece.
-        if (first.length === 1) streams.push([delta(...first, ...second)])
+        if (first.length === 1 && second.length === 1) streams.push([delta(...first, ...second)])
         for (const events of streams) {
           const calls = toolCalls(await stream(events))
           const seen = JSON.stringify({ events, calls })
           expect(new Set(calls.map((c) => c.id)).size, seen).toBe(calls.length)
-          if (names[0] !== names[1]) {
+          const a = firstKind === 'empty' ? {} : { n: 1 }
+          const grows = firstKind === 'empty' && names[1] === 'AB'
+          if (grows) {
+            // `A` then `AB` can be one growing name. The call that has arguments keeps its own name.
+            expect(calls.at(-1), seen).toMatchObject({ name: 'AB', input: { n: 2 } })
+            expect(calls.slice(0, -1).every((c) => c.name === 'A' && c.input !== null), seen).toBe(true)
+          } else if (names[0] !== names[1]) {
             // Different names are always enough to tell the calls apart.
-            expect(calls.map((c) => [c.name, c.input]), seen).toEqual([[names[0], { n: 1 }], [names[1], { n: 2 }]])
+            expect(calls.map((c) => [c.name, c.input]), seen).toEqual([[names[0], a], [names[1], { n: 2 }]])
           } else {
             const inputs = calls.filter((c) => !c.parseError).map((c) => JSON.stringify(c.input))
-            expect(inputs.every((i) => i === '{"n":1}' || i === '{"n":2}'), seen).toBe(true)
+            expect(inputs.every((i) => i === JSON.stringify(a) || i === '{"n":2}'), seen).toBe(true)
           }
         }
       }
     }
   })
 
-  test('an empty call is kept when the next name has no id either', async () => {
-    for (const index of [{ index: 0 }, {}]) {
+  const forms = [{ index: 0 }, {}].flatMap((index) =>
+    [[{}, {}], [{ id: 'a' }, {}], [{ id: 'a' }, { id: 'a' }]].map(([first, later]) => [index, first, later] as const))
+
+  test.each(forms)('an empty call stays apart from the next name: %j %j %j', async (index, first, later) => {
+    for (const [one, two] of [['ListDir', 'Read'], ['Web', 'Fetch'], ['functions.Read', 'Read']]) {
       const calls = toolCalls(await stream([
-        delta({ ...index, function: { name: 'ListDir', arguments: '' } }),
-        delta({ ...index, function: { name: 'Read', arguments: '{"n":2}' } }),
+        delta({ ...index, ...first, function: { name: one, arguments: '' } }),
+        delta({ ...index, ...later, function: { name: two, arguments: '{"n":2}' } }),
       ]))
-      expect(calls.map((c) => [c.name, c.input])).toEqual([['ListDir', {}], ['Read', { n: 2 }]])
+      expect(calls.map((c) => [c.name, c.input])).toEqual([[one, {}], [two, { n: 2 }]])
+      expect(calls[0]?.id).not.toBe(calls[1]?.id)
     }
   })
 
-  test.each([
-    ['in pieces', ['Re', 'ad']],
-    ['growing', ['Re', 'Read']],
-    ['repeated', ['Read', 'Read']],
-  ])('a name sent %s before the arguments is one name', async (_how, names) => {
-    for (const id of [{}, { id: 'a' }]) {
+  test.each(forms)('a name that grows or repeats before the arguments is one call: %j %j %j', async (index, first, later) => {
+    for (const names of [['Re', 'Read'], ['Read', 'Read'], ['Read', ''], ['Read', null]]) {
       const calls = toolCalls(await stream([
-        delta({ index: 0, id: 'a', function: { name: names[0], arguments: '' } }),
-        delta({ index: 0, ...id, function: { name: names[1], arguments: '' } }),
-        delta({ index: 0, ...id, function: { arguments: '{"n":1}' } }),
+        delta({ ...index, ...first, function: { name: names[0], arguments: '' } }),
+        delta({ ...index, ...later, function: { name: names[1], arguments: '' } }),
+        delta({ ...index, ...later, function: { arguments: '{"n":1}' } }),
       ]))
-      expect(calls).toEqual([{ type: 'tool_call', id: 'a', name: 'Read', input: { n: 1 } }])
+      expect(calls.map((c) => [c.name, c.input])).toEqual([['Read', { n: 1 }]])
+    }
+  })
+
+  test('a named delta with a new id starts a new call, even with the same name', async () => {
+    for (const index of [{ index: 0 }, {}]) {
+      const calls = toolCalls(await stream([
+        delta({ ...index, function: { name: 'ListDir', arguments: '' } }),
+        delta({ ...index, id: 'b', function: { name: 'ListDir', arguments: '{"n":2}' } }),
+      ]))
+      expect(calls.map((c) => c.input)).toEqual([{}, { n: 2 }])
+      expect(calls[1]?.id).toBe('b')
     }
   })
 })
