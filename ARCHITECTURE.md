@@ -320,7 +320,7 @@ Default `maxRounds` is 80 (`defaultConfig`). Child agents run for `min(childMaxR
 
 ### `maybeCompact`
 
-Policy in `packages/core/src/compact/policy.ts`. Cheap first: `applyToolResultBudget` (Bash results over 100k chars become a preview) then `microcompact` (clears old Read/Grep/Glob/Bash/Agent results outside the protected tail). If still over threshold and LLM summarize is on, `compactSummary` + `runAutocompact`. Compaction off, failed three times in a row or unable to shrink the transcript + hard limit → `context_full`. Reactive compact also runs from `streamModel` on 413 / "prompt too long".
+Policy in `packages/core/src/compact/policy.ts`. Cheap first: `applyToolResultBudget` (Bash results over 100k chars become a preview) then `microcompact` (clears old Read/Grep/Glob/Bash/Agent results outside the protected tail). If still over threshold and LLM summarize is on, `compactSummary` + `runAutocompact`. Compaction off or unable to shrink the transcript + hard limit → `context_full`. Reactive compact also runs from `streamModel` on 413 / "prompt too long".
 
 ### `assembleRequest`
 
@@ -654,7 +654,7 @@ Disabled list: `$RAVENCLAW_HOME/skills-disabled.json` (`packages/core/src/skills
 
 The soft threshold is `contextWindow - reserveOutputTokens - autoCompactBuffer`, but at least half of `contextWindow - reserveOutputTokens` (that floor never exceeds the hard limit). It is compared with the last reported usage and with the estimate, whichever is larger. A server that reports no usage is judged on the estimate alone. After a compaction, only usage reported since then counts. Below the hard limit including reserved output, wait for new messages worth 20% of the soft threshold (at least 1,024 estimated tokens). Each request can still recover once from a provider context overflow.
 
-A compaction that does not make the transcript smaller counts toward `maxConsecutiveFailures`. When compaction is off, has failed that many times, or cannot make the transcript smaller, the turn ends with `context_full` at the hard limit. Usage reported since the last compaction decides whether the limit is reached; the estimate decides only when there is none. Below the limit the request is sent.
+A compaction that does not make the transcript smaller counts toward `maxConsecutiveFailures`. After that many failures in a row, compaction stops until the hard limit is reached, where it is tried once more. When compaction is off or cannot make the transcript smaller, the turn ends with `context_full` at the hard limit. Usage reported since the last compaction decides whether the limit is reached; the estimate decides only when there is none. Below the limit the request is sent.
 
 `mechanicalSummary` lists user text clips and tool names + path/command/pattern. `compactSummary` asks the provider for a factual span summary (1024 max tokens). `runAutocompact` writes a compact boundary, inactivates old message rows (`active=0`), and inserts the summary as a user row, followed by a short assistant row when the kept tail starts with a user row (`buildPostCompactMessages` in `repair.ts`).
 

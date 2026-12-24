@@ -285,10 +285,12 @@ export async function* maybeCompact(
   state: LoopState,
 ): AsyncGenerator<StreamEvent, PhaseResult> {
   const decision = compactDecision(state)
-  if (!state.compact.enabled || state.compactFailures >= state.compact.maxConsecutiveFailures) {
-    if (decision === 'context_full') {
-      return { action: 'return', end: { reason: 'context_full' } }
-    }
+  const maxFailures = state.compact.maxConsecutiveFailures
+  if (!state.compact.enabled && decision === 'context_full') {
+    return { action: 'return', end: { reason: 'context_full' } }
+  }
+  if (!state.compact.enabled || (state.compactFailures >= maxFailures && decision !== 'context_full')) {
+    state.compactFailures = Math.min(state.compactFailures, maxFailures)
     return { action: 'continue' }
   }
 
@@ -298,10 +300,7 @@ export async function* maybeCompact(
   forgetReadsNotInTail(state.turn, state.turn.messages)
 
   const afterCheap = compactDecision(state)
-  if (afterCheap === 'context_full') {
-    return { action: 'return', end: { reason: 'context_full' } }
-  }
-  if (afterCheap !== 'compact') return { action: 'continue' }
+  if (afterCheap === 'skip') return { action: 'continue' }
 
   const before = estimateTokens(state.turn.messages)
   const anchor = freshAnchor(state)
@@ -314,6 +313,10 @@ export async function* maybeCompact(
       : anchor >= limit && before >= original
     return full ? { action: 'return', end: { reason: 'context_full' } } : { action: 'continue' }
   }
+
+  // At the hard limit one more compaction is tried after the maximum, since the earlier ones may have had little to
+  // cut. A count above the maximum means that this was done. A round under the limit allows it again.
+  if (state.compactFailures > maxFailures) return withoutReduction()
 
   const tail = selectProtectedTail(state.turn.messages, state.compact.protectLastMessages)
   const cut = state.turn.messages.length - tail.length

@@ -426,6 +426,56 @@ describe('maybeCompact', () => {
     expect(result).toEqual({ action: 'continue' })
   })
 
+  test('after the failure limit, each time at the hard limit gets one more compaction', async () => {
+    const state = await makeState({
+      messages: [user('u0', 'old', 1), asstText('a0', 'ok', 2), user('u1', 'go', 3)],
+      compact: compact({ llmSummarize: true }),
+      compactFailures: 3,
+      persist: false,
+    })
+    state.store.spliceCompactPath = async () => {}
+    let summaries = 0
+    let useful = false
+    state.provider = {
+      ...dummyProvider(),
+      async *stream() {
+        summaries += 1
+        yield { type: 'text_delta', text: useful ? 'short' : 'x'.repeat(60_000 * summaries) }
+      },
+    }
+    // The cheap steps clear a Read result and leave a Fetch result.
+    let n = 0
+    const round = async (name: string, input: number) => {
+      const id = `r${++n}`
+      state.turn.messages.push(
+        { id: `a-${id}`, role: 'assistant', blocks: [{ type: 'tool_use', id, name, input: {} }], createdAt: 10 + n, usage: usageOf(input) },
+        { id: `t-${id}`, role: 'tool', toolUseId: id, ok: true, blocks: [{ type: 'text', text: 'y'.repeat(16_000) }], createdAt: 10 + n },
+        asstText(`b-${id}`, 'ok', 10 + n, usageOf(input)),
+        user(`u-${id}`, 'go', 10 + n),
+      )
+      const { result } = await drain(state)
+      return [summaries, result.action]
+    }
+    expect(await round('Read', 29_500)).toEqual([1, 'continue'])
+    // Still at the limit: no second summary, and the turn goes on only while the cheap steps help.
+    expect(await round('Read', 29_500)).toEqual([1, 'continue'])
+    expect(await round('Fetch', 29_500)).toEqual([1, 'return'])
+    // Back under the limit, and then at it again.
+    expect(await round('Fetch', 10_000)).toEqual([1, 'continue'])
+    expect(await round('Fetch', 29_500)).toEqual([2, 'return'])
+    expect(await round('Fetch', 10_000)).toEqual([2, 'continue'])
+    useful = true
+    expect(await round('Fetch', 29_500)).toEqual([3, 'continue'])
+    expect(state.compactFailures).toBe(0)
+  })
+
+  test('with compaction off, a prompt at the hard limit ends the turn at once', async () => {
+    const messages = [user('u0', over, 1), asstText('a0', 'ok', 2), user('u1', 'go', 3), asstText('a1', 'ok', 4, usageOf(29_000))]
+    const state = await makeState({ messages, compact: compact({ enabled: false }) })
+    expect(await drain(state)).toEqual({ events: [], result: { action: 'return', end: { reason: 'context_full' } } })
+    expect(state.turn.messages).toEqual(messages)
+  })
+
   test('with compaction off, a low measured prompt outweighs a high estimate', async () => {
     const messages = [user('u0', over, 1), asstText('a0', 'ok', 2, usageOf(10_000)), user('u1', 'go', 3)]
     const state = await makeState({ messages, compact: compact({ enabled: false }) })

@@ -249,7 +249,7 @@ describe('session on a chat completions server', () => {
       session, store, provider: chat(), tools: [tool],
       model: getModelProfile('m', { contextWindow: 32_000, prices: { input: 10, output: 20, cacheRead: 1 } }),
       compact: { ...defaultCompactPolicy(), protectLastMessages: 2, ...over },
-      maxRounds: 40,
+      maxRounds: 60,
       askUser: async () => 'deny',
     })
     const events: StreamEvent[] = []
@@ -275,25 +275,37 @@ describe('session on a chat completions server', () => {
 
   describe('measured prompts that fit, with an estimate over the limit', () => {
     // Two large results stay in the protected tail while the todo note outgrows each small round.
-    const tool: Tool = {
+    const toolWith = (later: number): Tool => ({
       ...readBig,
       parse: (value: unknown) => ({ ok: true, value }),
-      execute: async (input: unknown) => 'x'.repeat([8, 9].includes((input as { n: number }).n) ? 62_000 : 40),
-    }
+      execute: async (input: unknown) => {
+        const { n } = input as { n: number }
+        return 'x'.repeat(n === 8 || n === 9 ? 62_000 : n > 12 ? later : 40)
+      },
+    })
+    const tool = toolWith(40)
     const todos = Array.from({ length: 8 }, (_, i) => ({
       id: String(i), status: 'pending' as const, text: `step ${i} implement and verify the thing ${'y'.repeat(40)}`,
     }))
     const measured = (payload: Payload) => ({
       usage: { prompt_tokens: Math.round(JSON.stringify(payload.messages).length / 6), completion_tokens: 20 },
     })
-    const rounds = Array.from({ length: 25 }, (_, i) => (payload: Payload) => call(i + 1, measured(payload))())
+    const rounds = Array.from({ length: 40 }, (_, i) => (payload: Payload) => call(i + 1, measured(payload))())
 
     test('the turn completes', async () => {
-      const payloads = serve(...rounds, ok)
+      const payloads = serve(...rounds.slice(0, 25), ok)
       const { end, events } = await run({ protectLastMessages: 20 }, tool, { todos })
       expect(end).toEqual({ reason: 'completed' })
       expect(payloads).toHaveLength(26)
       expect(events.filter((e) => e.type === 'compact').length).toBeLessThanOrEqual(6)
+    })
+
+    test('a compaction that works at the limit is still made after earlier useless ones', async () => {
+      for (const later of [3_000, 6_000, 9_000]) {
+        const payloads = serve(...rounds, ok)
+        const { end } = await run({ protectLastMessages: 20 }, toolWith(later), { todos })
+        expect([later, end, payloads.length]).toEqual([later, { reason: 'completed' }, 41])
+      }
     })
 
     test('a real overflow later still ends it', async () => {
