@@ -556,9 +556,9 @@ TUI 트랜스크립트 창은 `TRANSCRIPT_WINDOW = 200`이다. compact의 `prote
 
 라운드 전 `maybeCompact`는 먼저 tool-result budget과 microcompact(`Read`/`Grep`/`Glob`/`Bash`/`Agent` 결과를 stub)를 한다. 그래도 임계를 넘으면 중간을 요약하고 `runAutocompact`가 옛 메시지를 `active=0`으로 내린다. 요약은 user 행으로 맨 앞에 들어가고, 남긴 꼬리가 user 행으로 시작하면 짧은 assistant 행이 뒤따른다. `/compact`는 `compactNow`로 같은 경로를 탄다. `liveTurn !== null`이면 한 슬롯 플래그만 세우고, `liveTurn`이 null이 된 뒤에 돌린다 (라이브 transcript를 splice하지 않음).
 
-압축 기준은 마지막으로 보고된 사용량과 추정치 중 큰 값과 비교한다. 서버가 사용량을 보고하지 않으면 추정치만으로 판단한다. hard limit에 이르렀을 때 compact가 꺼져 있거나, 연속 실패 한도에 도달했거나, 사용량 보고 없이 대화를 더 줄일 수 없으면 턴이 `context_full`로 끝난다.
+압축 기준은 `contextWindow - reserveOutputTokens - autoCompactBuffer`이고, 최소한 `contextWindow - reserveOutputTokens`의 절반이다(이 하한은 hard limit을 넘지 않는다). 이 기준을 마지막으로 보고된 사용량과 추정치 중 큰 값과 비교한다. 서버가 사용량을 보고하지 않으면 추정치만으로 판단한다. compact가 꺼져 있거나, 연속 실패 한도에 도달했거나, 대화를 더 줄일 수 없을 때 hard limit에 이르면 턴이 `context_full`로 끝난다. 한도 도달 여부는 마지막 압축 이후 보고된 사용량으로 판단하고, 그런 보고가 없을 때만 추정치로 판단한다. 한도 아래면 요청을 보낸다.
 
-같은 턴에서 압축 후에는 새 메시지를 기준으로 사용량을 판단한다. 한도에 근접하지 않았다면 새 메시지가 압축 기준의 20%(최소 1,024 추정 토큰)까지 쌓이기를 기다린다. 모델이 413을 반환하면 자동 압축 여부와 무관하게 해당 요청에서 한 번 압축 후 재시도한다.
+압축 후에는 그 뒤에 보고된 사용량만 센다. 한도에 근접하지 않았다면 새 메시지가 압축 기준의 20%(최소 1,024 추정 토큰)까지 쌓이기를 기다린다. 모델이 413을 반환하면 자동 압축 여부와 무관하게 해당 요청에서 한 번 압축 후 재시도한다.
 
 ---
 

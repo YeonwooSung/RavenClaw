@@ -238,14 +238,16 @@ export async function prepareContext(state: LoopState): Promise<PhaseResult> {
   return { action: 'continue' }
 }
 
-function lastAnchoredTokens(messages: Message[]): number | undefined {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i]
-    if (msg?.role === 'assistant' && msg.usage) {
-      return promptTokens(msg.usage) + msg.usage.output
-    }
-  }
-  return undefined
+/** The last reported size. Usage from before a compaction measured another transcript and does not count. */
+function freshAnchor(state: LoopState): number | undefined {
+  const messages = state.turn.messages
+  const boundary = compactBoundary(state)
+  const at = messages.findLastIndex((msg) => msg.role === 'assistant' && msg.usage !== undefined)
+  const msg = messages[at]
+  if (at <= boundary || msg?.role !== 'assistant' || !msg.usage) return undefined
+  // A compaction between turns leaves no boundary here, only a summary that is newer than the rows after it.
+  if (boundary < 0 && messages.slice(0, at).some((row) => row.createdAt > msg.createdAt)) return undefined
+  return promptTokens(msg.usage) + msg.usage.output
 }
 
 function compactBoundary(state: LoopState): number {
@@ -257,8 +259,7 @@ function compactDecision(state: LoopState): 'skip' | 'compact' | 'context_full' 
   const messages = state.turn.messages
   const boundary = compactBoundary(state)
   const fresh = messages.slice(boundary + 1)
-  // Usage on the retained tail measured the request BEFORE compression.
-  const anchoredTokens = lastAnchoredTokens(fresh)
+  const anchoredTokens = freshAnchor(state)
   const estimatedTokens = estimateTokens(messages)
   if (boundary >= 0 && state.compact.enabled) {
     const growth = Math.max(1024, Math.floor(compactThreshold(state.model, state.compact) / 5))
@@ -291,6 +292,7 @@ export async function* maybeCompact(
     return { action: 'continue' }
   }
 
+  const original = estimateTokens(state.turn.messages)
   state.turn.messages = applyToolResultBudget(state.turn.messages)
   state.turn.messages = microcompact(state.turn.messages, state.compact.protectLastMessages)
   forgetReadsNotInTail(state.turn, state.turn.messages)
@@ -302,14 +304,16 @@ export async function* maybeCompact(
   if (afterCheap !== 'compact') return { action: 'continue' }
 
   const before = estimateTokens(state.turn.messages)
-  // With usage the provider has measured the transcript, so it decides whether the request still fits.
-  const unmeasured = lastAnchoredTokens(state.turn.messages.slice(compactBoundary(state) + 1)) === undefined
-  // Called when compaction cannot make the transcript smaller.
-  const withoutReduction = (): PhaseResult =>
-    estimateTokens(state.turn.messages) >= hardLimit(state.model, state.compact) &&
-    (unmeasured || state.compactFailures >= state.compact.maxConsecutiveFailures)
-      ? { action: 'return', end: { reason: 'context_full' } }
-      : { action: 'continue' }
+  const anchor = freshAnchor(state)
+  // Called when compaction cannot make the transcript smaller. A reported size decides before the estimate does,
+  // but it no longer holds when the cheap steps above have cleared something.
+  const withoutReduction = (): PhaseResult => {
+    const limit = hardLimit(state.model, state.compact)
+    const full = anchor === undefined
+      ? estimateTokens(state.turn.messages) >= limit
+      : anchor >= limit && before >= original
+    return full ? { action: 'return', end: { reason: 'context_full' } } : { action: 'continue' }
+  }
 
   const tail = selectProtectedTail(state.turn.messages, state.compact.protectLastMessages)
   const cut = state.turn.messages.length - tail.length

@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { reserveOutputTokens } from '../cost/models'
 import type { CompactPolicy, ModelProfile } from '../types'
 import {
   COMPACTION_PROMPT_TOKENS,
@@ -55,6 +56,19 @@ describe('compactThreshold / hardLimit', () => {
   test('hard limit is window minus blockingBufferWhenManual', () => {
     expect(hardLimit(model(), compact())).toBe(197_000)
   })
+
+  test('small windows get half the usable window, larger ones the plain formula', () => {
+    const at = (contextWindow: number) => {
+      const profile = model({ contextWindow, reserveOutputTokens: reserveOutputTokens(contextWindow) })
+      return compactThreshold(profile, compact())
+    }
+    expect([8_000, 16_000].map(at)).toEqual([3_600, 7_200])
+    for (const window of [32_000, 128_000, 1_000_000]) {
+      expect(at(window)).toBe(window - reserveOutputTokens(window) - 13_000)
+    }
+    // Half of a 4k window would be over its hard limit.
+    expect(at(4_000)).toBe(1_000)
+  })
 })
 
 describe('shouldAutocompact', () => {
@@ -96,6 +110,22 @@ describe('shouldAutocompact', () => {
         consecutiveFailures: 0,
       }),
     ).toBe('context_full')
+  })
+
+  test('compaction off or exhausted: a measured prompt decides, not the estimate', () => {
+    const decide = (enabled: boolean, anchoredTokens: number, estimatedTokens: number) =>
+      shouldAutocompact({
+        enabled,
+        anchoredTokens,
+        estimatedTokens,
+        model: model(),
+        compact: compact({ enabled }),
+        consecutiveFailures: enabled ? 3 : 0,
+      })
+    for (const enabled of [true, false]) {
+      expect(decide(enabled, 196_999, 300_000)).toBe('skip')
+      expect(decide(enabled, 197_000, 10)).toBe('context_full')
+    }
   })
 
   test('compact off + under hard limit → skip', () => {

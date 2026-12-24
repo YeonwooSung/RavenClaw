@@ -123,8 +123,8 @@ export class OpenAICompatProvider implements Provider {
     const response = await this.post({ ...payload, stream_options: { include_usage: true } }, signal)
     if (!(await rejectsStreamOptions(response))) return response
     const retried = await this.post(payload, signal)
-    // The same kind of error again means that the first one only quoted the request.
-    if (!isInvalidRequest(retried)) this.omitStreamOptions = true
+    // Only a success shows that the field was the problem. An error can also quote the request.
+    if (retried.ok) this.omitStreamOptions = true
     return retried
   }
 
@@ -176,13 +176,9 @@ interface ToolSlots {
   inDelta: Set<PendingToolCall>
 }
 
-/** Validation errors. Some servers send 422 for an unknown field. */
-function isInvalidRequest(response: Response): boolean {
-  return response.status === 400 || response.status === 422
-}
-
 async function rejectsStreamOptions(response: Response): Promise<boolean> {
-  if (!isInvalidRequest(response)) return false
+  // Some servers send 422 for an unknown field.
+  if (response.status !== 400 && response.status !== 422) return false
   // A copy, since the caller reads the body for its error message.
   const body = await response.clone().text().catch(() => '')
   return body.includes('stream_options')

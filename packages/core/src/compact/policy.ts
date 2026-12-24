@@ -22,7 +22,10 @@ export function defaultCompactPolicy(): CompactPolicy {
 export const COMPACTION_PROMPT_TOKENS = 1024
 
 export function compactThreshold(model: ModelProfile, compact: CompactPolicy): number {
-  return model.contextWindow - model.reserveOutputTokens - compact.autoCompactBuffer
+  const usable = model.contextWindow - model.reserveOutputTokens
+  // The buffer takes most of a small window, and every short chat would be over the rest.
+  const floor = Math.min(Math.floor(usable / 2), hardLimit(model, compact))
+  return Math.max(usable - compact.autoCompactBuffer, floor)
 }
 
 export function hardLimit(model: ModelProfile, compact: CompactPolicy): number {
@@ -31,6 +34,7 @@ export function hardLimit(model: ModelProfile, compact: CompactPolicy): number {
 
 export function shouldAutocompact(opts: {
   enabled: boolean
+  /** The prompt size last reported by the provider, if it still describes this transcript. */
   anchoredTokens?: number
   estimatedTokens: number
   model: ModelProfile
@@ -44,7 +48,7 @@ export function shouldAutocompact(opts: {
     !opts.enabled || opts.consecutiveFailures >= opts.compact.maxConsecutiveFailures
 
   if (broken) {
-    return opts.estimatedTokens >= hardLimit(opts.model, opts.compact) ? 'context_full' : 'skip'
+    return (opts.anchoredTokens ?? opts.estimatedTokens) >= hardLimit(opts.model, opts.compact) ? 'context_full' : 'skip'
   }
 
   if (opts.forceReactive) return 'compact'

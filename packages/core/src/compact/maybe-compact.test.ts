@@ -201,7 +201,7 @@ describe('maybeCompact', () => {
       asstText('a0', 'old reply', 2),
       user('u1', 'recent', 3),
       asstText('a1', 'recent reply', 4, {
-        input: 200,
+        input: 150,
         output: 20,
         cacheRead: 10,
         cacheWrite: 0,
@@ -209,7 +209,7 @@ describe('maybeCompact', () => {
     ]
     const state = await makeState({
       messages,
-      compact: compact({ autoCompactBuffer: 13 }),
+      compact: compact({ autoCompactBuffer: 13, blockingBufferWhenManual: 10 }),
       model: model({ contextWindow: 200, reserveOutputTokens: 20 }),
     })
     const { events, result } = await drain(state)
@@ -268,7 +268,7 @@ describe('maybeCompact', () => {
     const messages = [
       user('u0', 'old', 1),
       asstText('a0', 'old reply', 2, {
-        input: 200,
+        input: 150,
         output: 20,
         cacheRead: 10,
         cacheWrite: 0,
@@ -390,7 +390,77 @@ describe('maybeCompact', () => {
       results.push([events.length, result.action])
       state.turn.messages.push(asstText(`new${i}`, 'ok', 5 + i, usage))
     }
-    expect(results).toEqual([[1, 'continue'], [1, 'continue'], [1, 'return'], [0, 'return']])
+    expect(results).toEqual([[1, 'continue'], [1, 'continue'], [1, 'continue'], [0, 'continue']])
+  })
+
+  const usageOf = (input: number) => ({ input, output: 0, cacheRead: 0, cacheWrite: 0 })
+
+  test('a prompt measured at the hard limit ends the turn when it cannot shrink', async () => {
+    const run = async (input: number) => {
+      const state = await makeState({
+        messages: [user('u0', 'old', 1), asstText('a0', 'ok', 2), user('u1', 'go', 3), asstText('a1', 'ok', 4, usageOf(input))],
+      })
+      return (await drain(state)).result
+    }
+    expect(await run(29_000)).toEqual({ action: 'return', end: { reason: 'context_full' } })
+    expect(await run(28_999)).toEqual({ action: 'continue' })
+    const uncut = await makeState({ messages: [user('u0', 'go', 1), asstText('a0', 'ok', 2, usageOf(29_000))] })
+    expect((await drain(uncut)).result).toEqual({ action: 'return', end: { reason: 'context_full' } })
+  })
+
+  test('clearing old tool output counts as a reduction of a measured prompt', async () => {
+    const state = await makeState({
+      messages: [
+        user('u0', 'o', 1),
+        { id: 'a0', role: 'assistant', blocks: [{ type: 'tool_use', id: 'r', name: 'Read', input: {} }], createdAt: 2 },
+        { id: 't0', role: 'tool', toolUseId: 'r', ok: true, blocks: [{ type: 'text', text: over }], createdAt: 3 },
+        user('u1', 'go', 4),
+        asstText('a1', 'ok', 5, usageOf(29_500)),
+      ],
+      persist: false,
+    })
+    state.store.spliceCompactPath = async () => {}
+    state.todos = [{ id: '1', text: 'x'.repeat(400), status: 'pending' }]
+    const { events, result } = await drain(state)
+    expect(events).toHaveLength(1)
+    expect(result).toEqual({ action: 'continue' })
+  })
+
+  test('with compaction off, a low measured prompt outweighs a high estimate', async () => {
+    const messages = [user('u0', over, 1), asstText('a0', 'ok', 2, usageOf(10_000)), user('u1', 'go', 3)]
+    const state = await makeState({ messages, compact: compact({ enabled: false }) })
+    expect(await drain(state)).toEqual({ events: [], result: { action: 'continue' } })
+  })
+
+  test('usage from before a compaction in an earlier turn is not a measurement', async () => {
+    // The summary row was written after the reply that it stands in front of.
+    const messages = [user('s', 'summary', 9), asstText('stub', '(continuing)', 9), user('u0', 'old', 1),
+      asstText('a0', 'ok', 2, usageOf(40_000)), user('u1', 'go', 10)]
+    for (const enabled of [true, false]) {
+      const state = await makeState({ messages: [...messages], compact: compact({ enabled }) })
+      expect(await drain(state)).toEqual({ events: [], result: { action: 'continue' } })
+    }
+  })
+
+  test('an overflow after the failure limit gets one recovery and then ends the turn', async () => {
+    const state = await makeState({
+      messages: [user('u0', 'old', 1), asstText('a0', 'ok', 2), user('u1', over, 3), asstText('a1', 'ok', 4, usageOf(20_000))],
+      compactFailures: 3,
+    })
+    expect(await drain(state)).toEqual({ events: [], result: { action: 'continue' } })
+    let attempts = 0
+    state.provider = {
+      ...dummyProvider(),
+      async *stream() {
+        attempts += 1
+        throw Object.assign(new Error('context length exceeded'), { retryable: false, status: 400 })
+      },
+    }
+    const gen = streamModel(state, assembleRequest(state))
+    let next = await gen.next()
+    while (!next.done) next = await gen.next()
+    expect(next.value).toEqual({ action: 'return', end: { reason: 'context_full' } })
+    expect(attempts).toBe(2)
   })
 
   test('compact leaves MEMORY system snapshot untouched', async () => {
@@ -403,7 +473,7 @@ describe('maybeCompact', () => {
       asstText('a0', 'old reply', 2),
       user('u1', 'recent', 3),
       asstText('a1', 'recent reply', 4, {
-        input: 200,
+        input: 150,
         output: 20,
         cacheRead: 10,
         cacheWrite: 0,
@@ -412,7 +482,7 @@ describe('maybeCompact', () => {
     const state = await makeState({
       system: [memoryPart],
       messages,
-      compact: compact({ autoCompactBuffer: 13 }),
+      compact: compact({ autoCompactBuffer: 13, blockingBufferWhenManual: 10 }),
       model: model({ contextWindow: 200, reserveOutputTokens: 20 }),
     })
     const before = JSON.stringify(state.system)
@@ -448,7 +518,7 @@ describe('maybeCompact', () => {
       },
       user('u1', 'recent', 4),
       asstText('a1', 'recent reply', 5, {
-        input: 200,
+        input: 150,
         output: 20,
         cacheRead: 10,
         cacheWrite: 0,
@@ -456,7 +526,7 @@ describe('maybeCompact', () => {
     ]
     const state = await makeState({
       messages,
-      compact: compact({ autoCompactBuffer: 13, protectLastMessages: 2 }),
+      compact: compact({ autoCompactBuffer: 13, blockingBufferWhenManual: 10, protectLastMessages: 2 }),
       model: model({ contextWindow: 200, reserveOutputTokens: 20 }),
       persist: false,
     })

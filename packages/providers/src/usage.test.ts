@@ -190,6 +190,16 @@ describe('servers that reject stream_options', () => {
     expect(payloads.map((p) => 'stream_options' in p)).toEqual([true, false, true])
   })
 
+  test('it is remembered only after the retry succeeds', async () => {
+    for (const status of [429, 503, 401]) {
+      const payloads = serve(rejected(), rejected('busy', status), ok)
+      const provider = chat()
+      expect(await failure(provider)).toMatchObject({ status })
+      await collect(provider)
+      expect(payloads.map((p) => 'stream_options' in p)).toEqual([true, false, true])
+    }
+  })
+
   test('a stream that breaks after output is not sent again', async () => {
     const payloads = serve(() => {
       let sent = false
@@ -228,18 +238,18 @@ describe('session on a chat completions server', () => {
       '[DONE]',
     )
 
-  async function run(over: Partial<CompactPolicy> = {}) {
+  async function run(over: Partial<CompactPolicy> = {}, tool = readBig, extra: Partial<SessionRecord> = {}) {
     const store = createMemoryStore()
     const session: SessionRecord = {
       id: crypto.randomUUID(), createdAt: 1, updatedAt: 1, cwd: import.meta.dir, model: 'm', permissionMode: 'default',
-      compactGeneration: 0, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, funding: 'byok',
+      compactGeneration: 0, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, funding: 'byok', ...extra,
     }
     await store.createSession(session)
     const engine = await createSessionEngine({
-      session, store, provider: chat(), tools: [readBig],
+      session, store, provider: chat(), tools: [tool],
       model: getModelProfile('m', { contextWindow: 32_000, prices: { input: 10, output: 20, cacheRead: 1 } }),
       compact: { ...defaultCompactPolicy(), protectLastMessages: 2, ...over },
-      maxRounds: 12,
+      maxRounds: 40,
       askUser: async () => 'deny',
     })
     const events: StreamEvent[] = []
@@ -261,6 +271,38 @@ describe('session on a chat completions server', () => {
     expect(compactions).toBeLessThan(6)
     expect(payloads).toHaveLength(7)
     for (const payload of payloads) expect(JSON.stringify(payload.messages).length).toBeLessThan(4 * 29_000)
+  })
+
+  describe('measured prompts that fit, with an estimate over the limit', () => {
+    // Two large results stay in the protected tail while the todo note outgrows each small round.
+    const tool: Tool = {
+      ...readBig,
+      parse: (value: unknown) => ({ ok: true, value }),
+      execute: async (input: unknown) => 'x'.repeat([8, 9].includes((input as { n: number }).n) ? 62_000 : 40),
+    }
+    const todos = Array.from({ length: 8 }, (_, i) => ({
+      id: String(i), status: 'pending' as const, text: `step ${i} implement and verify the thing ${'y'.repeat(40)}`,
+    }))
+    const measured = (payload: Payload) => ({
+      usage: { prompt_tokens: Math.round(JSON.stringify(payload.messages).length / 6), completion_tokens: 20 },
+    })
+    const rounds = Array.from({ length: 25 }, (_, i) => (payload: Payload) => call(i + 1, measured(payload))())
+
+    test('the turn completes', async () => {
+      const payloads = serve(...rounds, ok)
+      const { end, events } = await run({ protectLastMessages: 20 }, tool, { todos })
+      expect(end).toEqual({ reason: 'completed' })
+      expect(payloads).toHaveLength(26)
+      expect(events.filter((e) => e.type === 'compact').length).toBeLessThanOrEqual(6)
+    })
+
+    test('a real overflow later still ends it', async () => {
+      const overflow = rejected("This model's maximum context length is 32000 tokens. However, your messages resulted in 40000 tokens.")
+      const payloads = serve(...rounds.slice(0, 15), overflow)
+      const { end } = await run({ protectLastMessages: 20 }, tool, { todos })
+      expect(end).toEqual({ reason: 'context_full' })
+      expect(payloads).toHaveLength(17)
+    })
   })
 
   test('a mostly cached prompt is measured and charged once', async () => {
