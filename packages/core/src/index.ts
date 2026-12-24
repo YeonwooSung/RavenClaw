@@ -49,6 +49,7 @@ export { markReadPath } from './tools/read-files'
 export { openResearchStore, RESEARCH_RETENTION_MS, type ResearchStore } from './research/store'
 export type { ResearchReport, ResearchTurnObserver } from './research/types'
 export { openRavenclawLog, wrapSessionEngineLog, RAVENCLAW_LOG_MAX_BYTES } from './log'
+export { delegateSessionEngine } from './session/delegate'
 export type { RavenclawLog, RavenclawLogEvent, WrapSessionEngineLogOpts } from './log'
 export {
   DEFAULT_SYNTAX_THEME,

@@ -15,6 +15,7 @@ import {
   shouldAdvanceLoop,
   maybePruneSkillsOnIdle,
   runFollowupAfterSubmit,
+  type RoundEnd,
   createSecondAbortGate,
   formatKilledBackgroundNotice,
   type ConfigFlags,
@@ -200,33 +201,42 @@ export async function runOpenTuiApp(
     view.append(`you  ${text}`)
     flush()
     let advanceLoop = false
-    let followupRan = false
+    // A resume can replace `current` while this turn is running.
+    const { engine, store } = current
+    const showEnd = (end: RoundEnd) => {
+      view.apply({ type: 'round_end', end })
+      flush()
+      advanceLoop = shouldAdvanceLoop(end.reason)
+    }
     try {
       const payload = collectUserImages(expanded.text, current.cwd, readClipboardImage)
       const queued =
         typeof payload === 'string'
           ? { text: payload, turnPolicy: 'queue' as const }
           : { ...payload, turnPolicy: 'queue' as const }
-      const beforeLastEnd = current.engine.session.lastEnd
-      const gen = current.engine.submitMessage(queued)
+      const beforeLastEnd = engine.session.lastEnd
+      const gen = engine.submitMessage(queued)
       while (true) {
         const next = await gen.next()
         if (next.done) {
-          view.apply({ type: 'round_end', end: next.value })
-          flush()
-          advanceLoop = shouldAdvanceLoop(next.value.reason)
+          showEnd(next.value)
           if (
-            typeof current.engine.getFollowup === 'function' &&
-            typeof current.engine.clearFollowup === 'function' &&
-            typeof current.engine.liveTurnId === 'function'
+            typeof engine.getFollowup === 'function' &&
+            typeof engine.clearFollowup === 'function' &&
+            typeof engine.liveTurnId === 'function'
           ) {
-            const flag = await runFollowupAfterSubmit({
-              engine: current.engine,
-              store: current.store,
-              sessionId: current.engine.session.id,
+            await runFollowupAfterSubmit({
+              engine,
+              store,
+              sessionId: engine.session.id,
               beforeLastEnd,
+              onStart: (followup) => {
+                view.append(`you  ${followup}`)
+                flush()
+              },
+              onEvent: renderEvent,
+              onEnd: showEnd,
             })
-            followupRan = flag === 'ran'
           }
           break
         }
@@ -241,7 +251,7 @@ export async function runOpenTuiApp(
       turnBusy = false
       const leftover = current.engine.drainSteering()
       if (leftover.length > 0) void runTurn(leftover.join('\n'))
-      else if (!followupRan) {
+      else {
         const queued = dequeue(queue)
         if (queued !== undefined) void runTurn(queued)
         else if (advanceLoop) {

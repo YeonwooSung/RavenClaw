@@ -179,6 +179,30 @@ function fakeEngine(
 }
 
 describe('runOpenTuiApp', () => {
+  test('renders a queued follow-up turn after the typed turn', async () => {
+    const session = makeSession({ followup: 'slot text' })
+    const engine = fakeEngine(session, async function* (text) {
+      yield { type: 'text_delta', text: `reply to ${text}` }
+      session.lastEnd = { reason: 'completed' }
+      return { reason: 'completed' }
+    })
+    engine.getFollowup = () => session.followup ?? null
+    engine.clearFollowup = async () => {
+      delete session.followup
+    }
+    const written: string[] = []
+    const code = await runOpenTuiApp(fakeRuntime(engine), {
+      input: asyncLines('first', '/quit'),
+      write: (chunk) => {
+        written.push(chunk)
+      },
+    })
+    expect(code).toBe(0)
+    const out = written.join('')
+    expect(out).toContain('you  slot text')
+    expect(out).toContain('reply to slot text')
+  })
+
   test('included funding writes house dock lines', async () => {
     const written: string[] = []
     const code = await runOpenTuiApp(

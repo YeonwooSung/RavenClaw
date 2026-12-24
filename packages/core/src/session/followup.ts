@@ -1,4 +1,4 @@
-import type { RoundEnd, SessionEngine, SessionRecord } from '../types'
+import type { RoundEnd, SessionEngine, SessionRecord, StreamEvent } from '../types'
 
 export function lastEndWrittenThisTurn(
   before: RoundEnd | undefined,
@@ -87,7 +87,14 @@ const CLEAR_REASONS = new Set([
   'results_persist_failed',
 ])
 
-export async function maybeRunFollowup(opts: {
+/** Lets an interactive host render the follow-up turn, which runs inside the helper. */
+export type FollowupObserver = {
+  onStart?: (text: string) => void
+  onEvent?: (event: StreamEvent) => void
+  onEnd?: (end: RoundEnd) => void
+}
+
+export async function maybeRunFollowup(opts: FollowupObserver & {
   engine: {
     submitMessage: SessionEngine['submitMessage']
     getFollowup: () => string | null
@@ -115,14 +122,19 @@ export async function maybeRunFollowup(opts: {
   } catch {
     return 'skipped'
   }
+  opts.onStart?.(text)
   const gen = opts.engine.submitMessage({ text, turnPolicy: 'queue' })
   while (true) {
     const next = await gen.next()
-    if (next.done) return 'ran'
+    if (next.done) {
+      opts.onEnd?.(next.value)
+      return 'ran'
+    }
+    opts.onEvent?.(next.value)
   }
 }
 
-export async function runFollowupAfterSubmit(opts: {
+export async function runFollowupAfterSubmit(opts: FollowupObserver & {
   engine: {
     session: { lastEnd?: RoundEnd }
     submitMessage: SessionEngine['submitMessage']
@@ -146,5 +158,8 @@ export async function runFollowupAfterSubmit(opts: {
     listPendingAsks: () => listOwnedPendingAsks(opts.store, opts.sessionId),
     lastEnd,
     chain: opts.chain,
+    onStart: opts.onStart,
+    onEvent: opts.onEvent,
+    onEnd: opts.onEnd,
   })
 }

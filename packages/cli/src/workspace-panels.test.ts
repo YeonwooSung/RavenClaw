@@ -144,6 +144,43 @@ test('subagent activity streams independently and keeps the main draft and scrol
   })
 })
 
+test('renders a queued follow-up turn and then drains the queue typed during it', async () => {
+  let request = 0
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  await withApp(async ({ engine, frame, press, paint }) => {
+    const until = async (check: () => boolean) => {
+      for (let i = 0; i < 200 && !check(); i++) {
+        await Bun.sleep(5)
+        await paint()
+      }
+      expect(check()).toBe(true)
+    }
+    expect(await engine.setFollowup('slot text')).toEqual({ ok: true })
+    await press('first')
+    await press('\r')
+    await until(() => frame().includes('slot reply started'))
+    expect(frame()).toContain('slot text')
+    expect(engine.getFollowup()).toBeNull()
+    await press('typed meanwhile')
+    await press('\r')
+    release()
+    await until(() => frame().includes('reply 3'))
+    expect(request).toBe(3)
+  }, {
+    async *stream() {
+      request++
+      if (request === 2) {
+        yield { type: 'text_delta', text: 'slot reply started' }
+        await gate
+      } else {
+        yield { type: 'text_delta', text: `reply ${request}` }
+      }
+      yield { type: 'stop', reason: 'end' }
+    },
+  })
+})
+
 test('mouse wheel scrolls the conversation by lines and preserves the composer draft', async () => {
   await withApp(async ({ frame, press }) => {
     await press('unfinished')

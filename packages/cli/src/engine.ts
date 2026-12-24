@@ -12,6 +12,7 @@ import {
   createPlanModeTools,
   createFileHistory,
   createSessionEngine,
+  delegateSessionEngine,
   createSqliteStore,
   defaultCompactPolicy,
   editTool,
@@ -1214,66 +1215,9 @@ function attachRavenclawLog(
   log: RavenclawLog,
   research?: ReturnType<typeof createSessionResearch>,
 ): SessionEngine {
-  return {
-    get session() {
-      return engine.session
-    },
-    get tasks() {
-      return engine.tasks
-    },
-    get fileHistory() {
-      return engine.fileHistory
-    },
+  return delegateSessionEngine(engine, {
     submitMessage(input) {
       return withPreventSleep(logSubmit(engine.submitMessage(input), engine.session.id, log, research))
-    },
-    applyAskAnswer(callId, answer) {
-      return engine.applyAskAnswer(callId, answer)
-    },
-    replayPendingAsks() {
-      return engine.replayPendingAsks()
-    },
-    enqueueSteer(text) {
-      engine.enqueueSteer(text)
-    },
-    drainSteering() {
-      return engine.drainSteering()
-    },
-    bindDrainQueued(fn) {
-      engine.bindDrainQueued(fn)
-    },
-    rewindLast() {
-      return engine.rewindLast()
-    },
-    maybeFinishRewindReset() {
-      return engine.maybeFinishRewindReset()
-    },
-    whenTreeStop() {
-      return engine.whenTreeStop()
-    },
-    clearKeepId() {
-      return engine.clearKeepId()
-    },
-    compactNow() {
-      return engine.compactNow()
-    },
-    setModel(profile, provider) {
-      return engine.setModel(profile, provider)
-    },
-    setPermissionMode(mode) {
-      return engine.setPermissionMode(mode)
-    },
-    reloadSystem(system) {
-      engine.reloadSystem(system)
-    },
-    setInstructionFiles(mode) {
-      engine.setInstructionFiles(mode)
-    },
-    abort(kind) {
-      engine.abort(kind)
-    },
-    liveTurnId() {
-      return engine.liveTurnId()
     },
     async close(closeOpts) {
       try {
@@ -1283,7 +1227,7 @@ function attachRavenclawLog(
         log.close()
       }
     },
-  }
+  })
 }
 
 async function* withPreventSleep(

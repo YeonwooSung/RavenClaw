@@ -73,9 +73,11 @@ export function singleFlight<T>(
     return await start()
   })()
   map.set(key, task)
-  void task.finally(() => {
+  const release = () => {
     if (map.get(key) === task) map.delete(key)
-  })
+  }
+  // Not `finally`: its derived promise would reject unhandled. The caller owns `task`.
+  void task.then(release, release)
   return task
 }
 
@@ -1137,7 +1139,11 @@ export async function runServe(opts: { flags: ConfigFlags }): Promise<number> {
   }
   await new Promise<void>((resolve) => {
     const onStop = () => {
-      void shutdown().finally(resolve)
+      void shutdown()
+        .catch((error) => {
+          process.stderr.write(`serve shutdown: ${error instanceof Error ? error.message : String(error)}\n`)
+        })
+        .finally(resolve)
     }
     process.once('SIGINT', onStop)
     process.once('SIGTERM', onStop)

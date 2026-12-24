@@ -19,6 +19,7 @@ import {
   type Message,
   maybePruneSkillsOnIdle,
   runFollowupAfterSubmit,
+  type RoundEnd,
   type Funding,
   type PendingAskAnswer,
   type PermissionMode,
@@ -453,7 +454,6 @@ export function App(props: AppProps) {
       setBusy(true)
       setNotice(undefined)
       let advanceLoop = false
-      let followupRan = false
       try {
         const prompt = expandMentions(text, runtime.cwd).text
         appendPrompt(text, runtime.config.home)
@@ -471,27 +471,38 @@ export function App(props: AppProps) {
             : { ...payload, turnPolicy: 'queue' as const }
         const beforeLastEnd = engine.session.lastEnd
         const gen = engine.submitMessage(queued)
+        const showEnd = (end: RoundEnd) => {
+          if (ownsView()) {
+            liveEvents.flush()
+            const message = verificationNotice(end.reason)
+            if (message) commitRows((prev) => [...prev, { kind: 'error', message }])
+          }
+          advanceLoop = shouldAdvanceLoop(end.reason)
+        }
         while (true) {
           const next = await gen.next()
           if (next.done) {
-            if (ownsView()) {
-              liveEvents.flush()
-              const message = verificationNotice(next.value.reason)
-              if (message) commitRows((prev) => [...prev, { kind: 'error', message }])
-            }
-            advanceLoop = shouldAdvanceLoop(next.value.reason)
+            showEnd(next.value)
             if (
               typeof engine.getFollowup === 'function' &&
               typeof engine.clearFollowup === 'function' &&
               typeof engine.liveTurnId === 'function'
             ) {
-              const flag = await runFollowupAfterSubmit({
+              await runFollowupAfterSubmit({
                 engine,
                 store: runtime.store,
                 sessionId: engine.session.id,
                 beforeLastEnd,
+                onStart: (followup) => {
+                  if (!ownsView()) return
+                  liveEvents.flush()
+                  commitRows((prev) => [...prev, { kind: 'user', text: followup }])
+                },
+                onEvent: (event) => {
+                  if (ownsView()) liveEvents.push(event)
+                },
+                onEnd: showEnd,
               })
-              followupRan = flag === 'ran'
             }
             break
           }
@@ -513,7 +524,7 @@ export function App(props: AppProps) {
           refreshDiff()
           const leftover = engine.drainSteering()
           if (leftover.length > 0) void runTurn(leftover.join('\n'))
-          else if (!followupRan) {
+          else {
             const queued = takeQueued()
             if (queued !== undefined) void runTurn(queued)
             else if (queueRef.current.items.length === 0 && advanceLoop) {

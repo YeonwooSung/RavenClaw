@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync, renameSync, statSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { ravenclawHome } from './home'
+import { delegateSessionEngine } from './session/delegate'
 import type { RoundEnd, SessionEngine, StreamEvent } from './types'
 
 const LOG_NAME = 'ravenclaw.log'
@@ -58,66 +59,9 @@ export function wrapSessionEngineLog(
   opts?: WrapSessionEngineLogOpts,
 ): SessionEngine {
   const closeLog = opts?.closeLog === true
-  return {
-    get session() {
-      return engine.session
-    },
-    get tasks() {
-      return engine.tasks
-    },
-    get fileHistory() {
-      return engine.fileHistory
-    },
+  return delegateSessionEngine(engine, {
     submitMessage(input) {
       return logSubmit(engine.submitMessage(input), engine.session.id, log)
-    },
-    applyAskAnswer(callId, answer) {
-      return engine.applyAskAnswer(callId, answer)
-    },
-    replayPendingAsks() {
-      return engine.replayPendingAsks()
-    },
-    enqueueSteer(text) {
-      engine.enqueueSteer(text)
-    },
-    drainSteering() {
-      return engine.drainSteering()
-    },
-    bindDrainQueued(fn) {
-      engine.bindDrainQueued(fn)
-    },
-    rewindLast() {
-      return engine.rewindLast()
-    },
-    maybeFinishRewindReset() {
-      return engine.maybeFinishRewindReset()
-    },
-    whenTreeStop() {
-      return engine.whenTreeStop()
-    },
-    clearKeepId() {
-      return engine.clearKeepId()
-    },
-    compactNow() {
-      return engine.compactNow()
-    },
-    setModel(profile, provider) {
-      return engine.setModel(profile, provider)
-    },
-    setPermissionMode(mode) {
-      return engine.setPermissionMode(mode)
-    },
-    reloadSystem(system) {
-      engine.reloadSystem(system)
-    },
-    setInstructionFiles(mode) {
-      engine.setInstructionFiles(mode)
-    },
-    abort(kind) {
-      engine.abort(kind)
-    },
-    liveTurnId() {
-      return engine.liveTurnId()
     },
     async close(closeOpts) {
       try {
@@ -126,7 +70,7 @@ export function wrapSessionEngineLog(
         if (closeLog) log.close()
       }
     },
-  }
+  })
 }
 
 async function* logSubmit(
