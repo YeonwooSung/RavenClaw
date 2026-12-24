@@ -790,7 +790,7 @@ describe('compactNow', () => {
 })
 
 describe('steering and image submit', () => {
-  test('enqueueSteer suffixes the last tool row after a tool round', async () => {
+  test('enqueueSteer adds a row after a tool round', async () => {
     const store = createMemoryStore()
     const sess = makeSession({ id: 'sess_steer' })
     await store.createSession(sess)
@@ -846,17 +846,17 @@ describe('steering and image submit', () => {
     const users = loaded.messages.filter((msg) => msg.role === 'user')
     expect(users.map((msg) => msg.blocks[0] && 'text' in msg.blocks[0] ? msg.blocks[0].text : '')).toEqual([
       'hi',
+      'keep going',
     ])
     const toolRow = loaded.messages.find(
       (msg): msg is Extract<Message, { role: 'tool' }> =>
         msg.role === 'tool' && msg.toolUseId === 'c1',
     )
-    expect(toolRow?.blocks[0]?.text).toContain('pong')
-    expect(toolRow?.blocks[0]?.text).toContain('keep going')
+    expect(toolRow?.blocks[0]?.text).toBe('pong')
     expect(engine.drainSteering()).toEqual([])
   })
 
-  test('drainQueued suffixes the last tool row once per tool batch', async () => {
+  test('drainQueued adds one row per tool batch', async () => {
     const store = createMemoryStore()
     const sess = makeSession({ id: 'sess_queue' })
     await store.createSession(sess)
@@ -917,9 +917,10 @@ describe('steering and image submit', () => {
       (msg): msg is Extract<Message, { role: 'tool' }> =>
         msg.role === 'tool' && msg.toolUseId === 'c1',
     )
-    expect(toolRow?.blocks[0]?.text).toContain('pong')
-    expect(toolRow?.blocks[0]?.text).toContain('first queued')
-    expect(toolRow?.blocks[0]?.text).not.toContain('second queued')
+    expect(toolRow?.blocks[0]?.text).toBe('pong')
+    const after = loaded.messages[loaded.messages.indexOf(toolRow!) + 1]
+    expect(after?.blocks).toEqual([{ type: 'text', text: 'first queued', midTurn: 'steer' }])
+    expect(JSON.stringify(loaded.messages)).not.toContain('second queued')
     expect(queued).toEqual(['second queued'])
     expect(statuses.some((line) => line.startsWith('queued: first queued'))).toBe(true)
   })
@@ -999,7 +1000,9 @@ describe('steering and image submit', () => {
     )
     expect(drains).toBe(1)
     expect(queued).toEqual([])
-    expect(toolRow?.blocks[0]?.text).toContain('late')
+    expect(toolRow?.blocks[0]?.text).toBe('pong')
+    const after = loaded.messages[loaded.messages.indexOf(toolRow!) + 1]
+    expect(after?.blocks).toEqual([{ type: 'text', text: 'late', midTurn: 'steer' }])
   })
 
   test('submitMessage accepts image blocks', async () => {

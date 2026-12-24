@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { buildPostCompactMessages, isRestoredNotes, selectProtectedTail } from '../loop/repair'
+import { buildPostCompactMessages, isAssistantStub, isRestoredNotes, isSummary, selectProtectedTail, startsUserTurn } from '../loop/repair'
 import { resolveToolAlias } from '../loop/pairing'
 import { loadPermissionRules, ruleMatches } from '../permissions/rules'
 import { untrustedProject } from '../trust'
@@ -10,6 +10,7 @@ import { discoverSkills } from '../tools/skill'
 import { loadTodos, type TodoItem } from '../tools/todo'
 import type { CompactPolicy, Message, ModelProfile, NoteSource, PermissionRule, Provider, SessionStore, UserOrToolBlock } from '../types'
 import { lastCheckpoint } from '../session/checkpoint'
+import { compactThreshold } from './policy'
 import { compactSummary, mechanicalSummary } from './summarize'
 
 const DEFAULT_TOOL_RESULT_CAP = 100_000
@@ -325,6 +326,27 @@ function awaitsToolResult(messages: Message[]): boolean {
   return last.blocks.some((block) => block.type === 'tool_use' && !settled.has(block.id))
 }
 
+const SHORT_TRANSCRIPT = 12
+
+/** A third of the rows. A very short transcript also keeps the current prompt if half of it holds that. */
+function recoveryTail(messages: Message[]): number {
+  const third = Math.max(1, Math.floor(messages.length / 3))
+  if (messages.length >= SHORT_TRANSCRIPT) return third
+  const rows = messages.filter((msg) => !isRestoredNotes(msg))
+  const prompt = rows.findLastIndex(startsUserTurn)
+  const fromPrompt = rows.length - prompt
+  return prompt > 0 && fromPrompt <= Math.ceil(messages.length / 2) ? Math.max(third, fromPrompt) : third
+}
+
+/** When to keep fewer rows than `protectLastMessages`: always, or only if keeping that many frees nothing. */
+export type SmallTail = 'always' | 'if needed'
+
+export interface CompactSpan {
+  middle: Message[]
+  tail: Message[]
+  staleNotes: string[]
+}
+
 /**
  * What a compaction summarises (`middle`) and keeps (`tail`). The tail starts at a row the
  * store has on its path, so that it can be the boundary. Notes of an earlier compaction are
@@ -333,11 +355,19 @@ function awaitsToolResult(messages: Message[]): boolean {
 export async function selectCompactSpan(opts: {
   messages: Message[]
   protectLastMessages: number
+  smallTail?: SmallTail
   store: SessionStore
   sessionId: string
-}): Promise<{ middle: Message[]; tail: Message[]; staleNotes: string[] }> {
+}): Promise<CompactSpan> {
   const rows = opts.messages.filter((msg) => !isRestoredNotes(msg))
   let start = rows.length - selectProtectedTail(rows, opts.protectLastMessages).length
+  // The last prompt and an earlier summary are kept in any case, so cutting only those frees nothing.
+  const frees = (cut: number) => rows.slice(0, cut).some((msg) => msg.role !== 'user' && !isAssistantStub(msg))
+  if (opts.smallTail === 'always' || (opts.smallTail === 'if needed' && !frees(start))) {
+    const keep = Math.min(opts.protectLastMessages, recoveryTail(opts.messages))
+    const smaller = rows.length - selectProtectedTail(rows, keep).length
+    if (opts.smallTail === 'always' || frees(smaller)) start = smaller
+  }
   let known: Set<string> | undefined
   try {
     const stored = await opts.store.loadMessages?.(opts.sessionId)
@@ -361,7 +391,53 @@ export async function selectCompactSpan(opts: {
   return { middle: rows.slice(0, start), tail, staleNotes }
 }
 
-export async function runAutocompact(opts: {
+/** Selects what to cut, summarises it and stores the result. Undefined when there is nothing to cut. */
+export async function compactTranscript(opts: Omit<AutocompactOptions, 'summary' | 'span'> & {
+  provider: Provider
+  signal: AbortSignal
+  smallTail?: SmallTail
+}): Promise<{ messages: Message[]; generation: number; summary: string } | undefined> {
+  const span = await selectCompactSpan({
+    messages: opts.messages,
+    protectLastMessages: opts.compact.protectLastMessages,
+    ...(opts.smallTail ? { smallTail: opts.smallTail } : {}),
+    store: opts.store,
+    sessionId: opts.sessionId,
+  })
+  if (span.middle.length === 0) return undefined
+  const summary = await compactSummary(span.middle, opts.compact, opts.provider, opts.model, opts.signal)
+  opts.signal.throwIfAborted()
+  const { messages, generation } = await runAutocompact({ ...opts, span, summary })
+  return { messages, generation, summary }
+}
+
+const PROMPT_CAP = 20_000
+const PROMPT_HEADING = '\n\nThe latest request of the user before this point, word for word:\n'
+
+/** The last prompt as a block of the summary row, unless the tail has a prompt. Later compactions repeat the block. */
+function keptPrompt(
+  { middle, tail }: CompactSpan,
+  model: ModelProfile,
+  compact: CompactPolicy,
+): UserOrToolBlock | undefined {
+  if (tail.some(startsUserTurn)) return undefined
+  const prompt = middle.findLast(startsUserTurn)
+  if (!prompt) {
+    return middle.findLast(isSummary)?.blocks.find((block) => block.type === 'text' && block.prompt === true)
+  }
+  const text = textOf(prompt)
+  const images = prompt.blocks.filter((block) => block.type === 'image').length
+  // At most half of the threshold, at four characters per token. Else a small window would compact every round.
+  const cap = Math.min(PROMPT_CAP, Math.max(800, 2 * compactThreshold(model, compact)))
+  const notes = [
+    ...(text.length > cap ? [`[cut: this request had ${text.length} characters]`] : []),
+    ...(images > 0 ? [`[images of this request that are no longer shown: ${images}]`] : []),
+  ]
+  const body = [truncateRestoredText(text, cap), ...notes].filter((part) => part !== '').join('\n')
+  return body === '' ? undefined : { type: 'text', text: PROMPT_HEADING + body, prompt: true }
+}
+
+interface AutocompactOptions {
   messages: Message[]
   compact: CompactPolicy
   model: ModelProfile
@@ -375,17 +451,27 @@ export async function runAutocompact(opts: {
   /** What the paths of Read calls are relative to. Defaults to `cwd`. */
   readCwd?: string
   todos?: TodoItem[]
-}): Promise<{ messages: Message[]; generation: number; inactivatedIds: string[] }> {
-  const { middle, tail, staleNotes } = await selectCompactSpan({
+  /** Selected from `messages` when unset. */
+  span?: CompactSpan
+}
+
+export async function runAutocompact(
+  opts: AutocompactOptions,
+): Promise<{ messages: Message[]; generation: number; inactivatedIds: string[] }> {
+  const span = opts.span ?? await selectCompactSpan({
     messages: opts.messages,
     protectLastMessages: opts.compact.protectLastMessages,
     store: opts.store,
     sessionId: opts.sessionId,
   })
+  const { middle, tail, staleNotes } = span
   const tailIds = new Set(tail.map((msg) => msg.id))
   const summary = await resolveCompactSummary(opts, middle)
   const restored = collectRestoredNotes({ ...opts, tailIds, carried: await carriedNotes(opts) })
-  const built = buildPostCompactMessages(summary, tail, lastCheckpoint(middle))
+  const built = buildPostCompactMessages(summary, tail, {
+    checkpoint: lastCheckpoint(middle),
+    prompt: keptPrompt(span, opts.model, opts.compact),
+  })
   const generation = opts.generation + 1
   const inserted = built.filter((msg) => !tailIds.has(msg.id))
   await opts.store.spliceCompactPath(opts.sessionId, {

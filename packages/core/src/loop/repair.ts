@@ -117,6 +117,11 @@ function flushUnpaired(out: Message[], openCallIds?: Set<string>): void {
   }
 }
 
+/** True for the row between a summary and a tail that starts with a prompt. */
+export function isAssistantStub(msg: Message): boolean {
+  return msg.role === 'assistant' && !hasToolUse(msg) && textOf(msg) === ASSISTANT_STUB_TEXT
+}
+
 function isLeadingStub(msg: Message | undefined): boolean {
   return msg?.role === 'assistant' && !hasToolUse(msg) && textOf(msg) === LEADING_STUB_TEXT
 }
@@ -239,14 +244,21 @@ export function selectProtectedTail(messages: Message[], n: number): Message[] {
   return messages.slice(start)
 }
 
-export function buildPostCompactMessages(summary: string, tail: Message[], checkpoint?: JobCheckpoint): Message[] {
+export function buildPostCompactMessages(
+  summary: string,
+  tail: Message[],
+  kept: { checkpoint?: JobCheckpoint | undefined; prompt?: UserOrToolBlock | undefined } = {},
+): Message[] {
   const now = Date.now()
   // Newer than the tail, since that is how a later turn sees that usage in the tail is from before the compaction.
   const createdAt = tail.some((msg) => msg.createdAt === now) ? now + 1 : now
   const userSummary: Extract<Message, { role: 'user' }> = {
     id: crypto.randomUUID(),
     role: 'user',
-    blocks: [{ type: 'text', text: summary, summary: true, ...(checkpoint ? { checkpoint } : {}) }],
+    blocks: [
+      { type: 'text', text: summary, summary: true, ...(kept.checkpoint ? { checkpoint: kept.checkpoint } : {}) },
+      ...(kept.prompt ? [kept.prompt] : []),
+    ],
     createdAt,
   }
   if (tail.length === 0) return [userSummary]

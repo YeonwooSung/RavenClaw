@@ -22,8 +22,8 @@ import { turnTrust } from '../trust'
 import { promptTokens } from '../cost/tracker'
 import { compactThreshold, hardLimit, shouldAutocompact } from '../compact/policy'
 import { takeChildOutput } from '../tools/set-output'
-import { applyToolResultBudget, compactFailureNotice, microcompact, runAutocompact, selectCompactSpan, withoutRewrittenNotes } from '../compact/prune'
-import { compactSummary } from '../compact/summarize'
+import { applyToolResultBudget, compactFailureNotice, microcompact, withoutRewrittenNotes } from '../compact/prune'
+import { compactTurn } from './compact-turn'
 import { decidePermission, verifyExternalFileApproval } from '../permissions/pipeline'
 import { isMutatingTool } from '../permissions/modes'
 import type { PermissionRuleSet } from '../permissions/types'
@@ -329,43 +329,17 @@ export async function* maybeCompact(
   // cut. A count above the maximum means that this was done. A round under the limit allows it again.
   if (state.compactFailures > maxFailures) return withoutReduction()
 
-  const { middle } = await selectCompactSpan({
-    messages: state.turn.messages,
-    protectLastMessages: state.compact.protectLastMessages,
-    store: state.store,
-    sessionId: state.turn.sessionId,
-  })
-  if (middle.length === 0) return withoutReduction()
-
   try {
-    const summary = await compactSummary(
-      middle,
-      state.compact,
-      state.provider,
-      state.model,
-      state.turn.abort.signal,
-    )
-    const result = await runAutocompact({
-      messages: state.turn.messages,
-      compact: state.compact,
-      model: state.model,
-      store: state.store,
-      sessionId: state.turn.sessionId,
-      generation: state.turn.compactGeneration,
-      summary,
-      cwd: state.turn.projectCwd ?? state.turn.cwd,
-      readCwd: state.turn.cwd,
-      ...(state.todos !== undefined ? { todos: state.todos } : {}),
-    })
-    state.turn.messages = result.messages
-    forgetReadsNotInTail(state.turn, result.messages)
-    state.turn.compactGeneration = result.generation
-    const after = estimateTokens(result.messages)
+    // At the hard limit a few large rows are not all protected.
+    const atLimit = (freshAnchor(state) ?? before) >= hardLimit(state.model, state.compact)
+    const result = await compactTurn(state, atLimit ? 'if needed' : undefined)
+    if (!result) return withoutReduction()
+    const after = estimateTokens(state.turn.messages)
     state.compactFailures = after < usefulBelow ? 0 : state.compactFailures + 1
-    state.compactBoundaryId = result.messages.at(-1)?.id
-    yield { type: 'compact', summary, generation: result.generation }
+    yield { type: 'compact', summary: result.summary, generation: result.generation }
     return after < before ? { action: 'continue' } : withoutReduction()
   } catch (error) {
+    if (state.turn.abort.signal.aborted) return { action: 'continue' }
     state.compactFailures += 1
     const message = compactFailureNotice(error)
     state.compactErrors ??= new Set()
@@ -755,25 +729,26 @@ async function addBlockedNotice(state: LoopState): Promise<void> {
 async function injectQueued(state: LoopState): Promise<string | undefined> {
   const text = state.drainQueued?.()
   if (text === undefined || text.trim() === '') return undefined
-  const injected = await injectHintTexts(state, [text])
+  const injected = await injectUserTexts(state, [text])
   return injected[0]
 }
 
 async function injectSteering(state: LoopState): Promise<string[]> {
-  return injectHintTexts(state, state.drainSteering?.() ?? [])
+  return injectUserTexts(state, state.drainSteering?.() ?? [])
 }
 
-async function injectHintTexts(state: LoopState, texts: string[]): Promise<string[]> {
+/** Each text is a row of its own, since a tool result can be cleared later and the user's words may not be. */
+async function injectUserTexts(state: LoopState, texts: string[]): Promise<string[]> {
   if (texts.length === 0) return []
   const injected: string[] = []
   for (const text of texts) {
-    const after = injectMidTurnHint(state.turn.messages, text, 'steer')
+    const row = midTurnRow(text, 'steer')
     try {
-      await persistHintRow(state, after.at(-1))
+      await persistHintRow(state, row)
     } catch {
       continue
     }
-    state.turn.messages = after
+    state.turn.messages = [...state.turn.messages, row]
     if (state.stalls && !state.stalls.finalRound) state.stalls.recentRounds.length = 0
     delete state.turn.stallCounts
     state.deniedBashCalls?.clear()

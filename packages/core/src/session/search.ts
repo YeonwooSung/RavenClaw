@@ -101,6 +101,8 @@ export function extractSearchText(blocksJson: string): string {
   for (const block of blocks) {
     if (!block || typeof block !== 'object') continue
     const type = (block as { type?: unknown }).type
+    // A summary repeats the last prompt.
+    if ((block as { prompt?: unknown }).prompt === true) continue
     if (type === 'text' || type === 'thinking') {
       const text = (block as { text?: unknown }).text
       if (typeof text === 'string' && isIndexableText(text)) parts.push(text)

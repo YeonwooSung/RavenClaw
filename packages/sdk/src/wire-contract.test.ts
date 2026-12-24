@@ -165,6 +165,61 @@ describe('loop to wire', () => {
     await h.submit('next')
   })
 
+  contract('a rewind after a compaction in the turn', {
+    compact: { protectLastMessages: 2 },
+    replies: [done, write('a.txt'), write('b.txt'), { overflow: true }, done, done, done, done],
+  }, async (h) => {
+    await h.submit('first question')
+    expect(types((await h.submit('write two files')).events)).toContain('compact')
+    for (const again of [false, true]) {
+      if (again) await h.resume()
+      const before = await h.rows()
+      expect(await h.engine.rewindLast()).toEqual({ ok: false, notice: expect.stringContaining('cannot rewind') })
+      expect(await h.rows()).toEqual(before)
+      await h.submit('a short question')
+      expect(await h.engine.rewindLast()).toMatchObject({ ok: true, droppedText: 'a short question' })
+      expect(await h.rows()).toEqual(before)
+    }
+    await h.submit('next')
+    expect(h.sent(-1)).not.toContain('a short question')
+  })
+
+  contract('the current prompt after two compactions in the turn', {
+    compact: { protectLastMessages: 2 },
+    replies: [
+      done, write('a.txt'), write('b.txt'), { overflow: true }, write('c.txt'), write('d.txt'), { overflow: true },
+      write('e.txt'), done, done,
+    ],
+  }, async (h) => {
+    const task = `port the parser ${'and keep every test '.repeat(100)}END OF TASK`
+    await h.submit('first question')
+    const { end, events } = await h.submit(task)
+    expect(end.reason).toBe('completed')
+    expect(types(events).filter((type) => type === 'compact')).toHaveLength(2)
+    for (let i = 1; i < h.vendors.requests.length; i++) expect(h.sent(i)).toContain(task)
+    await h.resume()
+    await h.submit('next')
+    expect(h.sent(-1).split('END OF TASK')).toHaveLength(2)
+  })
+
+  contract('steering outlives the results it came with', {
+    contextWindow: 32_000,
+    compact: { protectLastMessages: 2 },
+    replies: [
+      calls(['Read', { path: 'a.txt' }], ['Read', { path: 'b.txt' }]), { ...calls(['Glob', { pattern: '*' }]), promptTokens: 16_000 }, done, done,
+    ],
+  }, async (h) => {
+    for (const file of ['a.txt', 'b.txt']) await Bun.write(`${h.cwd}/${file}`, `${'word '.repeat(20)}\n`.repeat(140))
+    h.engine.bindDrainQueued(() => (h.vendors.requests.length === 1 ? 'never touch prod' : undefined))
+    expect((await h.submit('go')).end.reason).toBe('completed')
+    expect(h.sent(1)).toContain('never touch prod')
+    expect(h.sent(2)).toContain('[cleared Read output]')
+    expect(h.sent(2)).toContain('never touch prod')
+    await h.resume()
+    await h.submit('next')
+    expect(h.sent(-1)).toContain('never touch prod')
+  })
+
   contract('malformed arguments', {
     replies: [
       calls(['Write', '{"path": "a.txt", "content": '], ['Read', '["a.txt"]'], ['Glob', ''], ['Glob', { pattern: '*' }]),

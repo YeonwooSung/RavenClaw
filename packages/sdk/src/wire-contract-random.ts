@@ -85,7 +85,14 @@ export async function runSeed(seed: number, seen: Seen = new Map()): Promise<voi
     await withHarness(options, async (h) => {
       harness = h
       for (let turns = 2 + upTo(6); turns > 0; turns--) {
-        const { end, events } = await h.submit(pick(['go', 'and now?', 'y'.repeat(6_000)]))
+        const prompt = `${pick(['go', 'and now?', 'y'.repeat(6_000)])} #${turns}`
+        const first = h.vendors.requests.length
+        const { end, events } = await h.submit(prompt)
+        for (let at = first; at < h.vendors.requests.length; at++) {
+          // A summary has no tools, and it may shorten the prompt.
+          const tools = h.vendors.requests[at]?.body.tools as unknown[] | undefined
+          if (tools?.length && !h.sent(at).includes(prompt)) throw new Error(`request ${at} lacks the prompt of its turn`)
+        }
         note(`end: ${end.reason}`)
         for (const event of events) {
           if (event.type === 'compact') note('compact')
@@ -107,6 +114,12 @@ export async function runSeed(seed: number, seen: Seen = new Map()): Promise<voi
           note('branch')
           const rows = (await h.store.loadMessages?.(h.engine.session.id)) ?? []
           if (rows.length > 0) await h.engine.branchAt(pick(rows).id)
+        }
+        if (chance(0.15)) {
+          const before = await h.rows()
+          const { ok } = await h.engine.rewindLast()
+          note(ok ? 'rewind' : 'rewind refused')
+          if (!ok && (await h.rows()).join('\n') !== before.join('\n')) throw new Error('a refused rewind changed rows')
         }
         if (chance(0.15)) {
           note('switch vendor')

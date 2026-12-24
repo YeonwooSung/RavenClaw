@@ -40,7 +40,6 @@ export function shouldAutocompact(opts: {
   model: ModelProfile
   compact: CompactPolicy
   consecutiveFailures: number
-  forceReactive?: boolean
   lastRequestAt?: number
   now?: number
 }): 'skip' | 'compact' | 'context_full' {
@@ -50,8 +49,6 @@ export function shouldAutocompact(opts: {
   if (broken) {
     return (opts.anchoredTokens ?? opts.estimatedTokens) >= hardLimit(opts.model, opts.compact) ? 'context_full' : 'skip'
   }
-
-  if (opts.forceReactive) return 'compact'
 
   const expiryMs = opts.compact.cacheExpiryMs
   const minTokens = opts.compact.cacheExpiryMinTokens ?? 0

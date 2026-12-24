@@ -402,7 +402,9 @@ describe('runAutocompact', () => {
     expect(result.inactivatedIds).toEqual([])
     expect(result.messages[0]?.role).toBe('user')
     if (result.messages[0]?.role === 'user') {
-      expect(textOf(result.messages[0])).toBe('SUMMARY')
+      expect(textOf(result.messages[0])).toBe(
+        'SUMMARY\n\nThe latest request of the user before this point, word for word:\nuse tool',
+      )
     }
     expect(result.messages.slice(1).map((msg) => msg.id)).toEqual(['a2', 't1'])
     expect(pairingHolds(result.messages)).toBe(true)

@@ -93,12 +93,12 @@ describe('injectMidTurnHint', () => {
       tool('t1', 'call_1', 'old-tool', 2),
       assistant('a2', 'second', 3),
     ]
-    const out = injectMidTurnHint(messages, 'hint', 'steer')
+    const out = injectMidTurnHint(messages, 'hint')
     expect(out).toHaveLength(4)
     for (const [i, msg] of messages.entries()) expect(out[i]).toBe(msg)
     expect(out[3]).toMatchObject({
       role: 'user',
-      blocks: [{ type: 'text', text: 'hint', midTurn: 'steer' }],
+      blocks: [{ type: 'text', text: 'hint', midTurn: 'hint' }],
     })
   })
 

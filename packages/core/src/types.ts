@@ -130,6 +130,8 @@ export type UserOrToolBlock =
       source?: NoteSource
       /** The summary a compaction put in place of older rows. It starts no turn. */
       summary?: true
+      /** On the row of a summary: the last prompt, which the summary replaced as a row. Not part of the summary. */
+      prompt?: true
       /** On a summary: the last checkpoint of the rows it stands for. */
       checkpoint?: JobCheckpoint
     }

@@ -20,14 +20,13 @@ export function hashSystemParts(parts: SystemPart[]): string {
 }
 
 /**
- * Adds text to messages that were not sent yet. Touches nothing but the end of the list: suffixes
+ * Adds text of the harness to messages that were not sent yet. Text of the user gets its own row instead. Touches nothing but the end of the list: suffixes
  * a final tool result, else appends a marked user row, so a request ends with the user role.
  * A result that is too long with the text also gets a row, since the cut would drop part of the text.
  */
 export function injectMidTurnHint(
   messages: Message[],
   text: string,
-  kind: MidTurnKind = 'hint',
 ): Message[] {
   if (text.length === 0) return messages.slice()
   const last = messages[messages.length - 1]
@@ -36,7 +35,7 @@ export function injectMidTurnHint(
     const body = last.blocks.map((block) => (block.type === 'text' ? block.text : '')).join('')
     if (!isOverResultCap(body + added)) return suffixTextBlock(messages, messages.length - 1, added)
   }
-  return [...messages, midTurnRow(text, kind)]
+  return [...messages, midTurnRow(text, 'hint')]
 }
 
 export function midTurnRow(text: string, kind: MidTurnKind): Extract<Message, { role: 'user' }> {

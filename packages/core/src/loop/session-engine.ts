@@ -1,7 +1,6 @@
 import { saveToolResults } from './save-tool-results'
 import { resolve } from 'node:path'
-import { compactFailureNotice, runAutocompact, selectCompactSpan } from '../compact/prune'
-import { mechanicalSummary } from '../compact/summarize'
+import { compactFailureNotice, compactTranscript } from '../compact/prune'
 import { loadLifecycleHooks } from '../hooks/lifecycle'
 import { createFileHistory } from '../session/file-history'
 import { createTaskRegistry } from '../tasks/registry'
@@ -672,32 +671,22 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
 
   async function runCompactNow(): Promise<void> {
     const source = liveTurn?.messages ?? messages
-    const { middle } = await selectCompactSpan({
-      messages: source,
-      protectLastMessages: opts.compact.protectLastMessages,
-      store: opts.store,
-      sessionId: session.id,
-    })
-    if (middle.length === 0) return
-
     const todos = sessionTodosOf(session)
-    const result = await runAutocompact({
+    const result = await compactTranscript({
       messages: source,
       compact: opts.compact,
+      smallTail: 'if needed',
+      provider,
       model,
+      signal: liveTurn?.abort.signal ?? new AbortController().signal,
       store: opts.store,
       sessionId: session.id,
       generation: liveTurn?.compactGeneration ?? session.compactGeneration,
       cwd: liveTurn?.projectCwd ?? liveTurn?.cwd ?? session.cwd,
       readCwd: liveTurn?.cwd ?? session.cwd,
       ...(todos !== undefined ? { todos } : {}),
-      ...(opts.compact.llmSummarize
-        ? {
-            provider,
-            signal: liveTurn?.abort.signal ?? new AbortController().signal,
-          }
-        : { summary: mechanicalSummary(middle) }),
     })
+    if (!result) return
     messages = result.messages
     if (liveTurn) {
       liveTurn.messages = result.messages

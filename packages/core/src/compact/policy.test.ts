@@ -152,19 +152,6 @@ describe('shouldAutocompact', () => {
     ).toBe('compact')
   })
 
-  test('forceReactive compact even without an anchored sample', () => {
-    expect(
-      shouldAutocompact({
-        enabled: true,
-        estimatedTokens: 10,
-        model: model(),
-        compact: compact(),
-        consecutiveFailures: 0,
-        forceReactive: true,
-      }),
-    ).toBe('compact')
-  })
-
   test('circuit-breaker: 3 failures then skip', () => {
     expect(
       shouldAutocompact({

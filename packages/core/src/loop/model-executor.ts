@@ -3,14 +3,12 @@ import type { Message, ProviderErrorLike, ProviderRequest, StreamEvent, TokenUsa
 import type { LoopState, PhaseResult } from './phases'
 import type { ResearchModelAttempt } from '../research/types'
 import { markLastRequestAt } from '../compact/last-request'
-import { runAutocompact, selectCompactSpan } from '../compact/prune'
-import { compactSummary } from '../compact/summarize'
 import { getModelProfile } from '../cost/models'
-import { forgetReadsNotInTail } from '../tools/read-files'
 import { filterToolsForTurn } from '../tools/skill'
 import { isAbortError, nextOrAbort } from './abort'
 import { suffixGraceNotice } from './budget'
-import { isRestoredNotes, joinUserBlocks, startsUserTurn } from './repair'
+import { compactTurn } from './compact-turn'
+import { joinUserBlocks } from './repair'
 
 function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
   return {
@@ -88,7 +86,6 @@ function wireToolsForTurn(
   return tools
 }
 
-const SHORT_TRANSCRIPT = 12
 const OMITTED_TEXT = '(earlier conversation omitted)'
 
 /** One user message per run, since some servers require alternating roles. Keeps every block. */
@@ -318,60 +315,16 @@ export async function* streamModel(
   }
 }
 
-/** A third of the rows. A very short transcript also keeps the current prompt if half of it holds that. */
-function recoveryTail(messages: Message[]): number {
-  const third = Math.max(1, Math.floor(messages.length / 3))
-  if (messages.length >= SHORT_TRANSCRIPT) return third
-  const rows = messages.filter((msg) => !isRestoredNotes(msg))
-  const prompt = rows.findLastIndex(startsUserTurn)
-  const fromPrompt = rows.length - prompt
-  return prompt > 0 && fromPrompt <= Math.ceil(messages.length / 2) ? Math.max(third, fromPrompt) : third
-}
-
 async function* reactiveCompact(
   state: LoopState,
 ): AsyncGenerator<StreamEvent, { ok: boolean; aborted: boolean }> {
   if (state.turn.abort.signal.aborted) return { ok: false, aborted: true }
   try {
-    // A provider rejection after proactive compaction needs a smaller tail. The notes are written next to it,
+    // After a compaction in this turn, a rejection needs a smaller tail. The notes are written next to it,
     // and there is only one retry. selectCompactSpan still keeps complete tool-call/result pairs.
-    const compact = state.compactBoundaryId === undefined ? state.compact : {
-      ...state.compact,
-      protectLastMessages: Math.min(state.compact.protectLastMessages,
-        recoveryTail(state.turn.messages)),
-    }
-    const { middle } = await selectCompactSpan({
-      messages: state.turn.messages,
-      protectLastMessages: compact.protectLastMessages,
-      store: state.store,
-      sessionId: state.turn.sessionId,
-    })
-    if (middle.length === 0) return { ok: false, aborted: false }
-    const summary = await compactSummary(
-      middle,
-      state.compact,
-      state.provider,
-      state.model,
-      state.turn.abort.signal,
-    )
-    if (state.turn.abort.signal.aborted) return { ok: false, aborted: true }
-    const result = await runAutocompact({
-      messages: state.turn.messages,
-      compact,
-      model: state.model,
-      store: state.store,
-      sessionId: state.turn.sessionId,
-      generation: state.turn.compactGeneration,
-      summary,
-      cwd: state.turn.projectCwd ?? state.turn.cwd,
-      readCwd: state.turn.cwd,
-      ...(state.todos !== undefined ? { todos: state.todos } : {}),
-    })
-    state.turn.messages = result.messages
-    forgetReadsNotInTail(state.turn, result.messages)
-    state.turn.compactGeneration = result.generation
-    state.compactBoundaryId = result.messages.at(-1)?.id
-    yield { type: 'compact', summary, generation: result.generation }
+    const result = await compactTurn(state, state.compactBoundaryId === undefined ? 'if needed' : 'always')
+    if (!result) return { ok: false, aborted: false }
+    yield { type: 'compact', summary: result.summary, generation: result.generation }
     return { ok: true, aborted: false }
   } catch (error) {
     if (isAbortError(error) || state.turn.abort.signal.aborted) {

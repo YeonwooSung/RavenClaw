@@ -186,8 +186,8 @@ Related CLI: `raven resume [id]`, `raven sessions`, `raven show <id>`.
 
 - While `liveTurn !== null`, **queues** a one-slot flag and does not splice the live transcript
 - Runs after `liveTurn` is null (source = persisted / engine buffer messages). If it fails then, a warning `compaction failed: …` is shown and the finished turn is not affected
-- Protects the last `compact.protectLastMessages` rows
-- If there is nothing before that tail, it returns without writing
+- Protects the last `compact.protectLastMessages` rows, or about a third of the rows if that would keep all of them
+- If only prompts and summaries are before that tail, or nothing, it returns without writing
 - Otherwise runs autocompact (LLM summarize when `compact.llmSummarize` is on; else a mechanical summary)
 - Increments `session.compactGeneration`, `upsertSession`
 
@@ -626,7 +626,7 @@ No arg: `usage: /steer <text>`
 
 `engine.enqueueSteer(arg)` (trimmed empty strings are ignored). Notice: `steered (next round)`.
 
-The query loop injects steered text after a tool batch (`injectSteering`). After the turn, leftover steering is submitted as a **new** `runTurn`.
+The query loop adds steered text as a user row after the results of a tool batch (`injectSteering`), so it stays when old results are cleared. After the turn, leftover steering is submitted as a **new** `runTurn`.
 
 Different from `/tasks steer <id> <text>` (child agent) and from `/queue` (next user turn / `drainQueued`).
 

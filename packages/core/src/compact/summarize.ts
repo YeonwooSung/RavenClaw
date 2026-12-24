@@ -1,13 +1,14 @@
-import { midTurnKind } from '../loop/repair'
+import { isSummary, midTurnKind } from '../loop/repair'
 import type { CompactPolicy, Message, ModelProfile, Provider } from '../types'
 
 const SUMMARIZE_MAX_TOKENS = 1_024
 const SPAN_ITEM_CHARS = 800
+const EARLIER_SUMMARY_CHARS = 8_000
 
 const SUMMARIZE_PROMPT = [
   'RavenClaw is compacting a coding-agent transcript.',
   'Write a concise factual summary of the span below.',
-  'Preserve user goals, file paths, commands, outcomes, and unfinished work.',
+  'Preserve user goals and instructions, file paths, commands, outcomes, and unfinished work.',
   'Do not invent details. Do not paste raw tool dumps.',
 ].join(' ')
 
@@ -21,6 +22,17 @@ function clip(text: string, max: number): string {
   return text.length <= max ? text : text.slice(0, max)
 }
 
+/** What the user wrote, or an earlier summary without the prompt that is kept next to it. */
+function userText(msg: Message): string {
+  if (!isSummary(msg)) return clip(textOf(msg).trim(), SPAN_ITEM_CHARS)
+  const text = textOf({ ...msg, blocks: msg.blocks.filter((block) => block.type !== 'text' || !block.prompt) }).trim()
+  if (text.length <= EARLIER_SUMMARY_CHARS) return text
+  // The oldest goals are at its beginning and the latest work at its end.
+  const cut = '\n[...]\n'
+  const half = Math.floor((EARLIER_SUMMARY_CHARS - cut.length) / 2)
+  return `${text.slice(0, half)}${cut}${text.slice(-half)}`
+}
+
 function stringField(input: unknown, key: string): string | undefined {
   if (!input || typeof input !== 'object') return undefined
   const value = (input as Record<string, unknown>)[key]
@@ -32,8 +44,8 @@ export function mechanicalSummary(messages: Message[]): string {
   for (const msg of messages) {
     if (midTurnKind(msg) === 'hint') continue
     if (msg.role === 'user') {
-      const text = textOf(msg).trim()
-      if (text) lines.push(clip(text, SPAN_ITEM_CHARS))
+      const text = userText(msg)
+      if (text) lines.push(text)
       continue
     }
     if (msg.role !== 'assistant') continue
@@ -54,7 +66,7 @@ function renderSpan(messages: Message[]): string {
   return messages
     .filter((msg) => midTurnKind(msg) !== 'hint')
     .map((msg) => {
-      if (msg.role === 'user') return `User: ${clip(textOf(msg), SPAN_ITEM_CHARS)}`
+      if (msg.role === 'user') return `${isSummary(msg) ? 'Earlier summary' : 'User'}: ${userText(msg)}`
       if (msg.role === 'assistant') {
         const bits: string[] = []
         for (const block of msg.blocks) {

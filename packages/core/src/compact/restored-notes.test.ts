@@ -277,7 +277,10 @@ for (const [name, open] of stores) {
       const rows = [...chat(1), unstored, use('c', 'c1'), result('r', 'c1')]
       const t = await start(rows.filter((msg) => msg !== unstored))
       const live = await t.compact(rows, 3)
-      expect(lines(live)).toEqual(['user: SUMMARY', 'assistant: [tool_use]', 'tool: result c1', `hint: ${NOTES}`])
+      expect(lines(live)).toEqual([
+        'user: SUMMARY\n\nThe latest request of the user before this point, word for word:\nunstored',
+        'assistant: [tool_use]', 'tool: result c1', `hint: ${NOTES}`,
+      ])
       expect(await t.stored()).toEqual(live)
     })
 

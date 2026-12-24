@@ -306,7 +306,7 @@ SDK `createRootTools`에 없는 CLI 루트 툴: `NotebookEdit`, `TaskSteer`, `Ad
 7. `runToolRound` — **먼저** `persistToolCalls`한다. 실패면 `persist_failed`로 pair하고 실행하지 않는다. 그다음 `partitionToolCalls`로 배치를 나누고 `decidePermission` 후 실행한다.
 8. `finalizeRound`는 도구 결과를 저장한다. 일시적인 busy 또는 locked 오류가 나면 50ms 후 같은 메시지 ID로 결과 저장만 한 번 더 시도한다. 저장에 실패하면 incomplete 기록을 시도하고 `results_persist_failed`로 종료한다.
 
-`injectMidTurnHint` (`packages/core/src/prompt/cache.ts`)는 대화의 끝만 건드린다. 마지막 행이 tool 결과면 그 텍스트에 suffix하고, 아니거나 합치면 결과가 100k 한도를 넘을 때는 user 행을 추가한다. 그래서 요청은 user role로 끝난다. 다음 요청 전에 더하는 텍스트(`/steer`, queue, 막힌 호출 안내, 마지막 라운드 안내)가 이 함수를 탄다. empty nudge, verify-on-stop 같은 nudge는 `applyMidTurnHint`가 항상 새 행으로 추가한다. 마지막 tool 결과를 이미 보냈을 수 있기 때문이다. 응답을 먼저 persist하고 그다음 힌트를 persist한다. 추가한 행은 텍스트 블록에 `midTurn: 'hint'`(`/steer` 텍스트는 `'steer'`)를 달아 저장한다. 표시된 행은 턴을 시작하지 않는다. `/rewind`와 `/retry`는 앞의 프롬프트와 함께 버리고, role repair는 프롬프트와 합치지 않으며, `/branch`는 `hint` 또는 `steer`로 표시한다.
+`injectMidTurnHint` (`packages/core/src/prompt/cache.ts`)는 대화의 끝만 건드린다. 마지막 행이 tool 결과면 그 텍스트에 suffix하고, 아니거나 합치면 결과가 100k 한도를 넘을 때는 user 행을 추가한다. 그래서 요청은 user role로 끝난다. 다음 요청 전에 더하는 harness 안내(막힌 호출, 마지막 라운드)가 이 함수를 탄다. `/steer`와 queue 텍스트는 항상 배치의 모든 결과 뒤에 별도 user 행으로 들어가므로 오래된 결과를 비워도 남는다. empty nudge, verify-on-stop 같은 nudge는 `applyMidTurnHint`가 항상 새 행으로 추가한다. 마지막 tool 결과를 이미 보냈을 수 있기 때문이다. 응답을 먼저 persist하고 그다음 힌트를 persist한다. 추가한 행은 텍스트 블록에 `midTurn: 'hint'`(`/steer` 텍스트는 `'steer'`)를 달아 저장한다. 표시된 행은 턴을 시작하지 않는다. `/rewind`와 `/retry`는 앞의 프롬프트와 함께 버리고, role repair는 프롬프트와 합치지 않으며, `/branch`는 `hint` 또는 `steer`로 표시한다.
 
 요청은 user role로 시작하고 끝난다. 기록이 응답 앞에서 잘렸으면 `(earlier conversation omitted)`를 먼저 보낸다. 이어진 user 행은 블록을 모두 유지한 채 한 메시지로 보낸다. 저장하지 않는 memory/learn nudge는 `assembleRequest`가 해당 프롬프트 바로 뒤에 붙이므로(`requestHints`) 이후 요청에서도 자리가 같다. Anthropic 어댑터는 assistant 메시지로 시작하거나 끝나는 요청에 재시도하지 않는 `ProviderError`를 던진다.
 
@@ -420,7 +420,7 @@ CLI `createRootTools` (`packages/cli/src/engine.ts`)가 실제로 조립하는 �
 | `Skill` | 스킬 본문 또는 스킬 디렉터리 파일을 로드. `allowed-tools`는 턴 풀을 줄인다 |
 | `TodoWrite` | 세션 체크리스트 |
 | `TaskOutput` `TaskStop` | 백그라운드 Bash/Agent |
-| `TaskSteer` | **라이브 Agent에만.** Bash이거나 아직 시작하지 않았거나 끝난 태스크는 실패. 툴을 재실행하지 않고 다음 child 결과에 힌트를 suffix |
+| `TaskSteer` | **라이브 Agent에만.** Bash이거나 아직 시작하지 않았거나 끝난 태스크는 실패. 툴을 재실행하지 않고 child의 다음 툴 라운드 뒤에 user 행으로 추가 |
 | `AskUser` | 객관식. leftover-ask. `dontAsk`에서는 거절 |
 | `SetOutput` | 자식 structured 출력 |
 | `AddDir` | 세션 permission root 추가 |
@@ -562,7 +562,7 @@ TUI 트랜스크립트 창은 `TRANSCRIPT_WINDOW = 200`이다. compact의 `prote
 - config의 `compact.llmSummarize` 기본은 true. 코드 default policy의 `llmSummarize`는 false이고, CLI가 config로 덮어쓴다
 - cache expiry 1시간, 최소 2k 토큰이면 compact
 
-compact가 켜져 있으면 라운드 전 `maybeCompact`가 매번 tool-result budget을 적용한다. 100k자를 넘는 결과는 처음 보내기 전에 미리보기로 줄인다. 자체 한도가 있는 Read와 디스크에 저장된 결과는 제외한다. 툴이 스스로 자르고 붙인 안내문은 길이에 넣지 않는다. 임계 아래에서는 그 밖에 아무것도 바꾸지 않는다. 이미 보낸 메시지가 같아야 provider의 prompt cache가 유지되기 때문이다. 임계를 넘으면 먼저 microcompact(보호 꼬리 밖의 `Read`/`Grep`/`Glob`/`Bash`/`Agent` 결과를 stub)를 하고, provider가 보고한 크기에서 비운 만큼을 뺀다(실패 한도에서는 빼지 않는다). 그래도 임계를 넘으면 중간을 요약하고 `runAutocompact`가 요약을 남긴 꼬리 앞에 잇는다. 옛 행은 active로 남지만 현재 경로에서 빠진다. 요약은 user 행으로 맨 앞에 들어가고, 남긴 꼬리가 user 행으로 시작하면 짧은 assistant 행이 뒤따른다. `/compact`는 `compactNow`로 같은 경로를 탄다. `liveTurn !== null`이면 한 슬롯 플래그만 세우고, `liveTurn`이 null이 된 뒤에 돌린다 (라이브 transcript를 splice하지 않음).
+compact가 켜져 있으면 라운드 전 `maybeCompact`가 매번 tool-result budget을 적용한다. 100k자를 넘는 결과는 처음 보내기 전에 미리보기로 줄인다. 자체 한도가 있는 Read와 디스크에 저장된 결과는 제외한다. 툴이 스스로 자르고 붙인 안내문은 길이에 넣지 않는다. 임계 아래에서는 그 밖에 아무것도 바꾸지 않는다. 이미 보낸 메시지가 같아야 provider의 prompt cache가 유지되기 때문이다. 임계를 넘으면 먼저 microcompact(보호 꼬리 밖의 `Read`/`Grep`/`Glob`/`Bash`/`Agent` 결과를 stub)를 하고, provider가 보고한 크기에서 비운 만큼을 뺀다(실패 한도에서는 빼지 않는다). 그래도 임계를 넘으면 중간을 요약하고 `runAutocompact`가 요약을 남긴 꼬리 앞에 잇는다. 옛 행은 active로 남지만 현재 경로에서 빠진다. 요약은 user 행으로 맨 앞에 들어가며(`summary` 표시가 있어 프롬프트로 세지 않는다), 남긴 꼬리가 user 행으로 시작하면 짧은 assistant 행이 뒤따른다. 이전 요약은 8,000자까지 다음 요약에 들어간다. 남긴 꼬리에 프롬프트가 없으면 요약 행이 마지막 프롬프트를 원문 그대로(`prompt` 블록, 최대 20,000자, 작은 컨텍스트에서는 더 적게, 잘리면 안내 포함) 그 턴의 이후 compact에도 계속 가진다. `maybeCompact`, reactive compact, `/compact`는 모두 `compactTranscript`(`compact/prune.ts`)를 쓴다. `protectLastMessages`가 모든 행을 덮으면 `/compact`, provider overflow, hard limit의 `maybeCompact`는 행의 약 1/3만 남긴다. 자를 것이 프롬프트와 요약뿐이면 하지 않는다. `/compact`는 `compactNow`로 같은 경로를 탄다. `liveTurn !== null`이면 한 슬롯 플래그만 세우고, `liveTurn`이 null이 된 뒤에 돌린다 (라이브 transcript를 splice하지 않음).
 
 할 일, 계획, 최근 파일, 스킬은 맨 끝에 user 행 하나로 복원한다(`midTurn: 'hint'`, `restored: true`). 이 행은 splice 다음에 따로 저장한다. 저장에 실패하거나 결과를 기다리는 tool 호출이 있으면 노트 없이 압축만 유지한다. 다음 압축은 옛 노트 행을 경로에서 빼고(`dropIds`) 새로 쓴다. 파일과 스킬 노트는 같은 한도 안에서 이어 간다. 단, 남은 대화에 같은 대상의 더 새로운 Read나 Skill이 있거나, 파일의 mtime이 Read 때와 다르거나(기록이 없어도), 현재 규칙이 그 파일의 Read를 거부하거나, 스킬이 비활성화되었거나 없어졌으면 버린다. 새 Read도 그 뒤에 파일이 바뀌었으면 복원하지 않는다. 실패한 호출은 무시하고, `offset`이나 `limit`을 쓴 Read는 바뀌지 않은 파일의 전체 사본을 대신하지 않는다. 검색과 `listBranchNodes`는 이 행을 제외한다. 꼬리는 `selectCompactSpan`이 고르며, 스토어의 현재 경로에 있는 행에서 시작한다. 그래서 저장된 적 없는 행 때문에 splice가 실패하지 않는다.
 
