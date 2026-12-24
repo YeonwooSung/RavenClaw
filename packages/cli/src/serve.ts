@@ -875,6 +875,7 @@ export async function handleServeRequest(req: Request, ctx: ServeRequestContext)
         {
           accepted: true,
           sessionId: sid,
+          notice: rewound.notice,
           ...(rewound.droppedText !== undefined ? { droppedText: rewound.droppedText } : {}),
         },
         { status: 202 },

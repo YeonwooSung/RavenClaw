@@ -1,5 +1,6 @@
 import { resolve } from 'node:path'
 import type { Tool, ToolContext } from '../types'
+import { trackWrite } from '../session/file-history'
 import {
   applyNotebookEdit,
   parseNotebook,
@@ -95,19 +96,15 @@ export function createNotebookEditTool(
       if (!edited.ok) return `NotebookEdit failed: ${edited.message}`
 
       try {
-        if (isApprovedExternalFile(ctx, resolved)) {
-          if (isToolFileStale(ctx, resolved, candidate)) return 'NotebookEdit failed: file changed since last Read'
-        } else {
-          ctx.fileHistory?.snapshot(resolved)
+        const external = isApprovedExternalFile(ctx, resolved)
+        if (external && isToolFileStale(ctx, resolved, candidate)) {
+          return 'NotebookEdit failed: file changed since last Read'
         }
-        const written = await writeNotebookText(
-          resolved,
-          stringifyNotebook(parsed.value),
-          ctx,
-          fs,
-          backend,
-        )
-        if (!written.ok) return `NotebookEdit failed: ${written.message}`
+        const text = stringifyNotebook(parsed.value)
+        await trackWrite(external ? undefined : ctx.fileHistory, resolved, text, async () => {
+          const written = await writeNotebookText(resolved, text, ctx, fs, backend)
+          if (!written.ok) throw new Error(written.message)
+        })
       } catch (error) {
         if (isAbortError(error) || ctx.signal.aborted) throw abortError()
         return `NotebookEdit failed: ${errorMessage(error)}`

@@ -1,5 +1,6 @@
 import { resolve } from 'node:path'
 import type { Tool, ToolContext } from '../types'
+import { trackWrite } from '../session/file-history'
 import { parseWithSchema } from './parse'
 import { appendLintBlock, lintWrittenFile } from './lint'
 import { isHardDeniedWritePath, resolveWritePath } from './write'
@@ -148,8 +149,8 @@ async function createFile(
       return { ok: false, message: `file already exists: ${inputPath}` }
     }
     await fs.mkdirParent(resolved)
-    if (!isApprovedExternalFile(ctx, resolved)) ctx.fileHistory?.snapshot(resolved)
-    await fs.writeFile(resolved, content, { createOnly: true })
+    await trackWrite(isApprovedExternalFile(ctx, resolved) ? undefined : ctx.fileHistory, resolved, content, () =>
+      fs.writeFile(resolved, content, { createOnly: true }))
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw error
     return { ok: false, message: errorMessage(error) }
@@ -181,9 +182,10 @@ async function updateFile(
   const patched = applyUnifiedDiff(text, diff)
   if (patched.ok === false) return patched
   try {
-    if (!isApprovedExternalFile(ctx, resolved)) ctx.fileHistory?.snapshot(resolved)
-    const expectedMtimeMs = isApprovedExternalFile(ctx, resolved) ? ctx.turn.readFileMtimes?.get(resolved) : undefined
-    await fs.writeFile(resolved, patched.text, expectedMtimeMs === undefined ? undefined : { expectedMtimeMs })
+    const external = isApprovedExternalFile(ctx, resolved)
+    const expectedMtimeMs = external ? ctx.turn.readFileMtimes?.get(resolved) : undefined
+    await trackWrite(external ? undefined : ctx.fileHistory, resolved, patched.text, () =>
+      fs.writeFile(resolved, patched.text, expectedMtimeMs === undefined ? undefined : { expectedMtimeMs }))
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw error
     return { ok: false, message: errorMessage(error) }
@@ -209,12 +211,11 @@ async function deleteFile(
     return { ok: false, message: errorMessage(error) }
   }
   try {
-    if (isApprovedExternalFile(ctx, resolved)) {
-      if (isToolFileStale(ctx, resolved, candidate)) return { ok: false, message: 'file changed since last Read' }
-    } else {
-      ctx.fileHistory?.snapshot(resolved)
+    const external = isApprovedExternalFile(ctx, resolved)
+    if (external && isToolFileStale(ctx, resolved, candidate)) {
+      return { ok: false, message: 'file changed since last Read' }
     }
-    await fs.unlink(resolved)
+    await trackWrite(external ? undefined : ctx.fileHistory, resolved, null, () => fs.unlink(resolved))
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw error
     return { ok: false, message: errorMessage(error) }

@@ -42,7 +42,7 @@ import {
 } from './pairing'
 import { forgetReadsNotInTail, markReadPath, recordReadFile, stampReadMtime } from '../tools/read-files'
 import type { TodoItem } from '../tools/todo'
-import { lastUserText, maybeFinishRewindReset, rewindLastTurn, rewindToCheckpoint } from '../session/rewind'
+import { lastUserText, maybeFinishRewindReset, rewindLastTurn, rewindToCheckpoint, type RewindResetResult } from '../session/rewind'
 import {
   clearSessionJobError,
   maybeCommitJob,
@@ -99,6 +99,11 @@ function titleFromUserText(text: string): string | undefined {
   const line = first.replace(/\s+/g, ' ').trim()
   if (line === '') return undefined
   return line.length <= TITLE_MAX ? line : line.slice(0, TITLE_MAX)
+}
+
+function trailingUserIds(messages: Message[]): string[] {
+  const lastOther = messages.findLastIndex((msg) => msg.role !== 'user')
+  return messages.slice(lastOther + 1).map((msg) => msg.id)
 }
 
 function sessionTodosOf(session: { todos?: TodoItem[] }): TodoItem[] | undefined {
@@ -166,6 +171,15 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
   let cancelBackgroundReview: (() => void) | undefined
   let replayAbort: AbortController | undefined
   let dontAsk = new AbortController()
+
+  // What an interrupted rewind did outside a call that shows its notice.
+  let unseenRewindNotice: string | undefined
+
+  async function finishRewind(): Promise<RewindResetResult> {
+    const finished = await maybeFinishRewindReset({ session, store: opts.store, messages })
+    if (finished.ran && (!finished.ok || finished.savedRef !== undefined)) unseenRewindNotice = finished.notice
+    return finished
+  }
 
   function dontAskSignal(): AbortSignal {
     if ((liveTurn?.permissionMode ?? session.permissionMode) !== 'dontAsk' && dontAsk.signal.aborted) {
@@ -587,6 +601,10 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         verifyExternalFileApproval(decision, row.externalFiles)
         ctx.externalFiles = row.externalFiles
       }
+      if (ownsHistoryTurn && liveTurn === null) {
+        const last = messages.findLast((msg) => msg.role === 'user')
+        fileHistory.continueTurn?.(last ? [last.id] : [])
+      }
       const output = await tool.execute(parsed.value, ctx)
       const formatted = formatSettledOutput(tool, output)
       const result = classifyToolOutcome(row.tool, parsed.value, output, ctx.signal)
@@ -734,6 +752,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
     async rewindLast() {
       const finished = await this.maybeFinishRewindReset()
       if (finished.ran) {
+        unseenRewindNotice = undefined
         return finished.ok
           ? { ok: true, notice: finished.notice ?? 'nothing to rewind' }
           : { ok: false, notice: finished.notice ?? 'rewind reset failed' }
@@ -789,6 +808,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
     async branchAt(messageId: string) {
       const finished = await this.maybeFinishRewindReset()
       if (finished.ran) {
+        unseenRewindNotice = undefined
         return finished.ok
           ? { ok: true as const, notice: finished.notice ?? 'nothing to rewind' }
           : { ok: false as const, notice: finished.notice ?? 'rewind reset failed' }
@@ -818,7 +838,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
 
     maybeFinishRewindReset() {
       if (liveTurn !== null) return Promise.resolve({ ran: false, ok: true })
-      return maybeFinishRewindReset({ session, store: opts.store, messages })
+      return finishRewind()
     },
 
     async clearKeepId() {
@@ -890,7 +910,11 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
       }
       const stopLockRenew = lock ? startLockRenew(opts.store, session.id, lock) : undefined
       try {
-      await maybeFinishRewindReset({ session, store: opts.store, messages })
+      await finishRewind()
+      if (unseenRewindNotice !== undefined) {
+        yield { type: 'status', message: unseenRewindNotice }
+        unseenRewindNotice = undefined
+      }
       await whenTreeStop()
       const pending = await listOwnedPendingAsks()
       const unpaired: PendingAsk[] = []
@@ -945,8 +969,11 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         blocks,
         createdAt: Date.now(),
       }
+      // Role repair merges a run of user messages into its first one, so dropping
+      // any of them drops this turn.
+      const turnMessageIds = [...trailingUserIds(messages), userMsg.id]
       messages = [...messages, userMsg]
-      if (ownsHistoryTurn) fileHistory.beginTurn()
+      if (ownsHistoryTurn) fileHistory.beginTurn(turnMessageIds)
 
       const turn: Turn = {
         id: crypto.randomUUID(),
@@ -997,7 +1024,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         }
         messages = messages.slice(0, -1)
         setLiveTurn(null)
-        fileHistory.endTurn()
+        if (ownsHistoryTurn) fileHistory.endTurn()
         if (compactQueued) {
           compactQueued = false
           try {
@@ -1335,7 +1362,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
     },
   }
   if (session.job?.pendingResetSha) {
-    await maybeFinishRewindReset({ session, store: opts.store, messages })
+    await finishRewind()
   }
   return engine
 }

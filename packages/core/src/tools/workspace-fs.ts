@@ -32,7 +32,7 @@ export type WorkspaceFs = {
   readFile(path: string): Promise<string>
   readFileBuffer(path: string): Promise<Buffer>
   openRead(path: string): number
-  writeFile(path: string, content: string, opts?: { createOnly?: boolean; expectedMtimeMs?: number }): Promise<void>
+  writeFile(path: string, content: string | Uint8Array, opts?: { createOnly?: boolean; expectedMtimeMs?: number }): Promise<void>
   mkdir(path: string): Promise<void>
   mkdirParent(path: string): Promise<void>
   unlink(path: string): Promise<void>

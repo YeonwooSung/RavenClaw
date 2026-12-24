@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { Tool, ToolContext } from '../types'
+import { trackWrite } from '../session/file-history'
 import { parseWithSchema } from './parse'
 import { appendLintBlock, lintWrittenFile } from './lint'
 import { isApprovedExternalFile, isToolFileStale, markToolFileRead, wasToolFileRead } from './read-files'
@@ -81,12 +82,12 @@ export function createWriteTool(backend?: TerminalBackend): Tool<WriteInput, str
       try {
         const external = isApprovedExternalFile(ctx, resolved)
         await fs.mkdirParent(resolved)
-        if (!external) ctx.fileHistory?.snapshot(resolved)
         const expectedMtimeMs = external && exists ? ctx.turn.readFileMtimes?.get(resolved) : undefined
-        await fs.writeFile(resolved, input.content, {
-          createOnly: !exists,
-          ...(expectedMtimeMs === undefined ? {} : { expectedMtimeMs }),
-        })
+        await trackWrite(external ? undefined : ctx.fileHistory, resolved, input.content, () =>
+          fs.writeFile(resolved, input.content, {
+            createOnly: !exists,
+            ...(expectedMtimeMs === undefined ? {} : { expectedMtimeMs }),
+          }))
       } catch (error) {
         if (error instanceof Error && error.name === 'AbortError') throw error
         const message = error instanceof Error ? error.message : String(error)

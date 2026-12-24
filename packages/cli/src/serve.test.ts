@@ -2340,6 +2340,7 @@ describe('handleServeRequest', () => {
     expect(await ok.json()).toEqual({
       accepted: true,
       sessionId: 's1',
+      notice: 'dropped 2 messages',
       droppedText: 'old prompt',
     })
     expect(rewindCalls).toBe(1)

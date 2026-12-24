@@ -457,6 +457,8 @@ Notices (`formatUndoNotice`):
 - `nothing to undo`
 - `undo after the turn finishes` — the only generation is still **open** (live turn snapshots)
 - `undo: restored N` / `undo: removed N` / `undo: restored A, removed B`
+- `; left as is because something else changed them: <paths>` — the content is not what the agent's file tools last wrote in that turn (your edit, Bash, a formatter). These files are never overwritten or deleted, and the next `/undo` moves on to the turn before
+- `; could not restore: <paths>` — kept for another `/undo`
 
 Does **not** drop conversation messages. That is `/rewind`.
 
@@ -472,7 +474,11 @@ Does **not** drop conversation messages. That is `/rewind`.
 
 1. If `liveTurn` or a running `type === 'agent'` task: `{ ok: false, notice: 'a turn is in progress' }`
 2. **Job session** (`session.job`): `rewindToCheckpoint` — drop the last user turn, persist compact `rewind` **before** `git reset --hard` in the job worktree to the nearest earlier assistant checkpoint sha (or `job.baseCommitSha`), restore that todo snapshot, write project `.ravenclaw/todo.json`. Failure notices: `rewind persist failed` (HEAD unchanged) / `rewind reset failed: …` (drop kept) / `nothing to rewind`. Projection I/O fail appends `; todo.json write failed: …` and stays `ok`.
-3. **No-job session:** if the last file-history generation is still open → `a turn is in progress`; else drop messages from the last user turn onward (`dropLastUserTurn`), persist via `store.recordCompact(..., 'rewind', droppedIds)` (failure: `rewind persist failed`, messages unchanged), then `fileHistory.undo()`. After a successful drop, restore `session.todos` from the last remaining assistant `todoSnapshot` (persist-first upsert) and re-project `.ravenclaw/todo.json` under `session.cwd`. No remaining assistant → `[]`. Remaining assistants with no checkpoint (pre-horizon) leave todos and do not write the file. Projection I/O fail appends `; todo.json write failed: …` and stays `ok`. `/undo` does not restore todos.
+   - Uncommitted changes are saved first, as a commit under `refs/raven/rewind/<session id>/<timestamp>`: tracked, staged and untracked files, without hooks or index changes. Ignored files are left out unless the reset would overwrite them. The notice adds `; uncommitted changes saved as <ref>`. Get files back with `git checkout <ref> -- <path>`; content that was staged but differed from the file is in `<ref>^2`. RavenClaw never deletes these refs.
+   - If saving fails: `rewind reset failed: could not save uncommitted changes, nothing was reset: …`. Nothing is dropped.
+   - If the target checkpoint was taken with uncommitted edits, the notice adds `; the checkpoint had uncommitted edits, which are not part of it`.
+   - A reset interrupted by a crash follows the same rules when it is finished; the next turn shows its notice as a status line.
+3. **No-job session:** if the last file-history generation is still open → `a turn is in progress`; else drop messages from the last user turn onward (`dropLastUserTurn`), persist via `store.recordCompact(..., 'rewind', droppedIds)` (failure: `rewind persist failed`, messages unchanged), then undo the files of the dropped turn only (`fileHistory.undoTurn(droppedIds)`; same skip rule and notices as `/undo`). A turn without file changes restores nothing. If the files cannot be restored the notice adds `; files not restored: …`: the turn ran in an earlier process or was compacted away, or only a message steered into it was dropped (rewind again to drop the whole turn). After a successful drop, restore `session.todos` from the last remaining assistant `todoSnapshot` (persist-first upsert) and re-project `.ravenclaw/todo.json` under `session.cwd`. No remaining assistant → `[]`. Remaining assistants with no checkpoint (pre-horizon) leave todos and do not write the file. Projection I/O fail appends `; todo.json write failed: …` and stays `ok`. `/undo` does not restore todos.
 4. Notice (`formatRewindNotice`):
    - no file change and no drop: `nothing to rewind`
    - files only: same as `/undo`

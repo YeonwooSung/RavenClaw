@@ -291,6 +291,8 @@ Esc로 취소한다. OpenTUI에서는 `/theme`가 현재 테마와 선택지를 
 - 열 세대에 스냅샷이 있으면 `undo after the turn finishes`
 - 없으면 `nothing to undo`
 - 있으면 `undo: restored N, removed M` (해당 항목만)
+- 그 턴에서 에이전트의 파일 도구가 마지막으로 쓴 내용과 현재 내용이 다르면(사용자 편집, Bash, 포매터) 덮어쓰거나 지우지 않고 `; left as is because something else changed them: <paths>`로 알린다. 다음 `/undo`는 그 이전 턴으로 넘어간다
+- 복원하지 못한 파일은 `; could not restore: <paths>`. 다시 `/undo`할 수 있다
 - 대화 메시지는 그대로. 메시지도 버리려면 `/rewind`
 - 백업은 호스트 `~/.ravenclaw/file-history/<sessionId>/`. docker(+image)+inject면 워크스페이스 restore/remove는 컨테이너. omit/local은 호스트
 
@@ -300,10 +302,14 @@ Esc로 취소한다. OpenTUI에서는 `/theme`가 현재 테마와 선택지를 
 - live turn이거나 running `type === 'agent'` 태스크가 있으면 `a turn is in progress`
 - unpaired owned `pending_asks`가 있으면 `pending permission ask` (drop 없음)
 - **job 세션** (`session.job`): `rewindToCheckpoint` — 마지막 user 턴 drop, compact `rewind` persist를 `git reset --hard` **전에**, job worktree에서 이전 assistant 체크포인트 sha(또는 `job.baseCommitSha`)로 reset, 해당 todo 스냅샷 복원, 프로젝트 `.ravenclaw/todo.json` 기록. 실패 notice: `rewind persist failed` (HEAD 불변) / `rewind reset failed: …` (drop 유지) / `nothing to rewind`. projection I/O 실패는 `; todo.json write failed: …`를 붙이고 `ok` 유지
-- **job 없는 세션**: 열린 file-history generation이면 `a turn is in progress`. 아니면 마지막 user부터 drop + 그 generation undo. persist 실패: `rewind persist failed` (메시지는 그대로). drop 성공 후 남은 assistant `todoSnapshot`으로 `session.todos` 복원(persist-first)하고 `session.cwd`의 `.ravenclaw/todo.json`을 다시 씀. 남은 assistant가 없으면 `[]`. checkpoint 없는 예전 transcript는 todos를 그대로 두고 파일을 쓰지 않음. projection I/O 실패는 `; todo.json write failed: …`이고 `ok` 유지. `/undo`는 todos를 되돌리지 않음
+  - reset 전에 커밋되지 않은 변경(tracked, staged, untracked)을 `refs/raven/rewind/<session id>/<timestamp>` 커밋으로 저장한다. hook을 실행하지 않고 인덱스도 바꾸지 않는다. ignored 파일은 reset이 덮어쓸 때만 포함한다. notice에 `; uncommitted changes saved as <ref>`. 되찾기: `git checkout <ref> -- <path>`. 파일과 달랐던 staged 내용은 `<ref>^2`에 있다. 이 ref는 자동으로 지우지 않는다
+  - 저장에 실패하면 `rewind reset failed: could not save uncommitted changes, nothing was reset: …`이고 아무것도 drop하지 않는다
+  - 대상 체크포인트가 커밋되지 않은 편집이 있는 상태였다면 `; the checkpoint had uncommitted edits, which are not part of it`
+  - 크래시로 중단된 reset을 마무리할 때도 같다. notice는 다음 턴의 status 줄로 나온다
+- **job 없는 세션**: 열린 file-history generation이면 `a turn is in progress`. 아니면 마지막 user부터 drop + 드롭된 턴의 파일만 undo(`fileHistory.undoTurn`, skip 규칙은 `/undo`와 동일). 파일을 바꾸지 않은 턴은 아무것도 복원하지 않는다. 이전 프로세스의 턴이거나 compact로 사라졌거나 steer로 끼어든 메시지만 드롭된 경우 `; files not restored: …`. persist 실패: `rewind persist failed` (메시지는 그대로). drop 성공 후 남은 assistant `todoSnapshot`으로 `session.todos` 복원(persist-first)하고 `session.cwd`의 `.ravenclaw/todo.json`을 다시 씀. 남은 assistant가 없으면 `[]`. checkpoint 없는 예전 transcript는 todos를 그대로 두고 파일을 쓰지 않음. projection I/O 실패는 `; todo.json write failed: …`이고 `ok` 유지. `/undo`는 todos를 되돌리지 않음
 - 성공 시 `droppedText`는 마지막 user text 블록 연결(이미지 무시). `/rewind` 슬래시는 notice만 출력
 - notice: `nothing to rewind` / `dropped 1 message` / `dropped N messages` / 파일 부분과 `; `로 결합
-- compact 세대에 `rewind`로 기록
+- 매번 새 compact 세대에 `rewind`로 기록 (`compactGeneration++`)
 - 관련: `/undo`, `/retry`, `/job`
 
 ### `/branch [n]`

@@ -811,13 +811,24 @@ export function createSqliteStore(dbPath: string): SessionStore {
     }
   })
 
+  function insertBoundaryOnce(sessionId: string, generation: number, summary: string): void {
+    try {
+      insertBoundary.run(sessionId, generation, Date.now(), summary)
+    } catch (error) {
+      if (isUniqueConstraint(error)) {
+        throw new PersistError('unknown', 'compact generation already used')
+      }
+      throw error
+    }
+  }
+
   const recordCompactTx = db.transaction(
     (sessionId: string, generation: number, summary: string, inactivatedIds: string[]) => {
       for (const id of inactivatedIds) {
         inactivateMessage.run(id)
       }
       repairLeaf(sessionId)
-      insertBoundary.run(sessionId, generation, Date.now(), summary)
+      insertBoundaryOnce(sessionId, generation, summary)
       bumpCompact.run(generation, Date.now(), sessionId)
     },
   )
@@ -868,14 +879,7 @@ export function createSqliteStore(dbPath: string): SessionStore {
       } else {
         updateLeaf.run(last.id, sessionId)
       }
-      try {
-        insertBoundary.run(sessionId, opts.generation, Date.now(), opts.summaryText)
-      } catch (error) {
-        if (isUniqueConstraint(error)) {
-          throw new PersistError('unknown', 'compact generation already used')
-        }
-        throw error
-      }
+      insertBoundaryOnce(sessionId, opts.generation, opts.summaryText)
       bumpCompact.run(opts.generation, Date.now(), sessionId)
     },
   )

@@ -788,6 +788,8 @@ export function App(props: AppProps) {
               if (!rewound.ok) return
               if (parsed.arg !== undefined && parsed.arg.trim() !== '') {
                 void runTurn(parsed.arg)
+                // Starting a turn clears the notice, which may name saved work.
+                setNotice(rewound.notice)
               }
             })()
             return

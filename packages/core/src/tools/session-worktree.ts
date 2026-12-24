@@ -17,7 +17,7 @@ export type WorktreeExitAction = 'keep' | 'remove'
 
 const GIT_TIMEOUT_MS = 30_000
 /** Room for the SHA of every commit in a large history. */
-const HISTORY_MAX_BUFFER = 256 * 1024 * 1024
+export const HISTORY_MAX_BUFFER = 256 * 1024 * 1024
 const NAMED_COMMITS = 5
 const NAMED_REFS = 5
 
@@ -287,7 +287,11 @@ export function saveCommits(cwd: string, sessionId: string, shas: string[]): str
 }
 
 function savedRefPrefix(sessionId: string): string {
-  return `refs/raven/saved/${sessionId.replace(/[^A-Za-z0-9_-]/g, '_') || 'session'}/`
+  return `refs/raven/saved/${refSafeId(sessionId)}/`
+}
+
+export function refSafeId(sessionId: string): string {
+  return sessionId.replace(/[^A-Za-z0-9_-]/g, '_') || 'session'
 }
 
 /** The refs to show and the command to look at them; a long list becomes its common prefix. */
@@ -414,12 +418,14 @@ export function runGit(
   cwd: string,
   args: string[],
   maxBuffer?: number,
+  indexFile?: string,
 ): { ok: boolean; stdout: string; stderr: string } {
   try {
-    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+    const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' }
     delete env.GIT_DIR
     delete env.GIT_WORK_TREE
     delete env.GIT_INDEX_FILE
+    if (indexFile !== undefined) env.GIT_INDEX_FILE = indexFile
     const result = spawnSync('git', args, {
       cwd,
       encoding: 'utf8',

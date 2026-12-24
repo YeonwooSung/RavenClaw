@@ -1,5 +1,6 @@
 import { resolve } from 'node:path'
 import type { Tool, ToolContext } from '../types'
+import { trackWrite } from '../session/file-history'
 import { parseWithSchema } from './parse'
 import { appendLintBlock, lintWrittenFile } from './lint'
 import { isHardDeniedWritePath, resolveWritePath } from './write'
@@ -100,11 +101,12 @@ export function createEditTool(backend?: TerminalBackend): Tool<EditInput, strin
       }
 
       try {
-        if (!isApprovedExternalFile(ctx, resolved)) ctx.fileHistory?.snapshot(resolved)
+        const external = isApprovedExternalFile(ctx, resolved)
         const updated = text.replace(replacement.oldString, () => replacement.newString)
-        const expectedMtimeMs = isApprovedExternalFile(ctx, resolved) ? ctx.turn.readFileMtimes?.get(resolved) : undefined
-        await fs.writeFile(resolved, crlf ? restoreCrlf(updated) : updated,
-          expectedMtimeMs === undefined ? undefined : { expectedMtimeMs })
+        const content = crlf ? restoreCrlf(updated) : updated
+        const expectedMtimeMs = external ? ctx.turn.readFileMtimes?.get(resolved) : undefined
+        await trackWrite(external ? undefined : ctx.fileHistory, resolved, content, () =>
+          fs.writeFile(resolved, content, expectedMtimeMs === undefined ? undefined : { expectedMtimeMs }))
       } catch (error) {
         if (error instanceof Error && error.name === 'AbortError') throw error
         const message = error instanceof Error ? error.message : String(error)
