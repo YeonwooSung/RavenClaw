@@ -86,7 +86,7 @@ describe('loadLocalPlugins', () => {
     expect(tools[0]?.description).toBe('echo stdin')
     expect(await tools[0]!.checkPermissions({}, makeCtx(cwd))).toEqual({
       behavior: 'ask',
-      reason: 'user',
+      message: 'Use this plugin tool?',
     })
 
     const result = await tools[0]!.execute({ hello: 'world' }, makeCtx(cwd))
@@ -148,7 +148,10 @@ describe('loadLocalPlugins', () => {
       mode: 'dontAsk',
       rules: { session: [], user: [], project: [] },
     })
-    expect(decision.behavior).toBe('deny')
-    expect(decision.reason).toBe('mode')
+    expect(decision).toEqual({
+      behavior: 'deny',
+      reason: 'mode',
+      message: 'Use this plugin tool?',
+    })
   })
 })

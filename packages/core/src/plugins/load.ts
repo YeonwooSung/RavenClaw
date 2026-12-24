@@ -136,7 +136,7 @@ function createPluginTool(pluginDir: string, spec: PluginToolSpec): Tool {
       return 'cancel'
     },
     async checkPermissions() {
-      return { behavior: 'ask', reason: 'user' }
+      return { behavior: 'ask', message: 'Use this plugin tool?' }
     },
     async execute(input: unknown, ctx: ToolContext) {
       if (ctx.signal.aborted) throw abortError()
