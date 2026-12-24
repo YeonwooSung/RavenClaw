@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   createMemoryStore,
   createMcpToolBridge,
@@ -461,5 +464,62 @@ describe('openEngine MCP fail-open', () => {
     expect(provider.requests[0]?.tools.map((tool) => tool.name)).toContain('ToolCall')
     expect(provider.requests[0]?.tools.map((tool) => tool.name)).not.toContain('mcp_ping')
     expect(asks.some((ask) => ask.tool === 'mcp_ping')).toBe(true)
+  })
+
+  test('MCP and plugin tools never stand in `tools`, also when they arrive during the session', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'ravenclaw-deferred-'))
+    try {
+      const dir = join(home, 'plugins', 'demo')
+      mkdirSync(dir, { recursive: true })
+      const plugin = { name: 'demo', description: 'demo', tools: [{ name: 'plugin.echo', description: 'echo', command: 'cat' }] }
+      writeFileSync(join(dir, 'plugin.json'), JSON.stringify(plugin))
+      // A dot in a name breaks the pattern of the vendors, so these names may only go through ToolCall.
+      let down = true
+      const provider = createFakeProvider([
+        [
+          { type: 'tool_call', id: 't1', name: 'ToolSearch', input: { query: 'select:db.query,plugin.echo' } },
+          { type: 'stop', reason: 'tool_use' },
+        ],
+        [{ type: 'text_delta', text: 'done' }, { type: 'stop', reason: 'end' }],
+        [
+          { type: 'tool_call', id: 't2', name: 'ToolSearch', input: { query: 'select:late.query' } },
+          { type: 'stop', reason: 'tool_use' },
+        ],
+        [{ type: 'text_delta', text: 'done' }, { type: 'stop', reason: 'end' }],
+      ])
+      const { engine } = await openEngine({
+        provider,
+        store: createMemoryStore(),
+        config: {
+          ...testResolvedConfig(),
+          home,
+          mcp: { servers: [{ name: 'db', command: 'db' }, { name: 'late', command: 'late' }] },
+        },
+        cwd: home,
+        async askUser() {
+          return 'deny'
+        },
+        spawnMcp(command) {
+          if (command === 'late' && down) throw new Error('not up yet')
+          return fakeMcpChild([{ name: `${command}.query` }])
+        },
+      })
+      // The first round starts the server again.
+      down = false
+      for await (const _ of engine.submitMessage('go')) void _
+      for await (const _ of engine.submitMessage('again')) void _
+      await engine.close()
+
+      const results = JSON.stringify(provider.requests.at(-1)?.messages)
+      for (const name of ['db.query', 'plugin.echo', 'late.query']) expect(results).toContain(`${name} — `)
+      expect(provider.requests).toHaveLength(4)
+      for (const { tools } of provider.requests) {
+        const names = tools.map((tool) => tool.name)
+        expect(names).toContain('ToolCall')
+        expect(names.filter((name) => /query|echo/.test(name))).toEqual([])
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 })
