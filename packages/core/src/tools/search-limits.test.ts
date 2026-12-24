@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import type { ToolContext, Turn } from '../types'
 import { createGlobTool } from './glob'
 import { createGrepTool } from './grep'
@@ -262,6 +262,15 @@ describe('Grep limits with ripgrep', () => {
     fakeRipgrep('exec sleep 20')
     const tool = createGrepTool(undefined, { rgTimeoutMs: 200 })
     expect(await tool.execute({ pattern: 'x' }, makeCtx(root))).toMatch(/^Grep failed: .*timed out/)
+  })
+
+  test('an rg on a relative PATH entry runs from any search root', async () => {
+    const cwd = tempDir()
+    writeFileSync(join(cwd, 'a.ts'), 'needle\n')
+    fakeRipgrep("echo './a.ts:1:from fake rg'")
+    const bin = process.env.PATH!.split(':')[0]!
+    process.env.PATH = `${relative(process.cwd(), bin)}:/usr/bin:/bin`
+    expect(await createGrepTool().execute({ pattern: 'needle' }, makeCtx(cwd))).toBe('a.ts:1:from fake rg')
   })
 
   test('abort kills a running rg', async () => {

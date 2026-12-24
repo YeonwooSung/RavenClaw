@@ -59,7 +59,7 @@ export interface GrepOptions extends SearchOptions {
 const NO_MATCHES = 'No matches.'
 const HIT_FILES_NOTICE = `results truncated: showing the first ${WALK_MAX_FILES} files with matches. Narrow the search with a more specific pattern, path or glob.`
 
-let ripgrepCached: { path: string | undefined; found: boolean } | undefined
+let ripgrepCached: { path: string | undefined; command: string | undefined } | undefined
 
 export function isolatedSpawnEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' }
@@ -172,7 +172,8 @@ async function tryRipgrep(
   signal: AbortSignal,
   timeoutMs: number,
 ): Promise<string | undefined> {
-  if (!hasRipgrep()) return undefined
+  const command = ripgrepCommand()
+  if (command === undefined) return undefined
   const args = [
     '--no-heading',
     '--with-filename',
@@ -190,7 +191,7 @@ async function tryRipgrep(
   const rootIsDir = statSync(searchRoot).isDirectory()
   args.push('--', pattern, rootIsDir ? './' : searchRoot)
 
-  const result = await runRipgrep(args, rootIsDir ? searchRoot : cwd, signal, timeoutMs)
+  const result = await runRipgrep(command, args, rootIsDir ? searchRoot : cwd, signal, timeoutMs)
   if (result === undefined) return undefined
   if (result.cut === 'timeout' && result.stdout === '') {
     return `Grep failed: the search timed out after ${timeoutMs / 1000}s with no results. Narrow the search with path or glob.`
@@ -225,6 +226,7 @@ interface RipgrepRun {
 
 /** Resolves undefined when rg cannot be started. Partial output survives a stop. */
 function runRipgrep(
+  command: string,
   args: string[],
   cwd: string,
   signal: AbortSignal,
@@ -235,7 +237,7 @@ function runRipgrep(
       reject(abortError())
       return
     }
-    const child = spawn('rg', args, {
+    const child = spawn(command, args, {
       cwd,
       env: isolatedSpawnEnv(),
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -403,22 +405,28 @@ function hitFile(line: string): string | undefined {
   return line.slice(0, idx)
 }
 
-function hasRipgrep(): boolean {
+/**
+ * Absolute path of a working rg. Bun 1.1.29 looks a program name up in the PATH it was started
+ * with, and a relative path would be taken from the search root, so neither is given to spawn.
+ */
+function ripgrepCommand(): string | undefined {
   const path = process.env.PATH
-  if (ripgrepCached !== undefined && ripgrepCached.path === path) return ripgrepCached.found
-  let found = false
+  if (ripgrepCached !== undefined && ripgrepCached.path === path) return ripgrepCached.command
+  let command: string | undefined
   try {
-    const result = spawnSync('rg', ['--version'], {
+    const found = Bun.which('rg', { PATH: path ?? '' })
+    const candidate = found === null ? undefined : resolve(found)
+    const result = candidate === undefined ? undefined : spawnSync(candidate, ['--version'], {
       encoding: 'utf8',
       timeout: 3000,
       env: isolatedSpawnEnv(),
     })
-    found = result.status === 0
+    if (result?.status === 0) command = candidate
   } catch {
-    found = false
+    command = undefined
   }
-  ripgrepCached = { path, found }
-  return found
+  ripgrepCached = { path, command }
+  return command
 }
 
 function containsNul(buf: Uint8Array): boolean {
