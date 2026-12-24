@@ -1,6 +1,6 @@
-import { readdirSync, type Dirent } from 'node:fs'
+import { readdirSync, readlinkSync, realpathSync, type Dirent } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, join, resolve, sep } from 'node:path'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import type { PermissionDecision, Turn } from '../types'
 import { ravenclawHome } from '../home'
 import { resolveExisting } from './modes'
@@ -32,13 +32,16 @@ export function safetyCheck(
 const PROTECTED_DIRS = ['plugins', 'agents']
 const PROTECTED_CONFIG = ['permissions.json', 'hooks.json', 'lsp.json', ...PROTECTED_DIRS]
 const PROTECTED_HOME_CONFIG = [...PROTECTED_CONFIG, 'config.yaml', '.env']
+/** Project config in any directory: a subagent or a later turn may not know every workspace root. */
+const PROJECT_CONFIG_PATH = /(?:^|\/)\.ravenclaw\/(?:permissions\.json|hooks\.json|lsp\.json|plugins|agents)(?:\/|$)/
 /** Entries read per protected directory when looking for symlinks, nearest first. */
 const MAX_LISTED_ENTRIES = 1000
 
 /**
  * True when a file tool would write configuration that grants permissions or runs code:
- * `{permissions,hooks,lsp}.json` and everything under `{plugins,agents}/`, in `.ravenclaw` of any
- * workspace root and in RAVENCLAW_HOME, plus `config.yaml` and `.env` in RAVENCLAW_HOME.
+ * `{permissions,hooks,lsp}.json` and everything under `{plugins,agents}/`, in any `.ravenclaw`
+ * directory and in RAVENCLAW_HOME, plus `config.yaml` and `.env` in RAVENCLAW_HOME. Workspace roots
+ * are needed only to find config directories and entries that are symlinks.
  */
 export function writesProtectedConfig(
   name: string,
@@ -48,6 +51,7 @@ export function writesProtectedConfig(
   if (!WRITE_TOOLS.has(name)) return false
   const { cwd } = turn
   const written = writePaths(name, input).flatMap((path) => bothForms(cwd, path))
+  if (written.some((path) => PROJECT_CONFIG_PATH.test(posix(path)))) return true
   const hits = (location: string) =>
     bothForms(cwd, location).some((form) => written.some((path) => path === form || path.startsWith(form + sep)))
 
@@ -84,8 +88,30 @@ function listSymlinks(root: string): string[] {
 
 /** The path as written and with symlinks resolved, folded for case-insensitive filesystems. */
 function bothForms(cwd: string, path: string): string[] {
-  return [resolve(cwd, path), resolveExisting(cwd, path)].map((form) =>
+  return [resolve(cwd, path), followLinks(resolve(cwd, path))].map((form) =>
     form.normalize('NFKC').toUpperCase().toLowerCase())
+}
+
+/** Like realpath, but also follows links whose target does not exist yet. */
+function followLinks(path: string): string {
+  let left = 40
+  function follow(current: string): string {
+    try {
+      return realpathSync(current)
+    } catch {
+      const parent = dirname(current)
+      if (parent === current) return current
+      const at = join(follow(parent), basename(current))
+      let target: string
+      try {
+        target = readlinkSync(at)
+      } catch {
+        return at
+      }
+      return left-- > 0 ? follow(resolve(dirname(at), target)) : at
+    }
+  }
+  return follow(path)
 }
 
 function writePaths(name: string, input: unknown): string[] {

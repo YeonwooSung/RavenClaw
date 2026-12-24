@@ -945,6 +945,39 @@ describe('protected harness config', () => {
     expect(free).toEqual({ behavior: 'allow', reason: 'mode' })
   })
 
+  test('protects .ravenclaw config below any directory, but not ordinary worktree files', async () => {
+    const cwd = makeRoot()
+    const elsewhere = makeRoot()
+    const worktree = '.ravenclaw/worktrees/w1'
+    for (const relative of [...protectedPaths, '.RavenClaw/Agents/a.md']) {
+      for (const path of [join(elsewhere, relative), join('packages/app', relative), join(worktree, relative)]) {
+        expect(await decideWrite(writeTool as Tool, path, 'acceptEdits', { cwd })).toMatchObject({ behavior: 'ask' })
+        expect(await decideWrite(writeTool as Tool, path, 'dontAsk', { cwd, interactiveDontAsk: true })).toMatchObject({ behavior: 'deny' })
+      }
+    }
+    mkdirSync(join(cwd, worktree), { recursive: true })
+    for (const file of ['src/agents/a.md', 'plugins/p/plugin.json', 'permissions.json', '.ravenclaw/plan.md', 'x.ravenclaw/hooks.json']) {
+      for (const [path, root] of [[join(worktree, file), cwd], [file, join(cwd, worktree)]] as const) {
+        const decision = await decide({ tool: writeTool as Tool, input: { path, content: 'x' }, mode: 'dontAsk', cwd: root })
+        expect(decision).toEqual({ behavior: 'allow', reason: 'mode' })
+      }
+    }
+  })
+
+  test('protects the missing target of a dangling link', async () => {
+    const cwd = makeRoot()
+    mkdirSync(join(cwd, '.ravenclaw/agents'), { recursive: true })
+    symlinkSync('../later/rules.json', join(cwd, '.ravenclaw/permissions.json'))
+    symlinkSync('../../later/agent.md', join(cwd, '.ravenclaw/agents/a.md'))
+    symlinkSync('loop-b', join(cwd, '.ravenclaw/agents/loop-a'))
+    symlinkSync('loop-a', join(cwd, '.ravenclaw/agents/loop-b'))
+    for (const path of ['later/rules.json', 'later/agent.md']) {
+      expect(await decideWrite(writeTool as Tool, path, 'acceptEdits', { cwd })).toMatchObject({ behavior: 'ask' })
+    }
+    expect(await decide({ tool: writeTool as Tool, input: { path: 'later/free.md', content: 'x' }, mode: 'acceptEdits', cwd }))
+      .toEqual({ behavior: 'allow', reason: 'mode' })
+  })
+
   test('leaves other files under .ravenclaw and lookalike names alone', async () => {
     const cwd = makeRoot()
     for (const path of ['plan.md', 'MEMORY.md', 'USER.md', 'todo.json', 'tasks.json', 'plugins-notes.md'].map((file) => `.ravenclaw/${file}`).concat('permissions.json', 'docs/hooks.json')) {

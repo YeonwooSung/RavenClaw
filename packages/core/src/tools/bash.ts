@@ -34,7 +34,7 @@ const inputSchema = {
 }
 
 const FILE_READERS = new Set(['cat', 'head', 'tail', 'wc', 'ls'])
-const HARMLESS_COMMANDS = new Set(['echo', 'pwd', 'true', 'false', 'date', 'whoami', 'uname', 'which', 'type'])
+const HARMLESS_COMMANDS = new Set(['echo', 'pwd', 'true', 'false', 'whoami', 'uname', 'which', 'type'])
 
 /** `git branch` options that only list. Anything else, abbreviations included, falls back to the ask. */
 const BRANCH_LIST_OPTIONS = new Set([
@@ -50,12 +50,20 @@ const UNSAFE_DIFF_OPTIONS = ['--output', '--ext-diff', '--textconv', '--no-index
 export function isReadOnlyBashCommand(command: string): boolean {
   const trimmed = command.trim()
   if (trimmed === '' || /[|&><;`$\n\r]/.test(trimmed)) return false
+  // Control characters and Unicode spaces: bash, by version and locale, may split words here and we do not.
+  if (/[^\S \t\r\n]|[\0-\x08\x0e-\x1f\x7f\x85]/.test(command)) return false
   if (/\bgit\s+(push|commit|reset|rebase|clean|add)\b/.test(trimmed)) return false
   const words = splitShellWords(trimmed)
   if (words === undefined) return false
   const [program, ...args] = words
   if (program === undefined) return false
-  if (HARMLESS_COMMANDS.has(program.text)) return true
+  // Printing a path is harmless; expanding a glob outside the workspace lists what is there.
+  if (HARMLESS_COMMANDS.has(program.text)) return !args.some((word) => word.glob && mayLeaveWorkspace(word))
+  // Other `date` arguments read files or set the clock.
+  if (program.text === 'date') {
+    const format = args[0]?.text === '-u' ? args.slice(1) : args
+    return format.length === 0 || (format.length === 1 && format[0]!.text.startsWith('+'))
+  }
   if (FILE_READERS.has(program.text)) return !args.some(mayLeaveWorkspace)
   if (program.text !== 'git') return false
 
@@ -125,8 +133,13 @@ function splitShellWords(command: string): ShellWord[] | undefined {
 
 function mayLeaveWorkspace({ text, glob }: ShellWord): boolean {
   if (/^[/~]/.test(text) || /^-[^=]*=[/~]/.test(text)) return true
-  // `.?` and `.*` can expand to `..`.
-  return text.split(/[/=]/).some((part) => part === '..' || (glob && /^\..*[*?[]/.test(part)))
+  const paths = text.startsWith('-') ? [text, text.slice(text.indexOf('=') + 1)] : [text]
+  return paths.flatMap((path) => path.split('/')).some((part) => part === '..' || (glob && globMatchesParent(part)))
+}
+
+/** Patterns that can expand to `..`: a dot, then `*`s around at most one more character. */
+function globMatchesParent(part: string): boolean {
+  return part !== '.' && /^\.\**(?:\.|\?|\[.*\])?\**$/.test(part)
 }
 
 function isBranchListing(args: string[]): boolean {
@@ -155,6 +168,8 @@ function isBranchListing(args: string[]): boolean {
 
 /** Git accepts any unique prefix of a long option. `--text` is its own, harmless option. */
 function isUnsafeDiffOption(arg: string): boolean {
+  // `-O<file>` reads an order file, also in a bundle. After -S, -G or -L the rest is a search value.
+  if (/^-[^-SGL]*O/.test(arg)) return true
   const name = arg.split('=')[0]!
   if (name.length <= 2 || name === '--text') return false
   return UNSAFE_DIFF_OPTIONS.some((option) => option.startsWith(name))

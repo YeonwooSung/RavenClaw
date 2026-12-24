@@ -371,7 +371,7 @@ prefix freeze: `wireToolsForTurn`이 `frozenToolNames`를 한 번 찍고 그 이
 
 `safetyCheck`는 `Edit`/`Write`/`ApplyPatch`에 대해 `.git/` 아래, `*.pem`, `~/.ssh/id_*`, `~/.bashrc` / `~/.zshrc`를 deny한다. 툴 execute 단계의 hard-deny는 `~/.ssh/id_*`, `$RAVENCLAW_HOME/state.db`, `/etc/shadow`다. `.env` 쓰기는 hard-deny가 아니라 leftover-ask다.
 
-보호된 하네스 설정은 `.ravenclaw/permissions.json`, `.ravenclaw/hooks.json`, `.ravenclaw/lsp.json`과 `.ravenclaw/plugins/`, `.ravenclaw/agents/` 아래의 모든 파일이다. `Edit`/`Write`/`ApplyPatch`/`NotebookEdit`로 여기에 쓰는 작업은 자동 허용되지 않는다. 모드 승격, allow rule, hook `allow`가 모두 적용되지 않는다. cwd, `projectCwd`, 추가 디렉터리를 기준으로 심볼릭 링크를 따라가고 대소문자를 구분하지 않는다. `$RAVENCLAW_HOME`의 같은 이름과 `config.yaml`, `.env`도 보호한다. `plugins/`와 `agents/` 안에 있는 심볼릭 링크의 대상도 보호하며, 디렉터리마다 항목을 1000개까지만 조회한다. `default`와 `acceptEdits`는 일회성 승인을 묻고, `plan`은 그대로 거절하며, `dontAsk`는 TUI를 포함해 항상 거절한다. `ApplyPatch`는 보호된 경로가 하나라도 있으면 전체를 보호 대상으로 본다.
+보호된 하네스 설정은 `.ravenclaw/permissions.json`, `.ravenclaw/hooks.json`, `.ravenclaw/lsp.json`과 `.ravenclaw/plugins/`, `.ravenclaw/agents/` 아래의 모든 파일이다. `Edit`/`Write`/`ApplyPatch`/`NotebookEdit`로 여기에 쓰는 작업은 자동 허용되지 않는다. 모드 승격, allow rule, hook `allow`가 모두 적용되지 않는다. 위치와 관계없이 모든 `.ravenclaw` 디렉터리에 적용하며, 심볼릭 링크를 따라가고 대소문자를 구분하지 않는다. `.ravenclaw/worktrees/<id>/` 안의 다른 파일은 일반 파일로 다룬다. 설정 디렉터리 자체가 심볼릭 링크인 경우는 cwd, `projectCwd`, 해당 턴의 추가 디렉터리에서만 인식하며, 서브에이전트에는 추가 디렉터리가 전달되지 않는다. `$RAVENCLAW_HOME`의 같은 이름과 `config.yaml`, `.env`도 보호한다. `plugins/`와 `agents/` 안에 있는 심볼릭 링크의 대상도 보호하며, 디렉터리마다 항목을 1000개까지만 조회한다. `default`와 `acceptEdits`는 일회성 승인을 묻고, `plan`은 그대로 거절하며, `dontAsk`는 TUI를 포함해 항상 거절한다. `ApplyPatch`는 보호된 경로가 하나라도 있으면 전체를 보호 대상으로 본다.
 
 규칙 파일:
 

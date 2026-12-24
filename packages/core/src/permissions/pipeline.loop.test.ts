@@ -20,6 +20,8 @@ import type {
 } from '../types'
 import { createPlanModeTools } from '../tools/plan-mode'
 import { denyText } from '../loop/pairing'
+import { createAgentTool } from '../orchestration/agent-tool'
+import { addDirTool } from '../tools/add-dir'
 import { applyPatchTool } from '../tools/apply-patch'
 import { editTool } from '../tools/edit'
 import { readTool } from '../tools/read'
@@ -451,6 +453,51 @@ describe('permission pipeline in queryLoop', () => {
       await engine.close()
       if (savedHome === undefined) delete process.env.RAVENCLAW_HOME
       else process.env.RAVENCLAW_HOME = savedHome
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test.each(['Agent', 'AddDir'] as const)('TUI dontAsk keeps added-directory config protected through %s', async (via) => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'raven-protected-extra-')))
+    const cwd = join(dir, 'workspace')
+    const extra = join(dir, 'extra')
+    mkdirSync(cwd)
+    mkdirSync(extra)
+    const config = join(extra, '.ravenclaw/permissions.json')
+    const note = join(extra, 'note.txt')
+    const store = createMemoryStore()
+    const session = makeSession({ cwd, permissionMode: 'dontAsk' })
+    await store.createSession(session)
+    await store.setPermissionRules(session.id, [{ id: 'via', sessionId: session.id, tool: via, spec: {}, behavior: 'allow' }])
+    const writes = [
+      toolThenStop('config', 'Write', { path: config, content: '[]' }),
+      toolThenStop('note', 'Write', { path: note, content: 'ok' }),
+      textThenStop('done'),
+    ]
+    const provider = createFakeProvider(via === 'Agent'
+      ? [toolThenStop('agent', 'Agent', { prompt: 'go', description: 'write' }), ...writes, textThenStop('done')]
+      : [toolThenStop('add', 'AddDir', { path: extra }), textThenStop('added'), ...writes])
+    let asks = 0
+    const askUser: SessionEngineOptions['askUser'] = async () => {
+      asks += 1
+      return 'deny'
+    }
+    const agent = createAgentTool({
+      store, provider, tools: [writeTool], compact: defaultCompact(), model: defaultModel(), askUser,
+    })
+    const engine = await createSessionEngine({
+      ...engineOpts({ session, store, provider, tools: [writeTool, addDirTool, agent], askUser }),
+      interactiveDontAsk: true,
+      ...(via === 'Agent' ? { additionalDirectories: [extra] } : {}),
+    })
+    try {
+      await collect(engine.submitMessage('Start.'))
+      if (via === 'AddDir') await collect(engine.submitMessage('Write both.'))
+      expect(readFileSync(note, 'utf8')).toBe('ok')
+      expect(existsSync(config)).toBe(false)
+      expect(asks).toBe(0)
+    } finally {
+      await engine.close()
       rmSync(dir, { recursive: true, force: true })
     }
   })
