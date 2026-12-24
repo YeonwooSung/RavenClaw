@@ -2240,7 +2240,6 @@ describe('job auto-commit', () => {
     const entered = enterSessionWorktree(id, cwd)
     expect(entered.ok).toBe(true)
     const job = entered.job!
-    job.baseCommitSha = 'not-a-real-commit-sha'
     const store = createMemoryStore()
     const sess = makeSession({
       id,
@@ -2248,6 +2247,12 @@ describe('job auto-commit', () => {
       job,
     })
     await store.createSession(sess)
+    const persist = store.recordCompactAndUpsertSession.bind(store)
+    store.recordCompactAndUpsertSession = async (opts) => {
+      await persist(opts)
+      // From here on git cannot reset.
+      writeFileSync(join(git(job.worktreePath, ['rev-parse', '--absolute-git-dir']), 'index.lock'), '')
+    }
     const messages: Message[] = [user('u1', 'keep this prompt', 1), asst('a1', 'ok', 2)]
     await persistAll(store, id, messages)
     const engine = await createSessionEngine({

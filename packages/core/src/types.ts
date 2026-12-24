@@ -122,7 +122,17 @@ export type NoteSource =
 
 export type UserOrToolBlock =
   /** `restored`: a note a compaction added. The next compaction replaces the row, and keeps what `source` allows. */
-  | { type: 'text'; text: string; midTurn?: MidTurnKind; restored?: true; source?: NoteSource }
+  | {
+      type: 'text'
+      text: string
+      midTurn?: MidTurnKind
+      restored?: true
+      source?: NoteSource
+      /** The summary a compaction put in place of older rows. It starts no turn. */
+      summary?: true
+      /** On a summary: the last checkpoint of the rows it stands for. */
+      checkpoint?: JobCheckpoint
+    }
   | { type: 'image'; mediaType: string; data: string }
 
 export type Message =
@@ -473,6 +483,11 @@ export interface SessionStore {
    * Active messages only. Must not repair unpaired tool_use or persist.
    */
   loadMessages?(sessionId: string): Promise<Message[]>
+  /**
+   * What each boundary of the session recorded, oldest first: the text of a compaction summary,
+   * or 'rewind' or 'clear'.
+   */
+  listBoundaries(sessionId: string): Promise<string[]>
   /** Every active message id in the session. Order is not significant. */
   listActiveMessageIds(sessionId: string): Promise<string[]>
   /**

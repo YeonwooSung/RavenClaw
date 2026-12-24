@@ -9,6 +9,7 @@ import { isOverResultCap } from '../tools/read-lines'
 import { discoverSkills } from '../tools/skill'
 import { loadTodos, type TodoItem } from '../tools/todo'
 import type { CompactPolicy, Message, ModelProfile, NoteSource, PermissionRule, Provider, SessionStore, UserOrToolBlock } from '../types'
+import { lastCheckpoint } from '../session/checkpoint'
 import { compactSummary, mechanicalSummary } from './summarize'
 
 const DEFAULT_TOOL_RESULT_CAP = 100_000
@@ -384,7 +385,7 @@ export async function runAutocompact(opts: {
   const tailIds = new Set(tail.map((msg) => msg.id))
   const summary = await resolveCompactSummary(opts, middle)
   const restored = collectRestoredNotes({ ...opts, tailIds, carried: await carriedNotes(opts) })
-  const built = buildPostCompactMessages(summary, tail)
+  const built = buildPostCompactMessages(summary, tail, lastCheckpoint(middle))
   const generation = opts.generation + 1
   const inserted = built.filter((msg) => !tailIds.has(msg.id))
   await opts.store.spliceCompactPath(opts.sessionId, {

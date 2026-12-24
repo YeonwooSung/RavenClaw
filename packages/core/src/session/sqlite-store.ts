@@ -20,7 +20,7 @@ import type {
 } from '../types'
 import { clipAgentMailBody } from '../tasks/mailbox'
 import { isIncompleteResult } from '../loop/pairing'
-import { addedTailResults, isRestoredNotes, repairRoleAlternation } from '../loop/repair'
+import { addedTailResults, isRestoredNotes, markStoredSummary, repairRoleAlternation } from '../loop/repair'
 import { withoutNotesNodes } from './branch-nodes'
 import { parseTodoItems, type TodoItem } from '../tools/todo'
 import { applyMigrations } from './schema'
@@ -510,6 +510,9 @@ export function createSqliteStore(dbPath: string): SessionStore {
   const selectLatestCompactGeneration = db.query<{ generation: number | null }, [string]>(
     `SELECT MAX(generation) AS generation FROM compact_boundaries WHERE session_id = ?`,
   )
+  const selectBoundaries = db.query<{ summary: string }, [string]>(
+    `SELECT summary FROM compact_boundaries WHERE session_id = ? ORDER BY generation`,
+  )
   const insertMessage = db.query(
     `INSERT INTO messages (
        id, session_id, created_at, role, blocks_json, tool_use_id, ok,
@@ -754,7 +757,11 @@ export function createSqliteStore(dbPath: string): SessionStore {
       node = parent
     }
     chain.reverse()
-    return chain.map(messageFromRow)
+    return markStoredSummary(chain.map(messageFromRow), () => boundaryTexts(sessionId))
+  }
+
+  function boundaryTexts(sessionId: string): string[] {
+    return selectBoundaries.all(sessionId).map((row) => row.summary)
   }
 
   function assistantPersistKind(
@@ -1092,6 +1099,14 @@ export function createSqliteStore(dbPath: string): SessionStore {
           throw new PersistError('unknown', `session not found: ${sessionId}`)
         }
         return readActiveMessages(sessionId)
+      } catch (error) {
+        throw toPersistError(error)
+      }
+    },
+
+    async listBoundaries(sessionId) {
+      try {
+        return boundaryTexts(sessionId)
       } catch (error) {
         throw toPersistError(error)
       }

@@ -204,6 +204,9 @@ describe('port shapes', () => {
       async listSessions() {
         return []
       },
+      async listBoundaries() {
+        return []
+      },
       async listActiveMessageIds() {
         return []
       },

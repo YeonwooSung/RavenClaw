@@ -393,11 +393,13 @@ describe('rewind restores only the dropped turn', () => {
     expect(t.read('a.txt')).toBe('x')
   })
 
-  test('a turn compacted out of the conversation says its files were not restored', async () => {
+  test('a turn compacted out of the conversation is not rewound', async () => {
     const t = await setup([call('Write', { path: 'a.txt', content: 'x' }), say('ok')])
     await run(t.engine, 'edit')
     await t.engine.compactNow()
-    expect((await t.engine.rewindLast()).notice).toContain('files not restored: no file history')
+    const result = await t.engine.rewindLast()
+    expect(result.ok).toBe(false)
+    expect(result.notice).toContain('compaction summarized the start of this turn')
     expect(t.read('a.txt')).toBe('x')
   })
 

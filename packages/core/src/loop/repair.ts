@@ -1,4 +1,4 @@
-import type { ContentBlock, Message, MidTurnKind, UserOrToolBlock } from '../types'
+import type { ContentBlock, JobCheckpoint, Message, MidTurnKind, UserOrToolBlock } from '../types'
 import { INCOMPLETE_TEXT, isIncompleteResult, makeToolMessage } from './pairing'
 
 export const ASSISTANT_STUB_TEXT = '(continuing from the summary above)'
@@ -11,9 +11,30 @@ export function midTurnKind(msg: Message): MidTurnKind | undefined {
   return first?.type === 'text' ? first.midTurn : undefined
 }
 
-/** True for a prompt, false for a hint or steering added during a turn. */
+/** True for a prompt, false for a hint or steering added during a turn, and for a compaction summary. */
 export function startsUserTurn(msg: Message): msg is Extract<Message, { role: 'user' }> {
-  return msg.role === 'user' && midTurnKind(msg) === undefined
+  return msg.role === 'user' && midTurnKind(msg) === undefined && !isSummary(msg)
+}
+
+/** True for the row a compaction puts in place of older ones. */
+export function isSummary(msg: Message): msg is Extract<Message, { role: 'user' }> {
+  const first = msg.role === 'user' ? msg.blocks[0] : undefined
+  return first?.type === 'text' && first.summary === true
+}
+
+/**
+ * Marks a summary that an earlier version stored without a mark. It is the first user row of
+ * its path, and its text is that of a recorded boundary.
+ */
+export function markStoredSummary(path: Message[], boundaries: () => string[]): Message[] {
+  const at = isLeadingStub(path[0]) ? 1 : 0
+  const row = path[at]
+  const [block, ...more] = row && startsUserTurn(row) ? row.blocks : []
+  if (row?.role !== 'user' || block?.type !== 'text' || more.length > 0) return path
+  const recorded = boundaries()
+  const summaries = recorded.slice(recorded.lastIndexOf('clear') + 1).filter((text) => text !== 'rewind')
+  if (!summaries.includes(block.text)) return path
+  return path.with(at, { ...row, blocks: [{ ...block, summary: true }] })
 }
 
 /** True for the row a compaction adds with todos, plan, files and skills. */
@@ -73,6 +94,8 @@ function joinAssistants(
     createdAt: a.createdAt,
   }
   if (a.usage) out.usage = a.usage
+  const checkpoint = b.checkpoint ?? a.checkpoint
+  if (checkpoint) out.checkpoint = checkpoint
   return out
 }
 
@@ -94,9 +117,12 @@ function flushUnpaired(out: Message[], openCallIds?: Set<string>): void {
   }
 }
 
-function cannotStart(msg: Message | undefined): boolean {
-  if (msg?.role === 'tool') return true
+function isLeadingStub(msg: Message | undefined): boolean {
   return msg?.role === 'assistant' && !hasToolUse(msg) && textOf(msg) === LEADING_STUB_TEXT
+}
+
+function cannotStart(msg: Message | undefined): boolean {
+  return msg?.role === 'tool' || isLeadingStub(msg)
 }
 
 export function repairRoleAlternation(messages: Message[], openCallIds?: Set<string>): Message[] {
@@ -213,14 +239,14 @@ export function selectProtectedTail(messages: Message[], n: number): Message[] {
   return messages.slice(start)
 }
 
-export function buildPostCompactMessages(summary: string, tail: Message[]): Message[] {
+export function buildPostCompactMessages(summary: string, tail: Message[], checkpoint?: JobCheckpoint): Message[] {
   const now = Date.now()
   // Newer than the tail, since that is how a later turn sees that usage in the tail is from before the compaction.
   const createdAt = tail.some((msg) => msg.createdAt === now) ? now + 1 : now
   const userSummary: Extract<Message, { role: 'user' }> = {
     id: crypto.randomUUID(),
     role: 'user',
-    blocks: [{ type: 'text', text: summary }],
+    blocks: [{ type: 'text', text: summary, summary: true, ...(checkpoint ? { checkpoint } : {}) }],
     createdAt,
   }
   if (tail.length === 0) return [userSummary]

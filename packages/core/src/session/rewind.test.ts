@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { createSessionEngine } from '../loop/session-engine'
 import type {
   CompactPolicy,
@@ -501,6 +501,20 @@ describe('rewindToCheckpoint', () => {
     run(['commit', '--allow-empty', '-m', 'init'])
   }
 
+  /** A lock that appears once the rewind is stored, so that only the reset itself fails. */
+  function failResetAfterPersist(
+    store: SessionStore,
+    worktree: string,
+    seen?: (opts: Parameters<SessionStore['recordCompactAndUpsertSession']>[0]) => void,
+  ): void {
+    const orig = store.recordCompactAndUpsertSession.bind(store)
+    store.recordCompactAndUpsertSession = async (opts) => {
+      seen?.(opts)
+      await orig(opts)
+      writeFileSync(resolve(worktree, git(worktree, ['rev-parse', '--git-path', 'index.lock'])), '')
+    }
+  }
+
   function git(cwd: string, args: string[]): string {
     const result = spawnSync('git', args, { cwd, encoding: 'utf8' })
     expect(result.status).toBe(0)
@@ -758,7 +772,6 @@ describe('rewindToCheckpoint', () => {
     const entered = enterSessionWorktree(id, cwd)
     expect(entered.ok).toBe(true)
     const job = entered.job!
-    job.baseCommitSha = 'not-a-real-commit-sha'
     const store = createMemoryStore()
     const sess = sessionRecord({
       id,
@@ -771,11 +784,7 @@ describe('rewindToCheckpoint', () => {
     await store.persistUser(id, messages[0] as Extract<Message, { role: 'user' }>)
     await store.persistAssistant(id, messages[1] as Extract<Message, { role: 'assistant' }>)
     const inactivated: string[] = []
-    const orig = store.recordCompactAndUpsertSession.bind(store)
-    store.recordCompactAndUpsertSession = async (opts) => {
-      inactivated.push(...opts.inactivatedIds)
-      return orig(opts)
-    }
+    failResetAfterPersist(store, job.worktreePath, (opts) => inactivated.push(...opts.inactivatedIds))
 
     const headBefore = git(job.worktreePath, ['rev-parse', 'HEAD'])
     const result = await rewindToCheckpoint({ session: sess, messages, store })
@@ -950,7 +959,6 @@ describe('rewindToCheckpoint', () => {
     const entered = enterSessionWorktree(id, cwd)
     expect(entered.ok).toBe(true)
     const job = entered.job!
-    job.baseCommitSha = 'not-a-real-commit-sha'
     const store = createMemoryStore()
     const sess = sessionRecord({ id, cwd: job.worktreePath, job })
     await store.createSession(sess)
@@ -958,11 +966,12 @@ describe('rewindToCheckpoint', () => {
     await store.persistUser(id, messages[0] as Extract<Message, { role: 'user' }>)
     await store.persistAssistant(id, messages[1] as Extract<Message, { role: 'assistant' }>)
 
+    failResetAfterPersist(store, job.worktreePath)
     const result = await rewindToCheckpoint({ session: sess, messages, store })
     expect(result.ok).toBe(false)
-    expect(sess.job?.pendingResetSha).toBe('not-a-real-commit-sha')
+    expect(sess.job?.pendingResetSha).toBe(job.baseCommitSha)
     const loaded = await store.loadSession(id)
-    expect(loaded.session.job?.pendingResetSha).toBe('not-a-real-commit-sha')
+    expect(loaded.session.job?.pendingResetSha).toBe(job.baseCommitSha)
   })
 
   test('job rewind skips a sha-less last assistant and uses the earlier git checkpoint', async () => {

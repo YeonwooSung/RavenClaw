@@ -1,9 +1,10 @@
-import { startsUserTurn } from '../loop/repair'
+import { isSummary, startsUserTurn } from '../loop/repair'
 import { runGit, type GitResult } from '../git-guard'
-import { getSessionWorktree } from '../tools/session-worktree'
+import { commitAt, getSessionWorktree } from '../tools/session-worktree'
 import { projectSessionTodos } from '../tools/todo'
 import type { ProjectTrust } from '../trust'
 import type { JobCheckpoint, Message, SessionJob, SessionRecord, SessionStore } from '../types'
+import { lastGitCheckpoint, lastTodoCheckpoint } from './checkpoint'
 import { formatUndoNotice, type FileHistory, type UndoResult } from './file-history'
 import { clearSessionJobError, setSessionJobError } from './job'
 import { saveUncommitted } from './save-uncommitted'
@@ -67,6 +68,8 @@ export async function rewindLastTurn(opts: {
       messages: opts.messages,
     }
   }
+
+  if (lastTurnIsSummarised(opts.messages)) return { ok: false, notice: SUMMARISED_NOTICE, messages: opts.messages }
 
   const next = dropLastUserTurn(opts.messages)
   const dropped = opts.messages.slice(next.length)
@@ -140,21 +143,45 @@ function unrestoredNotice(history: FileHistory, kept: Message[], dropped: Messag
   return 'files not restored: no file history for the dropped turn'
 }
 
-function lastGitCheckpoint(messages: Message[]): JobCheckpoint | undefined {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i]
-    const sha = msg?.role === 'assistant' ? msg.checkpoint?.commitSha : undefined
-    if (msg?.role === 'assistant' && sha) return msg.checkpoint
-  }
-  return undefined
+/** True when the prompt of the last turn is no longer a row, only part of a summary. */
+function lastTurnIsSummarised(messages: Message[]): boolean {
+  return !messages.some(startsUserTurn) && messages.some(isSummary)
 }
 
-function lastTodoCheckpoint(messages: Message[]): JobCheckpoint | undefined {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i]
-    if (msg?.role === 'assistant' && msg.checkpoint) return msg.checkpoint
+const SUMMARISED_NOTICE =
+  'cannot rewind: a compaction summarized the start of this turn, so there is no point to go back to; nothing was changed'
+
+/**
+ * The commit that belongs to the last message that stays. A cut conversation does not show whether
+ * earlier turns made commits, so the base commit is right only if nothing was cut or HEAD is there.
+ */
+async function resetTarget(
+  job: SessionJob,
+  kept: Message[],
+  store: SessionStore,
+  sessionId: string,
+): Promise<{ ok: true; sha: string; checkpoint?: JobCheckpoint } | { ok: false; notice: string }> {
+  const checkpoint = lastGitCheckpoint(kept)
+  const sha = checkpoint?.commitSha ?? job.baseCommitSha
+  const target = commitAt(job.worktreePath, sha)
+  if (checkpoint === undefined && commitAt(job.worktreePath, 'HEAD') !== target) {
+    let cut: boolean
+    try {
+      cut = kept.some(isSummary) || (await store.listBoundaries(sessionId)).some((text) => text !== 'rewind')
+    } catch {
+      return { ok: false, notice: 'cannot rewind: the history of this session could not be read; nothing was changed' }
+    }
+    if (cut) {
+      return {
+        ok: false,
+        notice: 'cannot rewind: no known commit belongs to the conversation before this turn, because earlier messages were compacted or cleared; nothing was changed',
+      }
+    }
   }
-  return undefined
+  if (target === undefined) {
+    return { ok: false, notice: `cannot rewind: commit ${sha.slice(0, 12)} is gone from ${job.worktreePath}; nothing was changed` }
+  }
+  return { ok: true, sha, ...(checkpoint ? { checkpoint } : {}) }
 }
 
 export async function rewindToCheckpoint(opts: {
@@ -168,6 +195,8 @@ export async function rewindToCheckpoint(opts: {
     return { ok: false, notice: 'nothing to rewind', messages: opts.messages }
   }
 
+  if (lastTurnIsSummarised(opts.messages)) return { ok: false, notice: SUMMARISED_NOTICE, messages: opts.messages }
+
   const next = dropLastUserTurn(opts.messages)
   let droppedIds: string[]
   try {
@@ -175,8 +204,9 @@ export async function rewindToCheckpoint(opts: {
   } catch {
     return { ok: false, notice: 'rewind persist failed', messages: opts.messages }
   }
-  const checkpoint = lastGitCheckpoint(next)
-  const sha = checkpoint?.commitSha ?? job.baseCommitSha
+  const target = await resetTarget(job, next, opts.store, opts.session.id)
+  if (!target.ok) return { ok: false, notice: target.notice, messages: opts.messages }
+  const { sha, checkpoint } = target
 
   const saved = saveUncommitted(job.worktreePath, opts.session.id, sha, opts.trust)
   if (!saved.ok) return { ok: false, notice: saveFailedNotice(saved.error), messages: opts.messages }

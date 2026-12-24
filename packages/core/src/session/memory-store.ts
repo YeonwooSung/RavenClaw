@@ -14,7 +14,7 @@ import type {
 } from '../types'
 import type { PendingAsk } from './pending-asks'
 import { isIncompleteResult } from '../loop/pairing'
-import { addedTailResults, isRestoredNotes, repairRoleAlternation } from '../loop/repair'
+import { addedTailResults, isRestoredNotes, markStoredSummary, repairRoleAlternation } from '../loop/repair'
 import { withoutNotesNodes } from './branch-nodes'
 import { clipAgentMailBody } from '../tasks/mailbox'
 import { streamEventAskCallId, toSequencedStreamEvent } from './stream-events'
@@ -80,7 +80,8 @@ export function createMemoryStore(): SessionStore {
   const locks = new Map<string, MemoryLock>()
   const pendingAsks = new Map<string, PendingAsk>()
   const streamEvents = new Map<string, SequencedStreamEvent[]>()
-  const usedGenerations = new Map<string, Set<number>>()
+  /** The summary of each used generation, oldest first. */
+  const boundaries = new Map<string, Map<number, string>>()
   let mailSeq = 0
 
   let tail: Promise<void> = Promise.resolve()
@@ -118,11 +119,15 @@ export function createMemoryStore(): SessionStore {
   }
 
   /** SQLite's primary key on (session_id, generation). Call before changing anything. */
-  function claimGeneration(sessionId: string, generation: number): void {
-    const used = usedGenerations.get(sessionId) ?? new Set<number>()
+  function claimGeneration(sessionId: string, generation: number, summary: string): void {
+    const used = boundaries.get(sessionId) ?? new Map<number, string>()
     if (used.has(generation)) throw new PersistError('unknown', 'compact generation already used')
-    used.add(generation)
-    usedGenerations.set(sessionId, used)
+    used.set(generation, summary)
+    boundaries.set(sessionId, used)
+  }
+
+  function boundaryTexts(sessionId: string): string[] {
+    return [...(boundaries.get(sessionId) ?? [])].sort(([a], [b]) => a - b).map(([, summary]) => summary)
   }
 
   function kindKey(sessionId: string, id: string): string {
@@ -198,7 +203,7 @@ export function createMemoryStore(): SessionStore {
       node = parent
     }
     chain.reverse()
-    return chain.map((row) => row.message)
+    return markStoredSummary(chain.map((row) => row.message), () => boundaryTexts(sessionId))
   }
 
   function readActiveMessages(sessionId: string): Message[] {
@@ -415,6 +420,10 @@ export function createMemoryStore(): SessionStore {
       return readActiveMessages(sessionId)
     },
 
+    async listBoundaries(sessionId) {
+      return boundaryTexts(sessionId)
+    },
+
     async listActiveMessageIds(sessionId) {
       if (!sessions.has(sessionId)) {
         throw new PersistError('unknown', `session not found: ${sessionId}`)
@@ -464,7 +473,7 @@ export function createMemoryStore(): SessionStore {
         for (const id of tree) {
           sessions.delete(id)
           messages.delete(id)
-          usedGenerations.delete(id)
+          boundaries.delete(id)
           rules.delete(id)
           mail.delete(id)
           locks.delete(id)
@@ -546,9 +555,9 @@ export function createMemoryStore(): SessionStore {
       return (rules.get(sessionId) ?? []).map((rule) => ({ ...rule }))
     },
 
-    async recordCompact(sessionId, generation, _summary, inactivatedIds) {
+    async recordCompact(sessionId, generation, summary, inactivatedIds) {
       await withWrite(async () => {
-        claimGeneration(sessionId, generation)
+        claimGeneration(sessionId, generation, summary)
         const sess = sessions.get(sessionId)
         if (sess) {
           sess.compactGeneration = generation
@@ -612,7 +621,7 @@ export function createMemoryStore(): SessionStore {
         const prevLeaf = sess.leafId
         const prevGeneration = sess.compactGeneration
         const prevUpdatedAt = sess.updatedAt
-        const prevUsed = new Set(usedGenerations.get(sessionId) ?? [])
+        const prevUsed = new Map(boundaries.get(sessionId) ?? [])
         try {
           let parentId: string | null = null
           for (const message of opts.inserted) {
@@ -643,9 +652,9 @@ export function createMemoryStore(): SessionStore {
           if (prevUsed.has(opts.generation)) {
             throw new PersistError('unknown', 'compact generation already used')
           }
-          const nextUsed = new Set(prevUsed)
-          nextUsed.add(opts.generation)
-          usedGenerations.set(sessionId, nextUsed)
+          const nextUsed = new Map(prevUsed)
+          nextUsed.set(opts.generation, opts.summaryText)
+          boundaries.set(sessionId, nextUsed)
           sess.compactGeneration = opts.generation
           sess.updatedAt = Date.now()
         } catch (error) {
@@ -655,8 +664,8 @@ export function createMemoryStore(): SessionStore {
           else sess.leafId = prevLeaf
           sess.compactGeneration = prevGeneration
           sess.updatedAt = prevUpdatedAt
-          if (prevUsed.size === 0) usedGenerations.delete(sessionId)
-          else usedGenerations.set(sessionId, prevUsed)
+          if (prevUsed.size === 0) boundaries.delete(sessionId)
+          else boundaries.set(sessionId, prevUsed)
           throw error
         }
       })
@@ -665,8 +674,8 @@ export function createMemoryStore(): SessionStore {
     async recordCompactAndUpsertSession(opts) {
       await withWrite(async () => {
         const sessionId = opts.session.id
-        const prevUsed = new Set(usedGenerations.get(sessionId) ?? [])
-        if (opts.inactivatedIds.length > 0) claimGeneration(sessionId, opts.generation)
+        const prevUsed = new Map(boundaries.get(sessionId) ?? [])
+        if (opts.inactivatedIds.length > 0) claimGeneration(sessionId, opts.generation, opts.summary ?? 'rewind')
         const prevSession = sessions.get(sessionId)
         const prevMessages = bucket(sessionId).map((row) => ({
           message: row.message,
@@ -689,7 +698,7 @@ export function createMemoryStore(): SessionStore {
           sessions.set(sessionId, keepLeaf(opts.session, keptLeaf))
           if (opts.inactivatedIds.length > 0) repairLeaf(sessionId)
         } catch (error) {
-          usedGenerations.set(sessionId, prevUsed)
+          boundaries.set(sessionId, prevUsed)
           if (prevSession) sessions.set(sessionId, prevSession)
           else sessions.delete(sessionId)
           const rows = bucket(sessionId)
@@ -703,8 +712,8 @@ export function createMemoryStore(): SessionStore {
     async clearConversation(opts) {
       await withWrite(async () => {
         const sessionId = opts.session.id
-        const prevUsed = new Set(usedGenerations.get(sessionId) ?? [])
-        if (opts.inactivatedIds.length > 0) claimGeneration(sessionId, opts.generation)
+        const prevUsed = new Map(boundaries.get(sessionId) ?? [])
+        if (opts.inactivatedIds.length > 0) claimGeneration(sessionId, opts.generation, 'clear')
         const prevSession = sessions.get(sessionId)
         const prevMessages = bucket(sessionId).map((row) => ({
           message: row.message,
@@ -732,7 +741,7 @@ export function createMemoryStore(): SessionStore {
           sessions.set(sessionId, keepLeaf(opts.session, keptLeaf))
           if (opts.inactivatedIds.length > 0) repairLeaf(sessionId)
         } catch (error) {
-          usedGenerations.set(sessionId, prevUsed)
+          boundaries.set(sessionId, prevUsed)
           if (prevSession) sessions.set(sessionId, prevSession)
           else sessions.delete(sessionId)
           const rows = bucket(sessionId)
