@@ -2,7 +2,28 @@
 
 ## Unreleased
 
+### Breaking changes
+- **Projects need your trust before their hooks, language servers, plugins and `allow` rules take effect.** Until then RavenClaw ignores `.ravenclaw/hooks.json`, `lsp.json`, `plugins/` and the `allow` rules in `permissions.json`, and says so when a session starts. If your project has these files, run `raven trust` in it once. In CI, pass `--trust-project`, but not for pull requests from forks. Cron jobs, `serve`, ACP, Slack and Discord follow the same list. `deny` rules, `AGENTS.md`/`CLAUDE.md`, skills, agents and everything in `~/.ravenclaw` work as before. SDK callers pass `trustProject: true` to `createRavenSession` or `createDurableSession`. Details: [SECURITY.md](SECURITY.md#project-trust).
+- **`raven` no longer reads `.env` or `bunfig.toml` in the working directory.** Bun loaded both, so a repository could run code or redirect your API requests as soon as you started `raven` in it. Put keys in `~/.ravenclaw/.env` or real environment variables.
+- **MCP stdio servers that use `Content-Length` headers no longer connect.** Messages are now one JSON line each, as the MCP specification says, so standard servers work; before, none did.
+- **`Grep` and `Glob` result text changed.** An empty result now reads `No matches.` or `No files matched.` instead of nothing, a missing path is an error, and a cut result says which limit was reached. Update scripts that compare this text.
+- **A blank prompt is refused.** It reaches neither the model nor the hooks, and no longer dismisses a waiting permission question. Answer or skip the question, or send real text.
+- **The Anthropic adapter refuses a request that ends with an assistant message**, because current models reject it. This matters only if you call the provider yourself.
+- `--json-schema` refuses a schema whose root type is not `object`.
+- `ExitWorktree` refuses to remove a worktree whose commits would be lost, unless told to discard them.
+- `raven rm` refuses a session that another process has open.
+- The `raven-exec` action passes `--trust-project` and keeps `RAVENCLAW_HOME` in the runner's temporary directory instead of the checkout. It needs a `raven` newer than 0.1.33.
+
+### Security
+- Read-only Bash commands that run without a question are checked more strictly: line breaks, output options of `git`, branch changes, and paths outside the workspace now ask.
+- File tools ask every time before they write RavenClaw's own configuration (`permissions.json`, `hooks.json`, `lsp.json`, `plugins/`, `agents/`, and `config.yaml`, `.env` and the trust files in `~/.ravenclaw`), also through symlinks. `dontAsk` denies it.
+- In an untrusted project, the status check at session start and new worktrees no longer run commands from the repository's git configuration, and read-only `git` commands ask if it contains any.
+- The syntax check after a write to a Python file no longer imports modules from the current directory.
+- MCP error text hides configured secrets, also in arguments and URLs.
+
 ### Added
+- `raven trust [--revoke|--list]` and `--trust-project`.
+- Prompt caching for the conversation on Anthropic. Messages already sent are no longer rewritten, so the cache stays valid.
 - `cursor-pack` is a vendored MIT pack (workflows, principles, MCP map) behind one router, not a marketplace. Spec: [docs/superpowers/specs/2026-11-16-cursor-pack.md](docs/superpowers/specs/2026-11-16-cursor-pack.md).
 - `team-design` is a builtin that designs project agents and skills under `.ravenclaw/`. Spec: [docs/superpowers/specs/2026-10-11-team-design-skill.md](docs/superpowers/specs/2026-10-11-team-design-skill.md).
 - Builtin `gamedev` (`packages/core/src/skills/builtin/gamedev/`) vendors [awesome-gamedev-agent-skills](https://github.com/gamedev-skills/awesome-gamedev-agent-skills) (Apache-2.0) as one router plus 74 catalog skills, not 74 top-level builtins.
@@ -38,6 +59,17 @@
 - `/add-dir` and `/effort` help and notices say they do not add a root or persist effort. README lists `/team-onboarding`.
 - `/model <id>` reloads the session profile (context, prices, thinking) for the next turn.
 - README: `/model` is no longer described as string-only; `raven discord` and `raven pairing` are in the CLI table; Local gateway no longer says Slack/Discord are missing; builtin skills include `frontend-design` and `mcp-builder`.
+
+### Fixed
+- **Your work:** `/rewind` saves uncommitted job changes and later commits under `refs/raven/rewind`, and `/undo` skips files that changed after the agent wrote them. Commits in a removed worktree are kept on a branch or under `refs/raven/saved`. No turn runs while a rewind reset is unfinished.
+- **Sessions:** reading a session no longer writes repairs to it, so a second process cannot hide the result of a running tool. A failed resume leaves the open session usable. A queued follow-up no longer runs after a cancel or in a session that was replaced.
+- **Requests:** a turn no longer fails because the last message is from the assistant. Blank text blocks and thinking blocks without a signature are not sent to Anthropic, the plan mode tools have a valid schema, and OpenAI gets `max_completion_tokens`, with a fallback for servers that know only `max_tokens`.
+- **Tool calls:** a call with malformed arguments gets an error the model can correct. Streamed calls no longer mix names or arguments with each other.
+- **Compaction:** token usage is reported for OpenAI-style servers and decides when to compact. More "prompt is too long" errors are recognized. A prompt that the provider accepts is sent even if compaction cannot shrink it. Notes about files and skills survive a resume and a second compaction, and `/compact` does nothing when there is nothing to store.
+- **Search:** `Glob` no longer misses matches in large repositories, `Grep` globs mean the same with and without ripgrep, and partial results survive a timeout.
+- **MCP:** servers start at the same time with 30 seconds for each step. One that fails or exits is skipped or reported by name, and its processes are ended.
+- **Bash:** output that arrives after the command exits is kept.
+- Questions about plugin tools show a message instead of `undefined`, code blocks without a language no longer break the output, and the timer of a parallel tool batch stops with the batch.
 
 ## 0.1.33 — 2026-09-11
 

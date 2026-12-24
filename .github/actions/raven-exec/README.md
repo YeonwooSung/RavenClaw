@@ -5,12 +5,24 @@ Composite GitHub Action for one-shot `raven exec` in CI.
 It runs:
 
 ```bash
-raven exec --json --dont-ask --tools-preset ci --cwd <working-directory> "<prompt>"
+raven exec --json --dont-ask --tools-preset ci --trust-project --cwd <working-directory> "<prompt>"
 ```
 
 `dontAsk` is **not** `bypass`. `--tools-preset ci` only puts Bash in the tool pool. Leftover Bash (`bun test`, `curl | sh`, …) is denied unless a **project** rule matches. This action does not pass `bypass` and does not write or default-allow all Bash.
 
-`RAVENCLAW_HOME` is set to `${{ github.workspace }}/.ravenclaw-home` so session state stays in the runner workspace, not `~/.ravenclaw`.
+`RAVENCLAW_HOME` is set to `${{ runner.temp }}/ravenclaw-home`. It is outside the checkout, so a repository cannot bring its own `config.yaml` or hooks for it.
+
+## Do not run it on pull requests from forks
+
+`--trust-project` lets the checkout's `.ravenclaw/` hooks, plugins, language servers and allow rules run. In a pull request, its author controls these files and your job's secrets are in reach. `pull_request_target` and `workflow_run` have secrets even for forks. Skip those pull requests:
+
+```yaml
+if: github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository
+```
+
+This condition does not see a `workflow_run` job that checks out a pull request by hand. Do not use the action there.
+
+The flag needs a `raven` newer than 0.1.33. Use the action and `raven-version` of the same release.
 
 ## Required: `.ravenclaw/permissions.json`
 

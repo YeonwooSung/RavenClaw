@@ -60,10 +60,10 @@ describe('loadLifecycleHooks', () => {
     const home = tempDir('ravenclaw-life-home-')
     const cwd = tempDir('ravenclaw-life-cwd-')
     writeFileSync(join(home, 'hooks.json'), '{not json', 'utf8')
-    const hooks = loadLifecycleHooks(cwd, home)
+    const hooks = loadLifecycleHooks(cwd, { root: cwd, trusted: true }, home)
     expect(await hooks.run('PostToolUse', { name: 'Bash' })).toBeUndefined()
     expect(await hooks.run('UserPromptSubmit', { text: 'hi' })).toBeUndefined()
-    expect(collectHookCommands(cwd, 'PreToolUse', home)).toEqual([])
+    expect(collectHookCommands(cwd, 'PreToolUse', { root: cwd, trusted: true }, home)).toEqual([])
   })
 
   test('script receives payload on stdin and echoes JSON', async () => {
@@ -84,7 +84,7 @@ process.stdout.write(JSON.stringify({
     writeHooks(home, {
       PostToolUse: [{ command: `bun "${script}"` }],
     })
-    const hooks = loadLifecycleHooks(cwd, home)
+    const hooks = loadLifecycleHooks(cwd, { root: cwd, trusted: true }, home)
     expect(await hooks.run('PostToolUse', { name: 'Bash', output: 'ok' })).toEqual({
       message: 'saw:Bash',
     })
@@ -102,7 +102,7 @@ process.stdout.write(JSON.stringify({
       body[event] = [{ command: `printf '%s' '{"message":"${event}"}'` }]
     }
     writeHooks(home, body)
-    const hooks = loadLifecycleHooks(cwd, home)
+    const hooks = loadLifecycleHooks(cwd, { root: cwd, trusted: true }, home)
     for (const event of LIFECYCLE_EVENTS) {
       expect(await hooks.run(event, {})).toEqual({ message: event })
     }
@@ -114,8 +114,8 @@ process.stdout.write(JSON.stringify({
     writeHooks(home, {
       pre_tool: [{ command: `printf '%s' '{"behavior":"deny","message":"legacy"}'` }],
     })
-    const hooks = loadLifecycleHooks(cwd, home)
-    expect(collectHookCommands(cwd, 'PreToolUse', home)).toHaveLength(1)
+    const hooks = loadLifecycleHooks(cwd, { root: cwd, trusted: true }, home)
+    expect(collectHookCommands(cwd, 'PreToolUse', { root: cwd, trusted: true }, home)).toHaveLength(1)
     expect(await hooks.run('PreToolUse', { name: 'Bash' })).toEqual({
       preventContinuation: true,
       message: 'legacy',
@@ -131,7 +131,7 @@ process.stdout.write(JSON.stringify({
         { command: `printf '%s' '{"message":"star"}'`, if: 'Read(*)' },
       ],
     })
-    const hooks = loadLifecycleHooks(cwd, home)
+    const hooks = loadLifecycleHooks(cwd, { root: cwd, trusted: true }, home)
     expect(await hooks.run('PostToolUse', { name: 'Write' })).toBeUndefined()
     expect(await hooks.run('PostToolUse', { name: 'Bash' })).toEqual({ message: 'bash' })
     expect(await hooks.run('PostToolUse', { name: 'Read' })).toEqual({ message: 'star' })
@@ -146,7 +146,7 @@ process.stdout.write(JSON.stringify({
     writeHooks(join(cwd, '.ravenclaw'), {
       Stop: [{ command: `printf '%s' '{"message":"project"}'` }],
     })
-    const hooks = loadLifecycleHooks(cwd, home)
+    const hooks = loadLifecycleHooks(cwd, { root: cwd, trusted: true }, home)
     expect(await hooks.run('Stop', {})).toEqual({
       preventContinuation: true,
       message: 'home',
@@ -162,7 +162,7 @@ process.stdout.write(JSON.stringify({
     writeHooks(join(cwd, '.ravenclaw'), {
       UserPromptSubmit: [{ command: `printf '%s' '{"message":"project"}'` }],
     })
-    const hooks = loadLifecycleHooks(cwd, home)
+    const hooks = loadLifecycleHooks(cwd, { root: cwd, trusted: true }, home)
     expect(await hooks.run('UserPromptSubmit', { text: 'go' })).toEqual({
       message: 'project',
     })
@@ -177,7 +177,7 @@ process.stdout.write(JSON.stringify({
         { command: 'sleep 10' },
       ],
     })
-    const hooks = loadLifecycleHooks(cwd, home)
+    const hooks = loadLifecycleHooks(cwd, { root: cwd, trusted: true }, home)
     expect(await hooks.run('SessionEnd', {})).toBeUndefined()
   }, 15_000)
 
@@ -187,7 +187,7 @@ process.stdout.write(JSON.stringify({
     writeHooks(home, {
       PreToolUse: [{ command: `printf '%s' '{"updatedInput":{"text":"rewritten"}}'` }],
     })
-    const hooks = loadLifecycleHooks(cwd, home)
+    const hooks = loadLifecycleHooks(cwd, { root: cwd, trusted: true }, home)
     expect(await hooks.run('PreToolUse', { name: 'Echo', input: { text: 'orig' } })).toEqual({
       updatedInput: { text: 'rewritten' },
     })
@@ -199,7 +199,7 @@ process.stdout.write(JSON.stringify({
     writeHooks(home, {
       SessionStart: [{ command: 'true' }],
     })
-    const hooks = loadLifecycleHooks(cwd, home)
+    const hooks = loadLifecycleHooks(cwd, { root: cwd, trusted: true }, home)
     expect(await hooks.run('SessionStart', {})).toBeUndefined()
   })
 })
@@ -223,5 +223,5 @@ test('listConfiguredHookEvents names only events that have a command', () => {
     Stop: [{ command: 'true' }],
     PostToolUse: [{ command: 'true', if: 'Bash' }],
   })
-  expect(listConfiguredHookEvents(cwd, home)).toEqual(['PostToolUse', 'Stop'])
+  expect(listConfiguredHookEvents(cwd, { root: cwd, trusted: true }, home)).toEqual(['PostToolUse', 'Stop'])
 })

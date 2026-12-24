@@ -154,6 +154,7 @@ async function setup(
   }
   engine = await createSessionEngine({
     session,
+    projectTrust: { root: session.cwd, trusted: true },
     provider,
     store,
     tools: [edit],

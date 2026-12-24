@@ -18,6 +18,7 @@ import type {
   Turn,
 } from '../types'
 import { getLastRequestAt } from '../compact/last-request'
+import { turnTrust } from '../trust'
 import { promptTokens } from '../cost/tracker'
 import { compactThreshold, hardLimit, shouldAutocompact } from '../compact/policy'
 import { takeChildOutput } from '../tools/set-output'
@@ -638,6 +639,7 @@ export async function* runToolRound(
   const box: { rules: PermissionRuleSet } = {
     rules: await loadPermissionRules({
       cwd: state.turn.projectCwd ?? state.turn.cwd,
+      trust: turnTrust(state.turn),
       store: state.store,
       sessionId: state.turn.sessionId,
     }),
@@ -1157,6 +1159,7 @@ async function executeOneCall(
             store: state.store,
             sessionId: state.turn.sessionId,
             cwd: policyCwd,
+            trust: turnTrust(state.turn),
             scope,
             tool: callName,
             spec: commandOrPath(input) ?? {},

@@ -18,7 +18,7 @@
     "test:ci": "bash scripts/ci-unit.sh",
     "typecheck": "tsc -p tsconfig.json",
     "test:statechart": "npm --prefix packages/core/src/skills/builtin/cursor-pack/catalog/statechart/scripts test",
-    "raven": "bun packages/cli/src/index.ts",
-    "smoke": "bun packages/cli/src/index.ts smoke"
+    "raven": "bun --config=/dev/null --env-file=/dev/null packages/cli/src/index.ts",
+    "smoke": "bun --config=/dev/null --env-file=/dev/null packages/cli/src/index.ts smoke"
   }
 }

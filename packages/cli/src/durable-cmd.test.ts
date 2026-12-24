@@ -243,9 +243,10 @@ describe('runDurableCommand', () => {
       provider: fakeProvider,
       model: config.model,
       permissionMode: 'dontAsk',
+      trustProject: false,
     })
     expect(config.model).toBe('claude-from-flags')
-    expect(Object.keys(seen[0]!).sort()).toEqual(['cwd', 'model', 'path', 'permissionMode', 'provider'])
+    expect(Object.keys(seen[0]!).sort()).toEqual(['cwd', 'model', 'path', 'permissionMode', 'provider', 'trustProject'])
     expect(seen[0]).not.toHaveProperty('systemPrompt')
 
     await runDurableCommand({

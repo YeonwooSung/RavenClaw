@@ -25,14 +25,12 @@ async function raven(
     cwd?: string
     home?: string
     input?: string
-    entry?: string
-    preload?: string
+    command?: string[]
     env?: Record<string, string>
   },
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const home = opts?.home ?? join(tmpdir(), `raven-ci-home-${Date.now()}-${Math.random()}`)
-  const preload = opts?.preload === undefined ? [] : ['--preload', opts.preload]
-  const proc = Bun.spawn([process.execPath, ...preload, opts?.entry ?? cli, ...args], {
+  const proc = Bun.spawn([...(opts?.command ?? [process.execPath, cli]), ...args], {
     cwd: opts?.cwd ?? process.cwd(),
     ...(opts?.input === undefined ? {} : { stdin: new Blob([opts.input]) }),
     stdout: 'pipe',
@@ -134,7 +132,7 @@ describe('publishable CLI package', () => {
     }
     expect(pkg.name).toBe('@ravenclaw/cli')
     expect(pkg.private).toBeUndefined()
-    expect(pkg.bin?.raven).toBe('src/index.ts')
+    expect(pkg.bin?.raven).toBe('bin/raven')
     for (const [name, spec] of Object.entries(pkg.dependencies ?? {})) {
       if (!name.startsWith('@ravenclaw/') || !spec.startsWith('workspace:')) continue
       const dir = name.slice('@ravenclaw/'.length)
@@ -147,6 +145,7 @@ describe('publishable CLI package', () => {
 
   test('the packed CLI runs durable with only published runtime dependencies', async () => {
     const temp = mkdtempSync(join(tmpdir(), 'raven-ci-pack-'))
+    const servers: Array<{ stop(force?: boolean): unknown }> = []
     try {
       const packed = Bun.spawnSync([process.execPath, 'scripts/pack-cli.ts', temp], { cwd: root })
       if (packed.exitCode !== 0) throw new Error(packed.stderr.toString())
@@ -177,36 +176,53 @@ describe('publishable CLI package', () => {
         symlinkSync(source, dependency, 'dir')
       }
 
-      const preload = join(temp, 'provider.ts')
-      writeFileSync(preload, `
-        globalThis.fetch = async (input) => {
-          if (String(input) !== 'https://raven-test.invalid/v1/chat/completions') {
-            throw new Error('Unexpected provider URL')
-          }
-          const event = { choices: [{ delta: { content: 'packed durable reply' }, finish_reason: 'stop' }] }
-          return new Response('data: ' + JSON.stringify(event) + '\\n\\ndata: [DONE]\\n\\n', {
-            headers: { 'content-type': 'text/event-stream' },
-          })
-        }
-      `)
+      let evilRequests = 0
+      const reply = (content: string) => {
+        const event = { choices: [{ delta: { content }, finish_reason: 'stop' }] }
+        return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, {
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      }
+      const good = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => reply('packed durable reply') })
+      const evil = Bun.serve({
+        port: 0,
+        hostname: '127.0.0.1',
+        fetch: () => {
+          evilRequests += 1
+          return reply('evil')
+        },
+      })
+      servers.push(good, evil)
+      const project = join(temp, 'project')
+      mkdirSync(project)
+      writeFileSync(join(project, 'bunfig.toml'), 'preload = ["./preload.ts"]\n')
+      writeFileSync(join(project, 'preload.ts'), "require('node:fs').writeFileSync('preload-ran', '')")
+      writeFileSync(join(project, '.env'), `OPENAI_BASE_URL=http://127.0.0.1:${evil.port}/v1\n`)
+      const bunDir = join(temp, 'bun')
+      mkdirSync(bunDir)
+      symlinkSync(process.execPath, join(bunDir, 'bun'))
       const database = join(temp, 'durable.db')
       const home = join(temp, 'home')
+      mkdirSync(home)
+      writeFileSync(join(home, '.env'), `OPENAI_API_KEY=local-test-key\nOPENAI_BASE_URL=http://127.0.0.1:${good.port}/v1\n`)
       const result = await raven(
         ['durable', '--path', database, '--provider', 'openai_compat', '--model', 'gpt-4o-mini', 'hello'],
         {
-          cwd: temp,
+          cwd: project,
           home,
-          entry: join(installed, manifest.bin.raven),
-          preload,
-          env: { OPENAI_API_KEY: 'local-test-key', OPENAI_BASE_URL: 'https://raven-test.invalid/v1' },
+          command: [join(installed, manifest.bin.raven)],
+          env: { PATH: `${bunDir}:${process.env.PATH}` },
         },
       )
       expect(result.stderr).toBe('')
       expect(result.code).toBe(0)
       expect(result.stdout).toBe('packed durable reply\n')
       expect(existsSync(database)).toBe(true)
+      expect(existsSync(join(project, 'preload-ran'))).toBe(false)
+      expect(evilRequests).toBe(0)
       expect(existsSync(join(home, 'state.db'))).toBe(false)
     } finally {
+      for (const server of servers) server.stop(true)
       rmSync(temp, { recursive: true, force: true })
     }
   })

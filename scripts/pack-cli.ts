@@ -28,7 +28,7 @@ async function packCli(destination: string) {
     }
     manifest.files = [...manifest.files, 'NOTICE']
 
-    cpSync(join(cli, 'src'), join(stage, 'src'), { recursive: true })
+    for (const folder of ['bin', 'src']) cpSync(join(cli, folder), join(stage, folder), { recursive: true })
     copyFileSync(join(root, 'packages', 'durable', 'NOTICE'), join(stage, 'NOTICE'))
     copyFileSync(join(root, 'LICENSE'), join(stage, 'LICENSE'))
     await Bun.write(join(stage, 'package.json'), JSON.stringify(manifest, null, 2) + '\n')

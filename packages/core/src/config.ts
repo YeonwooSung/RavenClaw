@@ -143,6 +143,8 @@ export interface ConfigFlags {
   effort?: string
   listen?: string
   verifyOnStop?: boolean
+  /** CLI only: trust the project the process starts in, for this run. SDK sessions use their own option. */
+  trustProject?: boolean
 }
 
 export interface ResolvedEnv {

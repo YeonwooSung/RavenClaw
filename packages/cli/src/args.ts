@@ -48,12 +48,14 @@ export interface ParsedArgv {
     | 'eval'
     | 'research'
     | 'durable'
+    | 'trust'
   prompt?: string
   json?: boolean
   all?: boolean
   project?: boolean
   path?: string
   researchSince?: string
+  trustAction?: 'revoke' | 'list'
   flags: ConfigFlags
   tui?: TuiKind
 }
@@ -68,6 +70,7 @@ export function parseArgv(argv: string[]): ParsedArgv {
   let path: string | undefined
   let sawPath = false
   let researchSince: string | undefined
+  let trustAction: ParsedArgv['trustAction']
   const flags: ConfigFlags = {}
   const positional: string[] = []
 
@@ -97,6 +100,16 @@ export function parseArgv(argv: string[]): ParsedArgv {
     }
     if (arg === '--project') {
       project = true
+      continue
+    }
+    if (arg === '--trust-project') {
+      flags.trustProject = true
+      continue
+    }
+    if (arg === '--revoke' || arg === '--list') {
+      const action = arg === '--revoke' ? 'revoke' : 'list'
+      if (trustAction !== undefined && trustAction !== action) throw new Error('use one of --revoke and --list')
+      trustAction = action
       continue
     }
     if (arg === '--bare') {
@@ -237,7 +250,8 @@ export function parseArgv(argv: string[]): ParsedArgv {
         arg === 'discord' ||
         arg === 'pairing' ||
         arg === 'eval' ||
-        arg === 'research') &&
+        arg === 'research' ||
+        arg === 'trust') &&
       cmd === 'interactive' &&
       positional.length === 0
     ) {
@@ -257,6 +271,10 @@ export function parseArgv(argv: string[]): ParsedArgv {
     throw new Error('unknown flag: --since')
   }
 
+  if (trustAction !== undefined && cmd !== 'trust') {
+    throw new Error(`unknown flag: --${trustAction}`)
+  }
+
   if (cmd === 'exec' || cmd === 'durable' || cmd === 'smoke' || cmd === 'serve') flags.dontAsk = true
   if (flags.allowedTools === undefined && toolsPreset !== undefined) {
     flags.allowedTools = headlessAllowedTools(toolsPreset)
@@ -269,6 +287,7 @@ export function parseArgv(argv: string[]): ParsedArgv {
   if (tui !== undefined) out.tui = tui
   if (path !== undefined) out.path = path
   if (researchSince !== undefined) out.researchSince = researchSince
+  if (trustAction !== undefined) out.trustAction = trustAction
   if (positional.length > 0) out.prompt = positional.join(' ')
   return out
 }

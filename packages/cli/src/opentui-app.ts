@@ -327,13 +327,14 @@ export async function runOpenTuiApp(
             // prune is best-effort
           }
         }
+        const warnings = new Set<string>()
         const fired = await fireDueJobs({
           store: createJsonCronStore(home !== undefined ? { home } : undefined),
-          run: (job) => fireCronJob(current, job),
+          run: (job) => fireCronJob(current, job, { warn: (message) => warnings.add(message) }),
         })
         if (fired.length > 0) {
           const last = fired[fired.length - 1]
-          if (last) write(`cron ${last.job.id} ${verificationNotice(last.job.lastError) ?? last.status}\n`)
+          if (last) write(`${[`cron ${last.job.id} ${verificationNotice(last.job.lastError) ?? last.status}`, ...warnings].join('\n')}\n`)
         }
       } catch {
         // ticker must not take down the live session
@@ -522,7 +523,7 @@ export async function runOpenTuiApp(
                 resuming = false
               })
               bindHosts()
-              write(`resumed ${shortSessionId(parsed.arg)}\n`)
+              write(`${[`resumed ${shortSessionId(parsed.arg)}`, current.status].filter(Boolean).join('\n')}\n`)
               await writeIncludedAds(current)
               await replayPending()
             } catch (error) {

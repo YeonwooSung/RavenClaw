@@ -8,6 +8,8 @@ import {
   grepTool,
   isReadOnlyToolName,
   loadPermissionRules,
+  projectRoot,
+  turnTrust,
   markReadPath,
   matchesDangerousPattern,
   matchesDestructiveGit,
@@ -42,6 +44,8 @@ export interface CreateDurableSessionOptions {
   model: string
   systemPrompt?: string
   permissionMode?: PermissionMode
+  /** Apply the `allow` rules of the project's `.ravenclaw/permissions.json`. Default false. */
+  trustProject?: boolean
 }
 
 export interface DurableRavenSession {
@@ -65,7 +69,7 @@ export async function openDurableSession(
 ): Promise<DurableRavenSession> {
   rejectSessionDatabasePath(opts.path)
   const mode = opts.permissionMode ?? 'dontAsk'
-  const turn = makeTurn(opts.cwd, opts.model, mode)
+  const turn = makeTurn(opts.cwd, opts.model, mode, opts.trustProject === true)
   const storage = await openSqliteStorage(opts.path)
   const runtime = await openDurable(storage, {
     model: modelFromProvider(opts.provider, opts.model, tools),
@@ -205,6 +209,7 @@ function toolCallFromChunk(chunk: Extract<ProviderChunk, { type: 'tool_call' }>)
 }
 
 function toDurableTool(tool: Tool, turn: Turn, mode: PermissionMode, cwd: string): DurableTool {
+  const trust = turnTrust(turn)
   return {
     name: tool.name,
     replay: isReadOnlyToolName(tool.name) ? 'safe' : 'unsafe',
@@ -218,7 +223,7 @@ function toDurableTool(tool: Tool, turn: Turn, mode: PermissionMode, cwd: string
         ctx: toolContext(turn, ctx.signal),
         mode,
         // Reloaded per call, mirroring runToolRound's per-round load (user + project files; no session store).
-        rules: await loadPermissionRules({ cwd }),
+        rules: await loadPermissionRules({ cwd, trust }),
       })
       const command = commandOf(parsed.value)
       const ordinaryBash =
@@ -264,7 +269,7 @@ function toolContext(turn: Turn, signal: AbortSignal): ToolContext {
   return { turn, signal, onProgress() {} }
 }
 
-function makeTurn(cwd: string, model: string, permissionMode: PermissionMode): Turn {
+function makeTurn(cwd: string, model: string, permissionMode: PermissionMode, trusted: boolean): Turn {
   return {
     id: 'durable-turn',
     sessionId: 'durable-session',
@@ -277,6 +282,7 @@ function makeTurn(cwd: string, model: string, permissionMode: PermissionMode): T
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     compactGeneration: 0,
     funding: 'byok',
+    projectTrust: { root: projectRoot(cwd), trusted },
     cwd,
     model,
     readFiles: new Set(),
@@ -299,6 +305,6 @@ function isJsonObject(value: unknown): value is JsonObject {
   return proto === Object.prototype || proto === null
 }
 
-export function toDurableToolForTest(tool: Tool, cwd: string): DurableTool {
-  return toDurableTool(tool, makeTurn(cwd, 'm', 'dontAsk'), 'dontAsk', cwd)
+export function toDurableToolForTest(tool: Tool, cwd: string, trustProject = false): DurableTool {
+  return toDurableTool(tool, makeTurn(cwd, 'm', 'dontAsk', trustProject), 'dontAsk', cwd)
 }

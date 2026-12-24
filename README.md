@@ -175,7 +175,7 @@ bun run raven exec --dont-ask --tools-preset ci "run bun test"
 bun run raven acp                      # editor JSON-RPC, editor ask; optional --dont-ask
 ```
 
-`exec` is `dontAsk`, not bypass: in-tree Edit/Write/ApplyPatch proceed; leftover Bash is denied unless `.ravenclaw/permissions.json` allows it. See [docs/headless.md](docs/headless.md).
+`exec` is `dontAsk`, not bypass: in-tree Edit/Write/ApplyPatch proceed; leftover Bash is denied unless `.ravenclaw/permissions.json` allows it and the project is trusted. See [Project trust](#project-trust) and [docs/headless.md](docs/headless.md).
 
 `bun run raven` or `bun run raven setup` writes `~/.ravenclaw/.env` when no key is configured. `exec` and `acp` print a hint instead of prompting.
 
@@ -197,6 +197,7 @@ After setup, `bun run smoke` does one live text-only turn and expects `pong`. CI
 | `search [--all] <q>` | no | FTS5 search (this directory, or all) |
 | `export <id>` | no | Markdown transcript |
 | `title <id> <name>` | no | Set session title |
+| `trust [--revoke\|--list]` | no | Let this project's hooks, allow rules, plugins and language servers run |
 | `doctor` | no | Home, `.env`, config, local LLM reachability (secrets redacted) |
 | `play` | no | Serve a web game on `127.0.0.1` and open the OS browser |
 | `config` | no | Resolved settings, secrets redacted |
@@ -362,14 +363,14 @@ The root session can call:
 | `Sleep` | Abortable wait (≤60s) |
 | `ThinkDeeply` | Log a thought, no files |
 | `AddDir` | Extra permission root for this session |
-| `LSP` | hover/definition/references/implementation/typeDefinition/diagnostic if `.ravenclaw/lsp.json` exists |
+| `LSP` | hover/definition/references/implementation/typeDefinition/diagnostic if `.ravenclaw/lsp.json` exists and the project is trusted |
 | `EnterWorktree` `ExitWorktree` | Session git worktree (cwd persists) |
 | `CronCreate` `CronList` `CronDelete` `CronSetEnabled` | Local cron (root only) |
 | `Agent` | Nested agent. `agents[]` parallel; `run_in_background`; `isolation: worktree` |
 | `EnterPlanMode` `ExitPlanMode` | Plan file `.ravenclaw/plan.md` |
 | `ListMcpResources` `ReadMcpResource` | When MCP is configured |
 
-`safetyCheck` denies writes under `.git/`, credential-like names, and shell rc for `Edit` / `Write` / `ApplyPatch`. Hard-deny: `~/.ssh/id_*`, `$RAVENCLAW_HOME/state.db`, `/etc/shadow`. `.env` writes still ask. Writes to `.ravenclaw/permissions.json`, `hooks.json`, `lsp.json`, `plugins/` and `agents/`, and to the same names plus `config.yaml` and `.env` in `$RAVENCLAW_HOME`, ask every time and are denied under `dontAsk`; allow rules and hooks cannot approve them.
+`safetyCheck` denies writes under `.git/`, credential-like names, and shell rc for `Edit` / `Write` / `ApplyPatch`. Hard-deny: `~/.ssh/id_*`, `$RAVENCLAW_HOME/state.db`, `/etc/shadow`. `.env` writes still ask. Writes to `.ravenclaw/permissions.json`, `hooks.json`, `lsp.json`, `plugins/` and `agents/`, and to the same names plus `config.yaml`, `.env`, `trusted-projects.json` and `project-permissions.json` in `$RAVENCLAW_HOME`, ask every time and are denied under `dontAsk`; allow rules and hooks cannot approve them.
 
 ## Agents
 
@@ -451,7 +452,7 @@ The check uses command names and exit status. A successful check cannot establis
 
 ## Cron
 
-Jobs live in `~/.ravenclaw/cron/jobs.json`. Schedules are 5-field UTC cron or `every <duration>` (min 15s). A fire opens a new `dontAsk` session (same pairing as `raven exec`: headless stays BYOK when the gateway sets `placementRequired`).
+Jobs live in `~/.ravenclaw/cron/jobs.json`. Schedules are 5-field UTC cron or `every <duration>` (min 15s). A fire opens a new `dontAsk` session in the job's directory, which needs `raven trust` for its project rules and hooks (same pairing as `raven exec`: headless stays BYOK when the gateway sets `placementRequired`).
 
 ```bash
 bun run raven cron add every 30m "run the unit tests"
@@ -462,6 +463,19 @@ bun run raven cron watch         # poll
 ```
 
 The Ink/OpenTUI ticker also fires due jobs every 15s. Claim-before-execute; overlapping runs of the same id are skipped.
+
+## Project trust
+
+`.ravenclaw/hooks.json`, `lsp.json`, `plugins/` and the `allow` rules of `permissions.json` can run code or skip a question, so RavenClaw ignores them in a project you have not trusted and says so when the session starts. `deny` rules, `AGENTS.md`, skills and agents always load.
+
+```bash
+raven trust            # trust the project in this directory, including later changes to these files
+raven trust --list
+raven trust --revoke
+raven --trust-project  # this run only
+```
+
+Details and limits: [SECURITY.md](SECURITY.md#project-trust).
 
 ## Permissions
 
@@ -480,7 +494,7 @@ protected paths, and Docker workspace boundaries still apply. External changes
 are excluded from Raven's file-history undo. Headless `dontAsk` denies external
 file access.
 
-There is no `bypass` mode. Headless `raven exec` uses `dontAsk` plus optional `--tools-preset` / project `.ravenclaw/permissions.json` — see [docs/headless.md](docs/headless.md). File hooks: `~/.ravenclaw/hooks.json` and `<cwd>/.ravenclaw/hooks.json`. `pre_tool` / `PreToolUse` can allow or deny. Lifecycle events: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `SessionStart`, `SessionEnd`, `Stop`. `--bare` skips them.
+There is no `bypass` mode. Headless `raven exec` uses `dontAsk` plus optional `--tools-preset` / project `.ravenclaw/permissions.json` — see [docs/headless.md](docs/headless.md). File hooks: `~/.ravenclaw/hooks.json` and, in a trusted project, `<cwd>/.ravenclaw/hooks.json`. `pre_tool` / `PreToolUse` can allow or deny. Lifecycle events: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `SessionStart`, `SessionEnd`, `Stop`. `--bare` skips them.
 
 ## MCP
 
@@ -497,7 +511,9 @@ import { createRavenSession } from '@ravenclaw/sdk'
 const session = await createRavenSession({ cwd: process.cwd(), store: 'memory', provider })
 ```
 
-Local plugins: `~/.ravenclaw/plugins/<name>/plugin.json` and project `.ravenclaw/plugins` (they ask before running).
+The SDK ignores the project's hooks and `allow` rules unless you pass `trustProject: true`. It does not read the `raven trust` list.
+
+Local plugins: `~/.ravenclaw/plugins/<name>/plugin.json` and, in a trusted project, `.ravenclaw/plugins` (they ask before running).
 
 This process is the same OS user as you. There is no network sandbox.
 

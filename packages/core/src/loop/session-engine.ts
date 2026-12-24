@@ -55,6 +55,7 @@ import { getSessionWorktree } from '../tools/session-worktree'
 import { projectSessionTodos } from '../tools/todo'
 import { applyPermissionMode } from '../prompt/builder'
 import { createMemoryStore } from '../session/memory-store'
+import { untrustedProject, type ProjectTrust } from '../trust'
 import { commandOrPath, loadPermissionRules, persistAllowAlways } from '../permissions/rules'
 import { decidePermission, verifyExternalFileApproval } from '../permissions/pipeline'
 import { isInTreePath } from '../permissions/modes'
@@ -150,6 +151,8 @@ function collectResearch<T>(record: () => T): T | undefined {
 
 export async function createSessionEngine(opts: SessionEngineOptions): Promise<SessionEngine> {
   const session = { ...opts.session }
+  const projectTrust = opts.projectTrust ?? untrustedProject(session.cwd)
+  let startupNotice = opts.startupNotice
   const research = session.parentSessionId === undefined ? opts.research : undefined
   let messages: Message[] = opts.messages ? [...opts.messages] : []
   let liveTurn: Turn | null = null
@@ -232,7 +235,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
   }
   const lifecycle = opts.bare
     ? { run: async () => undefined }
-    : loadLifecycleHooks(session.cwd)
+    : loadLifecycleHooks(session.cwd, projectTrust)
 
   async function persistSettledTool(
     row: Extract<Message, { role: 'tool' }>,
@@ -526,6 +529,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         store: opts.store,
         sessionId: target.sessionId,
         cwd: target.cwd,
+        trust: projectTrust,
         scope: row.saveAs ?? 'session',
         tool: row.tool,
         spec: commandOrPath(row.input) ?? {},
@@ -558,6 +562,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
       graceUsed: false,
       abort: new AbortController(),
       permissionMode: target.permissionMode,
+      projectTrust,
       ...(opts.interactiveDontAsk ? { interactiveDontAsk: true } : {}),
       usage: { ...session.usage },
       compactGeneration: session.compactGeneration,
@@ -599,7 +604,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
       if (row.externalFiles) {
         const decision = await decidePermission({
           tool, name: row.tool, input: parsed.value, ctx, mode: turn.permissionMode,
-          rules: await loadPermissionRules({ cwd: turn.projectCwd ?? turn.cwd, store: opts.store, sessionId: target.sessionId }),
+          rules: await loadPermissionRules({ cwd: turn.projectCwd ?? turn.cwd, trust: projectTrust, store: opts.store, sessionId: target.sessionId }),
           ...(opts.hooks ? { hooks: opts.hooks } : {}),
         })
         verifyExternalFileApproval(decision, row.externalFiles)
@@ -937,6 +942,10 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         yield { type: 'status', message: 'empty prompt; nothing was sent', level: 'warning' }
         return { reason: 'completed' as const }
       }
+      if (startupNotice !== undefined) {
+        yield { type: 'status', message: startupNotice, level: 'warning' }
+        startupNotice = undefined
+      }
       cancelBackgroundReview?.()
       cancelBackgroundReview = undefined
       const lock = opts.sessionLock
@@ -1028,6 +1037,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         abort: new AbortController(),
         permissionMode: session.permissionMode,
         ...(opts.interactiveDontAsk ? { interactiveDontAsk: true } : {}),
+        projectTrust,
         usage: { ...session.usage },
         compactGeneration: session.compactGeneration,
         funding: session.funding,
@@ -1253,6 +1263,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
             compact: opts.compact,
             model,
             instructionFiles,
+            projectTrust,
           })
         }
         researchEnd = end.reason
@@ -1414,6 +1425,7 @@ function startDetachedReview(opts: {
   compact: SessionEngineOptions['compact']
   model: SessionEngineOptions['model']
   instructionFiles: import('../config').InstructionFilesMode
+  projectTrust: ProjectTrust
 }): () => void {
   const reviewTools = filterBackgroundReviewTools(opts.tools)
   if (reviewTools.length === 0) return () => {}
@@ -1436,6 +1448,7 @@ function startDetachedReview(opts: {
         askUser: async () => 'deny',
         bare: true,
         instructionFiles: opts.instructionFiles,
+        projectTrust: opts.projectTrust,
       }
       if (opts.system !== undefined) childOpts.system = opts.system
       child = await createSessionEngine(childOpts)

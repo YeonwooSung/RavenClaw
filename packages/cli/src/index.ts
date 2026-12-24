@@ -43,6 +43,7 @@ import { runDiscord } from './discord/run'
 import { handlePairingCli } from './pairing'
 import { runEvalCmd } from './eval-cmd'
 import { runChatGptAuthCommand } from './chatgpt-cmd'
+import { runTrustCommand, trustRefusal } from './trust-cmd'
 import { runResearchCommand } from './research-command'
 import { canPaintFrames, openTerminalFrame } from './terminal-frame'
 
@@ -70,6 +71,21 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   if (parsed.cmd === 'version') {
     process.stdout.write(`${formatVersion()}\n`)
     return 0
+  }
+  const refusal = trustRefusal(parsed)
+  if (refusal !== undefined) {
+    process.stderr.write(`${refusal}\n`)
+    return 1
+  }
+  if (parsed.cmd === 'trust') {
+    const result = runTrustCommand({
+      action: parsed.trustAction ?? 'trust',
+      cwd: parsed.flags.cwd ?? process.cwd(),
+      extra: parsed.prompt,
+    })
+    const stream = result.code === 0 ? process.stdout : process.stderr
+    stream.write(`${result.text}\n`)
+    return result.code
   }
   if (parsed.cmd === 'auth') return runChatGptAuthCommand(parsed.prompt)
 
@@ -311,7 +327,11 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         lockHolder: 'exec',
       })
       try {
-        const result = await runExec({ prompt: SMOKE_PROMPT, engine: runtime.engine })
+        const result = await runExec({
+          prompt: SMOKE_PROMPT,
+          engine: runtime.engine,
+          warn: (message) => process.stderr.write(`${message}\n`),
+        })
         const verdict = evaluateSmoke(result.text)
         process.stdout.write(`${verdict.detail}\n`)
         return verdict.code
@@ -342,6 +362,12 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         surface: 'headless',
         lockHolder: 'cron',
       })
+      const warned = new Set<string>()
+      const warn = (message: string) => {
+        if (warned.has(message)) return
+        warned.add(message)
+        process.stderr.write(`${message}\n`)
+      }
       const tickOnce = async () => {
         let code = 0
         const text = await runCronTick({
@@ -349,7 +375,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
             code = 1
             process.stderr.write(`cron ${job.id} ${verificationNotice(job.lastError) ?? 'failed'}\n`)
           },
-          run: (job) => fireCronJob(runtime, job),
+          run: (job) => fireCronJob(runtime, job, { warn }),
         })
         process.stdout.write(text + (text.endsWith('\n') ? '' : '\n'))
         return code

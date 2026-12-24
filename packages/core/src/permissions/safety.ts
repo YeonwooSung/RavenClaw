@@ -3,7 +3,9 @@ import { homedir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import type { PermissionDecision, Turn } from '../types'
 import { ravenclawHome } from '../home'
+import { TRUST_STORE_FILE } from '../trust'
 import { resolveExisting } from './modes'
+import { PROJECT_RULES_FILE } from './rules'
 
 const WRITE_TOOLS = new Set(['Edit', 'Write', 'ApplyPatch', 'NotebookEdit'])
 
@@ -31,7 +33,7 @@ export function safetyCheck(
 
 const PROTECTED_DIRS = ['plugins', 'agents']
 const PROTECTED_CONFIG = ['permissions.json', 'hooks.json', 'lsp.json', ...PROTECTED_DIRS]
-const PROTECTED_HOME_CONFIG = [...PROTECTED_CONFIG, 'config.yaml', '.env']
+const PROTECTED_HOME_CONFIG = [...PROTECTED_CONFIG, 'config.yaml', '.env', TRUST_STORE_FILE, PROJECT_RULES_FILE]
 /** Project config in any directory: a subagent or a later turn may not know every workspace root. */
 const PROJECT_CONFIG_PATH = /(?:^|\/)\.ravenclaw\/(?:permissions\.json|hooks\.json|lsp\.json|plugins|agents)(?:\/|$)/
 /** Entries read per protected directory when looking for symlinks, nearest first. */
@@ -40,7 +42,7 @@ const MAX_LISTED_ENTRIES = 1000
 /**
  * True when a file tool would write configuration that grants permissions or runs code:
  * `{permissions,hooks,lsp}.json` and everything under `{plugins,agents}/`, in any `.ravenclaw`
- * directory and in RAVENCLAW_HOME, plus `config.yaml` and `.env` in RAVENCLAW_HOME. Workspace roots
+ * directory and in RAVENCLAW_HOME, plus `config.yaml`, `.env` and the project trust files in RAVENCLAW_HOME. Workspace roots
  * are needed only to find config directories and entries that are symlinks.
  */
 export function writesProtectedConfig(

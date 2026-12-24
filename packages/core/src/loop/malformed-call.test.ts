@@ -95,6 +95,7 @@ async function runTurn(script: (n: number) => ProviderChunk[]) {
     }
     const engine = await createSessionEngine({
       session,
+      projectTrust: { root: cwd, trusted: true },
       provider,
       store,
       tools: [probe],

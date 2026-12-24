@@ -104,9 +104,9 @@ Every host ends at the same waist. Slack and Discord are sibling CLI commands th
 
 Entry is `packages/cli/src/index.ts`. When `import.meta.main`, `main()` runs and `process.exit`s with the returned code.
 
-1. **`parseArgv`** (`packages/cli/src/args.ts`) produces `{ cmd, flags, prompt, tui, json, … }`. `exec`, `smoke`, and `serve` force `flags.dontAsk = true`. Interactive default is Ink unless `--tui opentui`.
+1. **`parseArgv`** (`packages/cli/src/args.ts`) produces `{ cmd, flags, prompt, tui, json, … }`. The package bin is `bin/raven`, a shell script that `exec`s `bun --config=/dev/null --env-file=/dev/null src/index.ts`, because Bun would otherwise run the `preload` of a `bunfig.toml` and load `.env` files in the working directory. `bun run raven` passes the same flags. `exec`, `smoke`, and `serve` force `flags.dontAsk = true`. Interactive default is Ink unless `--tui opentui`.
 
-2. **Key-free commands** return before `bootCli`: `help`, `version`, `sessions`, `show`, `rm`, `search`, `export`, `title`, `doctor`, `config`, `init`, `setup`, `completions`, `mcp`, `skills`, `pairing`, and `cron` except `tick`/`watch`. See [CONTRIBUTING.md](CONTRIBUTING.md).
+2. **Key-free commands** return before `bootCli`: `help`, `version`, `sessions`, `show`, `rm`, `search`, `export`, `title`, `doctor`, `config`, `init`, `setup`, `completions`, `mcp`, `skills`, `pairing`, `trust`, and `cron` except `tick`/`watch`. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 3. **Key-required commands** call `ensureHomeDir()` then `bootCli` (`packages/cli/src/engine.ts`):
    - Interactive / `resume` → `lockHolder: 'tui'`, `surface` defaults to `'interactive'`.
@@ -215,7 +215,7 @@ Unapproved DM reply is `pair with: raven pairing approve <code>`.
 
 ### `@ravenclaw/sdk` (`packages/sdk/src/index.ts`)
 
-`createRavenSession({ cwd, home?, provider?, store?, tools?, askUser?, flags?, permissionMode?, session?, messages? })` returns `{ engine, store, provider, config, submit, close }`. No Ink, ads, or CLI. Default `askUser` is deny. Default store is `$RAVENCLAW_HOME/state.db`; pass `'memory'` for `createMemoryStore`. Funding is always `'byok'` — the included gateway is a CLI concern (`byokProviderFromConfig` comment).
+`createRavenSession({ cwd, home?, provider?, store?, tools?, askUser?, flags?, permissionMode?, session?, messages?, trustProject? })` returns `{ engine, store, provider, config, submit, close }`. No Ink, ads, or CLI. Default `askUser` is deny. `trustProject` defaults to false and is the only way to trust the project: the SDK does not read the CLI's list. Default store is `$RAVENCLAW_HOME/state.db`; pass `'memory'` for `createMemoryStore`. Funding is always `'byok'` — the included gateway is a CLI concern (`byokProviderFromConfig` comment).
 
 **SDK `createRootTools` is a smaller pool than the live CLI root.** Verified against current `packages/sdk/src/index.ts`:
 
@@ -393,7 +393,7 @@ sequenceDiagram
 
 1. Push assistant if missing.
 2. `persistToolCalls`. On failure: in-memory `pairMissing(..., 'persist_failed')`, return `{ reason: 'persist_failed' }`. **The tool is not executed.**
-3. Load permission rules (session + `~/.ravenclaw/permissions.json` + `.ravenclaw/permissions.json`).
+3. Load permission rules (session + `~/.ravenclaw/permissions.json` + `.ravenclaw/permissions.json`, whose `allow` rules count only in a trusted project).
 4. `partitionToolCalls` (`packages/core/src/tools/partition.ts`): serial tools alone; concurrency-safe tools in parallel up to 8; mutating file tools on the same path do not share a batch. Parallel batches get a 300s merged abort.
 5. `executeOneCall`: a call with `parseError` gets a `parse_failed` result with a short sample of the raw arguments, and nothing below runs. Otherwise: resolve name (including `Task`→`Agent` and other aliases in `TOOL_NAME_ALIASES`), parse (Ajv), `PreToolUse` lifecycle, `decidePermission`, serialized `askUser` (one dialog at a time), stall check, `execute`, `PostToolUse`. `interruptBehavior() === 'block'` (Read, AddDir) ignores cancel during execute.
 6. After all batches: `refreshTools()` may append newly ready MCP tools (`appendDeferredMcpTools`) — they stay off the frozen prefix.
@@ -476,7 +476,9 @@ These run after `checkPermissions` and cannot be allow-ruled away.
 
 ### Protected harness config
 
-`Edit` / `Write` / `ApplyPatch` / `NotebookEdit` to `.ravenclaw/permissions.json`, `.ravenclaw/hooks.json`, `.ravenclaw/lsp.json`, or anything under `.ravenclaw/plugins/` or `.ravenclaw/agents/` is never auto-allowed (`writesProtectedConfig` in `safety.ts`). This applies to a `.ravenclaw` directory anywhere, follows symlinks and ignores case. Other files in `.ravenclaw/worktrees/<id>/` are ordinary files. Config directories that are themselves symlinks are recognised for cwd, `projectCwd` and the turn's additional directories, which subagents do not receive. The same names under `$RAVENCLAW_HOME`, plus its `config.yaml` and `.env`, are protected too. So are the targets of symlinks inside `plugins/` and `agents/`, found by listing up to 1000 entries per directory. Mode promotion, allow rules and hook `allow` do not apply. `default` and `acceptEdits` ask for one-time approval, `plan` denies as usual, and every `dontAsk` form denies. One protected path makes a whole `ApplyPatch` protected.
+**Project trust** (`packages/core/src/trust.ts`). A session gets one `ProjectTrust` (`{ root, trusted }`) when it opens: the CLI decides in `finishOpenEngine`, the SDK from `trustProject`. It travels as `SessionEngineOptions.projectTrust` → `Turn.projectTrust`, and child agents inherit it. The loaders of hooks, language servers, plugins and permission rules take it as a required argument, and a turn without a decision is untrusted. `projectRoot` finds the git root by reading files and never runs git; a linked worktree counts for its main repository only if both name each other. `trust-notice.ts` lists what was ignored. The engine yields it as a warning `status` at the first `submitMessage`; TUIs show it at the start. `git-guard.ts` keeps commands from the repository's git configuration out of the harness's own git calls. The user's view is in [SECURITY.md](SECURITY.md#project-trust).
+
+`Edit` / `Write` / `ApplyPatch` / `NotebookEdit` to `.ravenclaw/permissions.json`, `.ravenclaw/hooks.json`, `.ravenclaw/lsp.json`, or anything under `.ravenclaw/plugins/` or `.ravenclaw/agents/` is never auto-allowed (`writesProtectedConfig` in `safety.ts`). This applies to a `.ravenclaw` directory anywhere, follows symlinks and ignores case. Other files in `.ravenclaw/worktrees/<id>/` are ordinary files. Config directories that are themselves symlinks are recognised for cwd, `projectCwd` and the turn's additional directories, which subagents do not receive. The same names under `$RAVENCLAW_HOME`, plus its `config.yaml`, `.env`, `trusted-projects.json` and `project-permissions.json`, are protected too. So are the targets of symlinks inside `plugins/` and `agents/`, found by listing up to 1000 entries per directory. Mode promotion, allow rules and hook `allow` do not apply. `default` and `acceptEdits` ask for one-time approval, `plan` denies as usual, and every `dontAsk` form denies. One protected path makes a whole `ApplyPatch` protected.
 
 ### Extra roots
 
@@ -490,7 +492,7 @@ These run after `checkPermissions` and cannot be allow-ruled away.
 
 Two layers, both skipped when `--bare` / `engineOpts.bare`:
 
-1. **Lifecycle** (`packages/core/src/hooks/lifecycle.ts`) — `~/.ravenclaw/hooks.json` and `<cwd>/.ravenclaw/hooks.json`. Events: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `SessionStart`, `SessionEnd`, `Stop`. Commands receive JSON on stdin, 5s timeout, shell. `PreToolUse` may `preventContinuation` (deny the tool) or `updatedInput`. `PostToolUse` `preventContinuation` aborts the rest of the batch after recording a successful result. `Stop` may nudge once or stop (`hook_stopped`).
+1. **Lifecycle** (`packages/core/src/hooks/lifecycle.ts`) — `~/.ravenclaw/hooks.json` and, in a trusted project, `<cwd>/.ravenclaw/hooks.json`. Events: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `SessionStart`, `SessionEnd`, `Stop`. Commands receive JSON on stdin, 5s timeout, shell. `PreToolUse` may `preventContinuation` (deny the tool) or `updatedInput`. `PostToolUse` `preventContinuation` aborts the rest of the batch after recording a successful result. `Stop` may nudge once or stop (`hook_stopped`).
 
 2. **Permission hooks** (`loadFileHooks` → `PreToolUse` only) feed `decidePermission`. `behavior: deny` wins; `behavior: allow` can promote a leftover-ask.
 
@@ -527,7 +529,7 @@ Registry: `createToolRegistry` (`packages/core/src/tools/registry.ts`) — last 
 | `SetOutput` | yes | yes | Child structured result |
 | `AddDir` | yes | yes (CLI) | Not in SDK |
 | `ToolSearch` / `ToolCall` | yes | when anything is deferred | Frozen prefix; Call targets must be off-prefix |
-| `LSP` | yes | CLI pool; hover/definition/references/implementation/typeDefinition/diagnostic; **off the wire** until `.ravenclaw/lsp.json` | Not in SDK |
+| `LSP` | yes | CLI pool; hover/definition/references/implementation/typeDefinition/diagnostic; **off the wire** until `.ravenclaw/lsp.json` in a trusted project | Not in SDK |
 | `EnterWorktree` / `ExitWorktree` | yes | CLI pool; **off the wire** until git worktree / session worktree | Session-level worktree |
 | `CronCreate` / `CronList` / `CronDelete` / `CronSetEnabled` | yes | CLI pool; **off the wire** until `~/.ravenclaw/cron/jobs.json` | |
 | `Agent` | yes | yes | Nested `createSessionEngine` |
@@ -757,7 +759,7 @@ Transports (`packages/core/src/mcp/`): stdio (`createStdioMcpTransport`), http, 
 
 OAuth (`packages/core/src/mcp/oauth.ts`) is **per-server PKCE** stored under `$RAVENCLAW_HOME/mcp-oauth/<server>.json` (0700 dir, 0600 file). There is **no company OAuth broker**. Headless elicitation cancels (`dontAsk` or no `askUserHost`).
 
-Local plugins (`packages/core/src/plugins/load.ts`): `~/.ravenclaw/plugins/*/plugin.json` and `<cwd>/.ravenclaw/plugins/*/plugin.json`. Each tool spec is a spawned command. Merged into the MCP pool (so they are also deferred / name-losers against builtins).
+Local plugins (`packages/core/src/plugins/load.ts`): `~/.ravenclaw/plugins/*/plugin.json` and, in a trusted project, `<cwd>/.ravenclaw/plugins/*/plugin.json`. Each tool spec is a spawned command. Merged into the MCP pool (so they are also deferred / name-losers against builtins).
 
 `raven mcp list` prints config. `raven mcp tools` (alias `probe`) actually spawns and lists names.
 
@@ -815,6 +817,8 @@ Home is `$RAVENCLAW_HOME` or `~/.ravenclaw/`. Secrets belong in `~/.ravenclaw/.e
 | `$RAVENCLAW_HOME/USER.md`, `MEMORY.md` | User / agent memory (also project copies) |
 | `$RAVENCLAW_HOME/permissions.json` | User allow/deny rules |
 | `$RAVENCLAW_HOME/hooks.json` | User lifecycle hooks |
+| `$RAVENCLAW_HOME/trusted-projects.json` | Projects trusted with `raven trust` (0600) |
+| `$RAVENCLAW_HOME/project-permissions.json` | Project-scope "always allow" of untrusted projects, by project root (0600) |
 | `$RAVENCLAW_HOME/skills/`, `skills-disabled.json` | User skills + disable list |
 | `$RAVENCLAW_HOME/agents/*.md` | User disk agents |
 | `$RAVENCLAW_HOME/plugins/*/plugin.json` | User plugins |

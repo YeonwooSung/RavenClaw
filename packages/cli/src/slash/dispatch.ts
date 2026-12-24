@@ -26,6 +26,8 @@ import {
   profileOverridesFor,
   setJobAutoCommit,
   setSessionJobError,
+  untrustedProject,
+  type ProjectTrust,
   type InstructionFilesMode,
   type Message,
   type SessionBranchNode,
@@ -212,6 +214,7 @@ export async function dispatchSharedSlash(
         formatPermissionsNotice({
           home: runtime.config.home ?? '',
           cwd: runtime.cwd,
+          trusted: trustOf(runtime).trusted,
           sessionRuleCount,
         }),
       )
@@ -285,7 +288,7 @@ export async function dispatchSharedSlash(
       const session = runtime.engine.session
       const parent = getSessionWorktree(session.id)?.originalCwd ?? runtime.cwd
       const name = arg === '' ? undefined : arg
-      const entered = enterSessionWorktree(session.id, parent, name)
+      const entered = enterSessionWorktree(session.id, parent, name, trustOf(runtime))
       if (!entered.ok) {
         const notice = entered.error ?? 'job failed'
         setSessionJobError(session, notice)
@@ -368,6 +371,7 @@ export async function dispatchSharedSlash(
         home: ravenclawHome(),
         store: runtime.store,
         mcp: runtime.config.mcp ?? { servers: [] },
+        trust: trustOf(runtime),
       })
       await host.runTurn(formatOnboardingTurn(scan))
       return 'handled'
@@ -594,6 +598,10 @@ function dispatchConfig(arg: string | undefined, host: SlashHost, runtime: CliRu
     }),
   )
   host.notice(`instructionFiles: ${mode}`)
+}
+
+function trustOf(runtime: CliRuntime): ProjectTrust {
+  return runtime.projectTrust ?? untrustedProject(runtime.cwd)
 }
 
 function reloadSystem(runtime: CliRuntime): void {

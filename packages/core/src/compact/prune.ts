@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { buildPostCompactMessages, isRestoredNotes, selectProtectedTail } from '../loop/repair'
 import { resolveToolAlias } from '../loop/pairing'
 import { loadPermissionRules, ruleMatches } from '../permissions/rules'
+import { untrustedProject } from '../trust'
 import { planFilePath } from '../tools/plan-file'
 import { isOverResultCap } from '../tools/read-lines'
 import { discoverSkills } from '../tools/skill'
@@ -133,7 +134,10 @@ async function carriedNotes(opts: {
   const cwd = opts.cwd ?? process.cwd()
   let denied: PermissionRule[] | undefined
   try {
-    const rules = await loadPermissionRules({ cwd, store: opts.store, sessionId: opts.sessionId })
+    // Only deny rules are used, and those apply in every project.
+    const rules = await loadPermissionRules({
+      cwd, trust: untrustedProject(cwd), store: opts.store, sessionId: opts.sessionId,
+    })
     denied = [...rules.session, ...rules.user, ...rules.project].filter((rule) => rule.behavior === 'deny')
   } catch {
     // Without the rules no file can be shown to be allowed.

@@ -405,7 +405,7 @@ Related: `--model <id>`, `model:` in `config.yaml`. README models table.
 `formatPermissionsNotice`:
 
 - Lists `~/.ravenclaw/permissions.json` if it exists (`runtime.config.home`)
-- Lists `<cwd>/.ravenclaw/permissions.json` if it exists
+- Lists `<cwd>/.ravenclaw/permissions.json` if it exists, marked `(deny rules only: the project is not trusted)` until `raven trust`
 - If the session has extra rules: `session  N rules`
 - If none of the above: `no extra rules`
 
@@ -1221,6 +1221,7 @@ From `HELP_TEXT` / `parseArgv` (`packages/cli/src/help.ts`, `args.ts`):
 | `raven sessions` / `show` / `rm` / `export` / `title` | Session store (no key) |
 | `raven resume [id]` | List or **open the TUI** on a session (prefix resolve) |
 | `raven search` | CLI FTS5 |
+| `raven trust [--revoke\|--list]` | Trust this project's hooks, allow rules, plugins and language servers (no key, no slash) |
 | `raven doctor` / `config` / `init` / `completions` | Housekeeping |
 | `raven mcp [list\|tools]` | Config list or spawn + tool names |
 | `raven skills [new\|rm\|prune]` | Skill files on disk |

@@ -2,6 +2,7 @@ import { spawnSync, type SpawnSyncReturns } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ravenclawHome } from '../home'
+import type { ProjectTrust } from '../trust'
 
 const HOOK_TIMEOUT_MS = 5_000
 
@@ -38,8 +39,8 @@ export interface LifecycleHooks {
   run(event: LifecycleEvent, payload: Record<string, unknown>): Promise<LifecycleRunResult | undefined>
 }
 
-export function loadLifecycleHooks(cwd: string, home = ravenclawHome()): LifecycleHooks {
-  const files = readHookFiles(cwd, home)
+export function loadLifecycleHooks(cwd: string, trust: ProjectTrust, home = ravenclawHome()): LifecycleHooks {
+  const files = readHookFiles(cwd, trust, home)
   return {
     async run(event, payload) {
       let last: LifecycleRunResult | undefined
@@ -60,13 +61,14 @@ export function loadLifecycleHooks(cwd: string, home = ravenclawHome()): Lifecyc
 export function collectHookCommands(
   cwd: string,
   event: LifecycleEvent,
+  trust: ProjectTrust,
   home = ravenclawHome(),
 ): HookCommand[] {
-  return specsFor(readHookFiles(cwd, home), event)
+  return specsFor(readHookFiles(cwd, trust, home), event)
 }
 
-export function listConfiguredHookEvents(cwd: string, home: string): string[] {
-  const files = readHookFiles(cwd, home)
+export function listConfiguredHookEvents(cwd: string, trust: ProjectTrust, home: string): string[] {
+  const files = readHookFiles(cwd, trust, home)
   return LIFECYCLE_EVENTS.filter((event) => specsFor(files, event).length > 0)
 }
 
@@ -130,9 +132,19 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function readHookFiles(cwd: string, home: string): unknown[] {
+/** Whether the project's own hooks.json names any command. */
+export function hasProjectHooks(cwd: string): boolean {
+  const parsed = readHooksJson(projectHooksPath(cwd))
+  return LIFECYCLE_EVENTS.some((event) => parseEventSpecs(parsed, event).length > 0)
+}
+
+function projectHooksPath(cwd: string): string {
+  return join(cwd, '.ravenclaw', 'hooks.json')
+}
+
+function readHookFiles(cwd: string, trust: ProjectTrust, home: string): unknown[] {
   const out: unknown[] = []
-  for (const path of [join(home, 'hooks.json'), join(cwd, '.ravenclaw', 'hooks.json')]) {
+  for (const path of [join(home, 'hooks.json'), ...(trust.trusted ? [projectHooksPath(cwd)] : [])]) {
     const parsed = readHooksJson(path)
     if (parsed !== undefined) out.push(parsed)
   }

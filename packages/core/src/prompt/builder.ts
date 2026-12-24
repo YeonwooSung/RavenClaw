@@ -1,5 +1,6 @@
 import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from 'node:child_process'
 import type { PermissionMode, SystemPart } from '../types'
+import { inertGitOptions } from '../git-guard'
 import { discoverSkills } from '../tools/skill'
 import { loadCodingPosture } from './coding-posture'
 import { loadProjectFileTree } from './file-tree'
@@ -150,7 +151,8 @@ function tryGitSnapshot(cwd: string): { branch: string; head: string; dirty: boo
     }
     const branch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], opts).trim()
     const head = execFileSync('git', ['rev-parse', 'HEAD'], opts).trim()
-    const status = execFileSync('git', ['status', '--porcelain'], opts)
+    // Runs before anyone trusted the project, so it must not run the repository's commands.
+    const status = execFileSync('git', [...inertGitOptions(cwd), 'status', '--porcelain', '--ignore-submodules=all'], opts)
     return { branch, head, dirty: status.trim().length > 0 }
   } catch {
     return null

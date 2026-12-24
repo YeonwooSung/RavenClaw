@@ -95,6 +95,10 @@ import {
   type SystemPart,
   type TerminalBackend,
   type Tool,
+  projectRoot,
+  resolveProjectTrust,
+  untrustedProjectNotice,
+  type ProjectTrust,
 } from '@ravenclaw/core'
 import { ChatGptPlanProvider, createProvider } from '@ravenclaw/providers'
 import { ChatGptPlanAuth } from './chatgpt-auth'
@@ -408,6 +412,10 @@ export interface CliRuntimeBase {
   sessionResearch?: { enabled: boolean; path: string }
   /** One per opened engine; `/model` resolves through it. */
   modelResolver?: ModelResolver
+  /** Project trusted for this process only (`--trust-project`). */
+  trustedRoot?: string
+  /** The decision the open session was started with. */
+  projectTrust?: ProjectTrust
   /** `config.model` at boot; the global contextWindow override stays on it. */
   configuredModel?: string
 }
@@ -434,12 +442,15 @@ export async function openEngine(opts: {
   backgroundReview?: boolean
   sessionResearch?: CliRuntimeBase['sessionResearch']
   configuredModel?: string
+  trustedRoot?: string | undefined
   /** Kind `provider` was built with. Default: `config.provider`. */
   liveKind?: ProviderKind
 }): Promise<{
   engine: SessionEngine
   mcpCloser?: (() => Promise<void>) | undefined
   askQuestions: AskUserBridge
+  status: string | undefined
+  projectTrust: ProjectTrust
   mcpErrors: Array<{ name: string; message: string }>
   modelResolver: ModelResolver
   agentActivity: ReturnType<typeof createAgentActivity> | undefined
@@ -495,11 +506,15 @@ async function finishOpenEngine(
   engine: SessionEngine
   mcpCloser?: (() => Promise<void>) | undefined
   askQuestions: AskUserBridge
+  status: string | undefined
+  projectTrust: ProjectTrust
   mcpErrors: Array<{ name: string; message: string }>
   modelResolver: ModelResolver
   agentActivity: ReturnType<typeof createAgentActivity> | undefined
 }> {
   const { session, lockHolderId, askQuestions } = ready
+  const projectTrust = resolveProjectTrust(session.cwd, { home: opts.config.home, trustedRoot: opts.trustedRoot })
+  const trustNotice = untrustedProjectNotice(session.cwd, projectTrust, opts.config.home)
   const agentActivity = opts.lockHolderName === 'tui' ? createAgentActivity() : undefined
   const compact = compactPolicyFromConfig(opts.config.compact)
   applyAuxCompactPolicy(compact, {
@@ -552,10 +567,10 @@ async function finishOpenEngine(
     mcpErrors.push(...loaded.errors)
   }
   if (opts.tools === undefined) {
-    const plugins = loadLocalPlugins(session.cwd, opts.config.home, { project: true })
+    const plugins = loadLocalPlugins(session.cwd, projectTrust, opts.config.home)
     if (plugins.length > 0) mcpTools = mergeToolPool(mcpTools, plugins)
   }
-  const hooks = opts.config.bare === true ? [] : loadFileHooks(session.cwd)
+  const hooks = opts.config.bare === true ? [] : loadFileHooks(session.cwd, projectTrust)
   const built =
     opts.tools ??
     createSessionTools({
@@ -628,7 +643,10 @@ async function finishOpenEngine(
     system,
     terminalBackend: opts.config.terminal?.backend ?? 'local',
     instructionFiles: opts.config.instructionFiles,
+    projectTrust,
   }
+  // The TUIs show it when they open. Other hosts get it with the first turn.
+  if (trustNotice !== undefined && opts.lockHolderName !== 'tui') engineOpts.startupNotice = trustNotice
   if (backend) {
     engineOpts.fileHistory = createFileHistory(session.id, opts.config.home, {
       backend,
@@ -685,6 +703,8 @@ async function finishOpenEngine(
     engine: attachRavenclawLog(await createSessionEngine(engineOpts), log, research),
     mcpCloser,
     askQuestions,
+    status: [...(trustNotice !== undefined ? [trustNotice] : []), ...mcpErrors.map(formatMcpLoadError)].join('\n') || undefined,
+    projectTrust,
     mcpErrors,
     modelResolver,
     agentActivity,
@@ -835,8 +855,8 @@ function includedApiKey(config: ResolvedConfig): string {
   )
 }
 
-function formatMcpLoadErrors(errors: Array<{ name: string; message: string }>): string {
-  return errors.map((error) => `MCP server ${error.name} failed: ${error.message}`).join('\n')
+function formatMcpLoadError(error: { name: string; message: string }): string {
+  return `MCP server ${error.name} failed: ${error.message}`
 }
 
 function firstNonEmpty(...values: Array<string | undefined>): string | undefined {
@@ -908,10 +928,12 @@ export async function bootCli(
     | 'askUserHost'
     | 'configuredModel'
     | 'sessionResearch'
+    | 'trustedRoot'
   > = {
     hasPaidCapacityPlan: paid,
     configuredModel: config.model,
   }
+  if (opts.flags.trustProject === true) extras.trustedRoot = projectRoot(cwd)
   if (opts.probe !== undefined) extras.probe = opts.probe
   if (opts.fetch !== undefined) extras.fetch = opts.fetch
   if (opts.flags.provider !== undefined) extras.preferByok = true
@@ -937,6 +959,7 @@ export async function bootCli(
     lockHolderId,
     lockHolderName,
     configuredModel: config.model,
+    trustedRoot: extras.trustedRoot,
   }
   if (opts.tools !== undefined) engineOpts.tools = opts.tools
   if (opts.maxRounds !== undefined) engineOpts.maxRounds = opts.maxRounds
@@ -946,12 +969,13 @@ export async function bootCli(
   if (wantBackgroundReview(config, opts.surface, funding)) {
     engineOpts.backgroundReview = true
   }
-  const { engine, mcpCloser, askQuestions, mcpErrors, modelResolver, agentActivity } = await openEngine(engineOpts)
-  const mcpStatus = mcpErrors.length > 0 ? formatMcpLoadErrors(mcpErrors) : undefined
+  const { engine, mcpCloser, askQuestions, status, projectTrust, mcpErrors, modelResolver, agentActivity } = await openEngine(engineOpts)
   const wt = opts.flags.worktree
   if (wt !== undefined && wt !== false) {
     const name = wt === true ? undefined : wt
-    const entered = enterSessionWorktree(engine.session.id, cwd, name)
+    const entered = enterSessionWorktree(
+      engine.session.id, cwd, name, resolveProjectTrust(cwd, { home, trustedRoot: extras.trustedRoot }),
+    )
     if (entered.ok) {
       engine.session.cwd = entered.cwd
       if (entered.job) engine.session.job = entered.job
@@ -965,10 +989,11 @@ export async function bootCli(
         ask,
         mcpCloser,
         askQuestions,
+        projectTrust,
         mcpErrors,
         modelResolver,
         agentActivity,
-        ...(mcpStatus !== undefined ? { status: mcpStatus } : {}),
+        ...(status !== undefined ? { status } : {}),
         lockHolderId,
         lockHolderName,
         ...extras,
@@ -984,10 +1009,11 @@ export async function bootCli(
     ask,
     mcpCloser,
     askQuestions,
+    projectTrust,
     mcpErrors,
     modelResolver,
     agentActivity,
-    ...(mcpStatus !== undefined ? { status: mcpStatus } : {}),
+    ...(status !== undefined ? { status } : {}),
     lockHolderId,
     lockHolderName,
     ...extras,
@@ -1028,7 +1054,7 @@ export async function resumeRuntime(
       profile: getModelProfile(loaded.session.model, profileOverridesFor(runtime.config, loaded.session.model)),
     }
     : runtime.config
-  const { engine, mcpCloser, askQuestions, mcpErrors, modelResolver, agentActivity } = await openEngine({
+  const { engine, mcpCloser, askQuestions, status, projectTrust, mcpErrors, modelResolver, agentActivity } = await openEngine({
     provider: resumed.provider,
     liveKind: resumed.kind,
     store: runtime.store,
@@ -1040,6 +1066,7 @@ export async function resumeRuntime(
     lockHolderId,
     lockHolderName,
     skipLock: true,
+    trustedRoot: runtime.trustedRoot,
     ...(runtime.sessionResearch !== undefined ? { sessionResearch: runtime.sessionResearch } : {}),
     ...(runtime.configuredModel !== undefined ? { configuredModel: runtime.configuredModel } : {}),
     verifyOnStop: runtime.verifyOnStop ?? true,
@@ -1057,7 +1084,6 @@ export async function resumeRuntime(
   // The new engine owns the session now, so failing to shut the old one down is not fatal.
   await prevEngine?.close({ releaseLock: !alreadyOpen }).catch(() => undefined)
   await runtime.mcpCloser?.().catch(() => undefined)
-  const mcpStatus = mcpErrors.length > 0 ? formatMcpLoadErrors(mcpErrors) : undefined
   return {
     ...runtime,
     engine,
@@ -1066,10 +1092,11 @@ export async function resumeRuntime(
     cwd: loaded.session.cwd,
     mcpCloser,
     askQuestions,
+    projectTrust,
     mcpErrors,
     modelResolver,
     agentActivity,
-    status: mcpStatus,
+    status,
     hasPaidCapacityPlan: resumed.hasPaidCapacityPlan,
     lockHolderId,
     lockHolderName,
@@ -1113,7 +1140,7 @@ export async function openNewSession(
   const prevEngine = runtime.engine
   const lockHolderId = runtime.lockHolderId ?? crypto.randomUUID()
   const lockHolderName = runtime.lockHolderName ?? 'tui'
-  const { engine, mcpCloser, askQuestions, mcpErrors, modelResolver, agentActivity } = await openEngine({
+  const { engine, mcpCloser, askQuestions, status, projectTrust, mcpErrors, modelResolver, agentActivity } = await openEngine({
     provider,
     store: runtime.store,
     config: runtime.config,
@@ -1122,6 +1149,7 @@ export async function openNewSession(
     session,
     lockHolderId,
     lockHolderName,
+    trustedRoot: runtime.trustedRoot,
     ...(runtime.sessionResearch !== undefined ? { sessionResearch: runtime.sessionResearch } : {}),
     ...(runtime.configuredModel !== undefined ? { configuredModel: runtime.configuredModel } : {}),
     verifyOnStop: runtime.verifyOnStop ?? true,
@@ -1135,17 +1163,17 @@ export async function openNewSession(
   if (prevEngine && prevEngine.session.id !== engine.session.id) {
     await prevEngine.close?.()
   }
-  const mcpStatus = mcpErrors.length > 0 ? formatMcpLoadErrors(mcpErrors) : undefined
   return {
     ...runtime,
     engine,
     provider,
     mcpCloser,
     askQuestions,
+    projectTrust,
     mcpErrors,
     modelResolver,
     agentActivity,
-    status: mcpStatus,
+    status,
     hasPaidCapacityPlan: access.admitted ? access.hasPaidCapacityPlan : false,
     remainingSessions: access.admitted ? access.remainingSessions : undefined,
     lockHolderId,

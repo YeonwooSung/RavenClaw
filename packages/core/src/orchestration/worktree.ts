@@ -2,6 +2,8 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { SessionJob } from '../types'
+import { gitOptionsFor } from '../git-guard'
+import type { ProjectTrust } from '../trust'
 import {
   commitAt,
   inspectWorktree,
@@ -62,6 +64,7 @@ export function prepareChildWorktree(
   childSessionId: string,
   isolation: IsolationMode,
   parentJob?: SessionJob,
+  trust?: ProjectTrust,
 ): ChildWorktree {
   const fallback: ChildWorktree = {
     cwd: parentCwd,
@@ -88,7 +91,7 @@ export function prepareChildWorktree(
   if (!base.ok || baseSha === '') return fallback
   if (parentJob) {
     shadow = shadowBranchName(childSessionId)
-    added = runGit(toplevel, [...WORKTREE_ADD, '-b', shadow, worktreePath, baseSha])
+    added = runGit(toplevel, [...gitOptionsFor(toplevel, trust), ...WORKTREE_ADD, '-b', shadow, worktreePath, baseSha])
     if (added.ok) {
       job = {
         baseBranch: parentJob.shadowBranch,
@@ -100,7 +103,7 @@ export function prepareChildWorktree(
       shadow = undefined
     }
   } else {
-    added = runGit(toplevel, [...WORKTREE_ADD, '--detach', worktreePath, baseSha])
+    added = runGit(toplevel, [...gitOptionsFor(toplevel, trust), ...WORKTREE_ADD, '--detach', worktreePath, baseSha])
   }
   if (!added.ok) return fallback
 
@@ -246,7 +249,7 @@ function runGit(cwd: string, args: string[]): { ok: boolean; stdout: string } {
     delete env.GIT_DIR
     delete env.GIT_WORK_TREE
     delete env.GIT_INDEX_FILE
-    const result = spawnSync('git', args, {
+    const result = spawnSync('git', ['-c', 'core.fsmonitor=false', ...args], {
       cwd,
       encoding: 'utf8',
       timeout: GIT_TIMEOUT_MS,

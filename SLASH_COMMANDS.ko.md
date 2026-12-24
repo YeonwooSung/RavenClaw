@@ -270,7 +270,7 @@ Esc로 취소한다. OpenTUI에서는 `/theme`가 현재 테마와 선택지를 
 ### `/permissions`
 
 - 분류: shared
-- `formatPermissionsNotice`: 존재하는 `$home/permissions.json`, `$cwd/.ravenclaw/permissions.json`, 세션 규칙이 있으면 `session  N rules`
+- `formatPermissionsNotice`: 존재하는 `$home/permissions.json`, `$cwd/.ravenclaw/permissions.json`, 세션 규칙이 있으면 `session  N rules`. 신뢰하지 않은 프로젝트의 파일에는 `(deny rules only: the project is not trusted)`를 붙인다
 - 아무 것도 없으면 `no extra rules`
 - 규칙을 편집하지 않는다. allow_always는 엔진이 세션 규칙으로 저장한다
 
@@ -696,7 +696,7 @@ disable 목록: `~/.ravenclaw/skills-disabled.json`. `/reload`와 disable/enable
 
 `packages/cli/src/args.ts` + `index.ts` + `HELP_TEXT`. 슬래시 테이블에 넣지 말 것.
 
-키 없이 동작: `help`, `version`, `sessions`, `show`, `rm`, `search`, `export`, `title`, `doctor`, `config`, `init`, `completions`, `mcp`, `skills`, `cron`(list/add/rm/on/off), `pairing`.
+키 없이 동작: `help`, `version`, `sessions`, `show`, `rm`, `search`, `export`, `title`, `doctor`, `config`, `init`, `completions`, `mcp`, `skills`, `cron`(list/add/rm/on/off), `pairing`, `trust`.
 
 | CLI | 슬래시 대응 | 차이 |
 |---|---|---|
@@ -711,6 +711,7 @@ disable 목록: `~/.ravenclaw/skills-disabled.json`. `/reload`와 disable/enable
 | `raven skills [new\|rm\|prune]` | `/skills` | CLI는 `show/disable/enable` 없음. `--project` |
 | `raven cron …` | `/cron` | CLI만 `tick`/`watch` |
 | `raven config` | `/config` | CLI는 플래그 반영 |
+| `raven trust [--revoke\|--list]` | 없음 | 이 프로젝트의 훅, allow rule, 플러그인, 언어 서버를 신뢰한다. 키 없음 |
 | `raven setup` / `doctor` / `init` / `smoke` | 없음 | |
 | `raven serve` / `slack` / `discord` | 없음 | 채팅 텍스트는 슬래시가 아님 |
 | `--model` / `--effort` / `--add-dir` / `--dont-ask` / `--agent` | `/model` `/effort` `/add-dir` `/mode` `/agents` | 플래그는 boot persist. `/effort` `/add-dir` 슬래시는 notice-only |

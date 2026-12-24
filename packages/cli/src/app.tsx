@@ -589,7 +589,7 @@ export function App(props: AppProps) {
         setExpandedIds(new Set())
         setLastPromptTokens(0)
         syncSession()
-        setNotice(`resumed ${shortSessionId(id)}`)
+        setNotice([`resumed ${shortSessionId(id)}`, next.status].filter(Boolean).join('\n'))
         await replayPending()
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
@@ -924,13 +924,14 @@ export function App(props: AppProps) {
               // prune is best-effort
             }
           }
+          const warnings = new Set<string>()
           const fired = await fireDueJobs({
             store: createJsonCronStore(home !== undefined ? { home } : undefined),
-            run: (job) => fireCronJob(runtimeRef.current, job),
+            run: (job) => fireCronJob(runtimeRef.current, job, { warn: (message) => warnings.add(message) }),
           })
           if (!cancelled && fired.length > 0) {
             const last = fired[fired.length - 1]
-            if (last) setNotice(`cron ${last.job.id} ${verificationNotice(last.job.lastError) ?? last.status}`)
+            if (last) setNotice([`cron ${last.job.id} ${verificationNotice(last.job.lastError) ?? last.status}`, ...warnings].join('\n'))
           }
         } catch {
           // ticker must not take down the live session

@@ -121,7 +121,7 @@ flowchart TD
 엔트리는 `packages/cli/src/index.ts`의 `main`이다.
 
 1. `parseArgv` (`packages/cli/src/args.ts`)가 커맨드와 플래그를 읽는다.
-2. 키가 필요 없는 커맨드(`help`, `version`, `sessions`, `show`, `rm`, `search`, `export`, `title`, `doctor`, `config`, `init`, `setup`, `completions`, `mcp`, `skills`, `pairing`, cron의 list/add/rm/on/off)는 `bootCli` 전에 처리한다.
+2. 키가 필요 없는 커맨드(`help`, `version`, `sessions`, `show`, `rm`, `search`, `export`, `title`, `doctor`, `config`, `init`, `setup`, `completions`, `mcp`, `skills`, `pairing`, `trust`, cron의 list/add/rm/on/off)는 `bootCli` 전에 처리한다.
 3. 키가 필요한 경로(`interactive`, `resume`로 열기, `exec`, `acp`, `smoke`, `serve`, `slack`, `discord`, cron `tick`/`watch`)는 `ensureHomeDir` 후 `bootCli` (`packages/cli/src/engine.ts`)를 탄다.
 
 `bootCli`가 하는 일:
@@ -247,7 +247,7 @@ import { createRavenSession } from '@ravenclaw/sdk'
 const session = await createRavenSession({ cwd: process.cwd(), store: 'memory', provider })
 ```
 
-`store: 'memory'`면 인메모리, 생략이면 `$RAVENCLAW_HOME/state.db`다. lock holder는 `sdk`다. 기본 `askUser`는 항상 `deny`다.
+`store: 'memory'`면 인메모리, 생략이면 `$RAVENCLAW_HOME/state.db`다. lock holder는 `sdk`다. 기본 `askUser`는 항상 `deny`다. `trustProject`의 기본값은 false이고, SDK는 `raven trust` 목록을 읽지 않는다.
 
 `createRootTools`는 라이브 CLI 루트 풀의 일부를 뺀다. SDK 기본 풀:
 
@@ -373,19 +373,21 @@ prefix freeze: `wireToolsForTurn`이 `frozenToolNames`를 한 번 찍고 그 이
 | `plan` | mutating 툴 거절. `EnterPlanMode` / `ExitPlanMode`는 읽기 전용으로 취급 |
 | `dontAsk` | leftover는 거절. 예외: 읽기 전용 툴(단 `Fetch`/`AskUser` 제외), 트리 안 `Edit`/`Write`/`ApplyPatch`. `ExitPlanMode`는 막을 수 있다 |
 
-`dontAsk` ≠ bypass. 위험한 Bash, 트리 밖 쓰기, leftover `Fetch`/`AskUser`/`NotebookEdit`/`Agent`/플러그인은 거절된다. 헤드리스에서 Bash를 돌리려면 `.ravenclaw/permissions.json`에 allow rule을 심는다. prefix match다. `bun test`는 `bun test packages/core`도 허용한다.
+`dontAsk` ≠ bypass. 위험한 Bash, 트리 밖 쓰기, leftover `Fetch`/`AskUser`/`NotebookEdit`/`Agent`/플러그인은 거절된다. 헤드리스에서 Bash를 돌리려면 `.ravenclaw/permissions.json`에 allow rule을 심는다. 프로젝트를 신뢰해야 적용된다 (`raven trust`, CI에서는 `--trust-project`). prefix match다. `bun test`는 `bun test packages/core`도 허용한다.
 
 `safetyCheck`는 `Edit`/`Write`/`ApplyPatch`에 대해 `.git/` 아래, `*.pem`, `~/.ssh/id_*`, `~/.bashrc` / `~/.zshrc`를 deny한다. 툴 execute 단계의 hard-deny는 `~/.ssh/id_*`, `$RAVENCLAW_HOME/state.db`, `/etc/shadow`다. `.env` 쓰기는 hard-deny가 아니라 leftover-ask다.
 
-보호된 하네스 설정은 `.ravenclaw/permissions.json`, `.ravenclaw/hooks.json`, `.ravenclaw/lsp.json`과 `.ravenclaw/plugins/`, `.ravenclaw/agents/` 아래의 모든 파일이다. `Edit`/`Write`/`ApplyPatch`/`NotebookEdit`로 여기에 쓰는 작업은 자동 허용되지 않는다. 모드 승격, allow rule, hook `allow`가 모두 적용되지 않는다. 위치와 관계없이 모든 `.ravenclaw` 디렉터리에 적용하며, 심볼릭 링크를 따라가고 대소문자를 구분하지 않는다. `.ravenclaw/worktrees/<id>/` 안의 다른 파일은 일반 파일로 다룬다. 설정 디렉터리 자체가 심볼릭 링크인 경우는 cwd, `projectCwd`, 해당 턴의 추가 디렉터리에서만 인식하며, 서브에이전트에는 추가 디렉터리가 전달되지 않는다. `$RAVENCLAW_HOME`의 같은 이름과 `config.yaml`, `.env`도 보호한다. `plugins/`와 `agents/` 안에 있는 심볼릭 링크의 대상도 보호하며, 디렉터리마다 항목을 1000개까지만 조회한다. `default`와 `acceptEdits`는 일회성 승인을 묻고, `plan`은 그대로 거절하며, `dontAsk`는 TUI를 포함해 항상 거절한다. `ApplyPatch`는 보호된 경로가 하나라도 있으면 전체를 보호 대상으로 본다.
+보호된 하네스 설정은 `.ravenclaw/permissions.json`, `.ravenclaw/hooks.json`, `.ravenclaw/lsp.json`과 `.ravenclaw/plugins/`, `.ravenclaw/agents/` 아래의 모든 파일이다. `Edit`/`Write`/`ApplyPatch`/`NotebookEdit`로 여기에 쓰는 작업은 자동 허용되지 않는다. 모드 승격, allow rule, hook `allow`가 모두 적용되지 않는다. 위치와 관계없이 모든 `.ravenclaw` 디렉터리에 적용하며, 심볼릭 링크를 따라가고 대소문자를 구분하지 않는다. `.ravenclaw/worktrees/<id>/` 안의 다른 파일은 일반 파일로 다룬다. 설정 디렉터리 자체가 심볼릭 링크인 경우는 cwd, `projectCwd`, 해당 턴의 추가 디렉터리에서만 인식하며, 서브에이전트에는 추가 디렉터리가 전달되지 않는다. `$RAVENCLAW_HOME`의 같은 이름과 `config.yaml`, `.env`, `trusted-projects.json`, `project-permissions.json`도 보호한다. `plugins/`와 `agents/` 안에 있는 심볼릭 링크의 대상도 보호하며, 디렉터리마다 항목을 1000개까지만 조회한다. `default`와 `acceptEdits`는 일회성 승인을 묻고, `plan`은 그대로 거절하며, `dontAsk`는 TUI를 포함해 항상 거절한다. `ApplyPatch`는 보호된 경로가 하나라도 있으면 전체를 보호 대상으로 본다.
+
+**프로젝트 신뢰** (`packages/core/src/trust.ts`). 세션을 열 때 `ProjectTrust`(`{ root, trusted }`)를 한 번 정한다. CLI는 `finishOpenEngine`에서, SDK는 `trustProject`로 정한다. 이 값은 `SessionEngineOptions.projectTrust` → `Turn.projectTrust`로 전달되고 자식 에이전트가 물려받는다. 훅, 언어 서버, 플러그인, permission rule 로더는 이 값을 필수 인자로 받으며, 결정이 없는 턴은 신뢰하지 않는다. `projectRoot`는 파일만 읽어 git 루트를 찾고 git을 실행하지 않는다. 연결된 worktree는 메인 저장소와 서로를 가리킬 때만 그 저장소에 속한다. 무시한 항목은 `trust-notice.ts`가 알린다. 엔진은 첫 `submitMessage`에서 경고 `status`로 내보내고 TUI는 시작할 때 보여 준다. `git-guard.ts`는 하네스가 직접 실행하는 git이 저장소 설정의 명령을 실행하지 않게 한다. `deny` 규칙, `AGENTS.md`/`CLAUDE.md`, 스킬, 에이전트는 신뢰와 관계없이 읽는다. 한계는 [SECURITY.md](SECURITY.md#project-trust)에 있다.
 
 규칙 파일:
 
 - 세션: `state.db`의 permission_rules
 - 유저: `~/.ravenclaw/permissions.json`
-- 프로젝트: `<cwd>/.ravenclaw/permissions.json`
+- 프로젝트: `<cwd>/.ravenclaw/permissions.json`. `allow` 규칙은 신뢰한 프로젝트에서만 적용한다. 신뢰하지 않은 프로젝트에서 프로젝트 범위로 저장하는 "항상 허용"은 `$RAVENCLAW_HOME/project-permissions.json`에 프로젝트 루트별로 저장한다
 
-훅 파일은 `~/.ravenclaw/hooks.json`과 `<cwd>/.ravenclaw/hooks.json`이다. 라이프사이클: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `SessionStart`, `SessionEnd`, `Stop`. `--bare`는 훅과 MEMORY/USER 로드를 건너뛴다.
+훅 파일은 `~/.ravenclaw/hooks.json`과, 신뢰한 프로젝트의 `<cwd>/.ravenclaw/hooks.json`이다. 라이프사이클: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `SessionStart`, `SessionEnd`, `Stop`. `--bare`는 훅과 MEMORY/USER 로드를 건너뛴다.
 
 `/add-dir` 슬래시는 notice-only다. 루트를 추가하지 않는다. 실제 추가는 `AddDir` 툴 또는 `--add-dir`다. `/team-onboarding`(`/onboard`)은 고정 프롬프트와 `scanTeamOnboarding` JSON이다. `/interview`는 `INTERVIEW_PROMPT`를 넣는다. 둘 다 두 번째 루프가 아니다.
 
@@ -424,7 +426,7 @@ CLI `createRootTools` (`packages/cli/src/engine.ts`)가 실제로 조립하는 �
 | `AddDir` | 세션 permission root 추가 |
 | `SessionSearch` | FTS5 |
 | `Memory` | leftover-ask. SDK에 있다. docker(+image)이고 파일이 `turn.cwd` 안이면 WorkspaceFs exec (`stat`/`readFile`, `mkdir`, `tee`+stdin); 실패는 `Memory failed:`(호스트 `writeFileSync` 없음). `projectCwd`가 cwd 밖인 docker는 `Memory failed: outside workspace`, exec 없음. omit/local/이미지 없는 docker는 호스트 `node:fs`(`projectCwd` 사이드카 포함). 턴 abort는 `AbortError` / `ABORTED_TEXT`. FileHistory snapshot 없음 |
-| `LSP` | hover/definition/references/implementation/typeDefinition/diagnostic. `.ravenclaw/lsp.json`이 있을 때만 `isEnabled` |
+| `LSP` | hover/definition/references/implementation/typeDefinition/diagnostic. 신뢰한 프로젝트에 `.ravenclaw/lsp.json`이 있을 때만 `isEnabled` |
 | `EnterWorktree` `ExitWorktree` | 세션 git worktree. cwd는 persist. dirty worktree는 **report-only**. `remove`는 dirty이거나, 현재 커밋이나 세션 shadow 브랜치의 커밋(다른 것을 checkout한 상태 포함)이 다른 브랜치·원격 브랜치·태그에 없거나(job auto-commit 포함, 메시지에 커밋을 표시), 안에 등록된 다른 worktree가 있거나, 확인이 실패하면 `discard_changes` 없이는 실패하고, 강제 삭제하지 않는다. reset·amend·rebase·checkout으로 두고 떠난 커밋은 막지 않고 `refs/raven/saved/<세션 id>/<n>`에 저장해 결과에 표시한다. `discard_changes`는 아무것도 저장하지 않으며, 안쪽 worktree에 커밋되지 않은 변경이나 다른 곳에 없는 커밋이 있으면 여전히 거절한다 |
 | `CronCreate` `CronList` `CronDelete` `CronSetEnabled` | 루트만. 자식에게는 nesting deny |
 | `EnterPlanMode` `ExitPlanMode` | `.ravenclaw/plan.md` |
@@ -676,7 +678,7 @@ stdio, streamable HTTP, SSE. `config.yaml`의 `mcp.servers[]`다.
 
 `/mcp`는 설정에 적힌 서버를 나열한다. `/reload`로 새 서버가 세션에 뜨지 않는다. 검증은 `raven mcp tools`(또는 `probe`)다.
 
-로컬 플러그인(`~/.ravenclaw/plugins/<name>/plugin.json`, 프로젝트 `.ravenclaw/plugins`)은 MCP와 같은 풀에 merge된다. 실행 전 leftover-ask다.
+로컬 플러그인(`~/.ravenclaw/plugins/<name>/plugin.json`, 신뢰한 프로젝트의 `.ravenclaw/plugins`)은 MCP와 같은 풀에 merge된다. 실행 전 leftover-ask다.
 
 ---
 
@@ -755,6 +757,8 @@ fire는 새 `dontAsk` 세션을 연다. `lockHolder`는 `cron`이다. surface는
 | `~/.ravenclaw/plugins/` | 로컬 플러그인 |
 | `~/.ravenclaw/hooks.json` | 유저 훅 |
 | `~/.ravenclaw/permissions.json` | 유저 allow/deny |
+| `~/.ravenclaw/trusted-projects.json` | `raven trust`로 신뢰한 프로젝트 (0600) |
+| `~/.ravenclaw/project-permissions.json` | 신뢰하지 않은 프로젝트의 프로젝트 범위 "항상 허용" (0600) |
 | `~/.ravenclaw/cron/jobs.json` | 스케줄 |
 | `~/.ravenclaw/pairing.json`, `pairing-pending.json` | Discord pairing |
 | `~/.ravenclaw/gateway/sessions.json` | serve/chat sessionKey → session id |

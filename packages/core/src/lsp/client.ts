@@ -4,6 +4,7 @@ import { basename, extname, isAbsolute, join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { encodeJsonRpcFrame } from './framing'
 import { readPackageVersion } from '../package-version'
+import type { ProjectTrust } from '../trust'
 
 export type LspOperation =
   | 'hover'
@@ -25,7 +26,7 @@ const INITIALIZE_TIMEOUT_MS = 30_000
 const REQUEST_TIMEOUT_MS = 8_000
 const DIAGNOSTIC_DRAIN_MS = 1_500
 
-export type LspQueryRoots = { workspaceCwd: string; configCwd: string }
+export type LspQueryRoots = { workspaceCwd: string; configCwd: string; trust: ProjectTrust }
 
 export interface LspServerConfig {
   command: string
@@ -67,7 +68,7 @@ export interface LspClientOpts {
 }
 
 export interface LspClient {
-  query(req: LspQueryRequest, cwdOrRoots: string | LspQueryRoots): Promise<string>
+  query(req: LspQueryRequest, roots: LspQueryRoots): Promise<string>
 }
 
 export const NO_SERVER_MESSAGE = 'LSP failed: no server configured for this file'
@@ -147,7 +148,9 @@ export function lspConfigPath(cwd: string): string {
   return join(cwd, '.ravenclaw', 'lsp.json')
 }
 
-export function loadLspConfig(cwd: string): LspConfig | undefined {
+/** Language servers are commands, so a project that is not trusted has none. */
+export function loadLspConfig(cwd: string, trust: ProjectTrust): LspConfig | undefined {
+  if (!trust.trusted) return undefined
   const path = lspConfigPath(cwd)
   if (!existsSync(path)) return undefined
   let raw: unknown
@@ -185,12 +188,8 @@ export function createLspClient(opts?: LspClientOpts): LspClient {
     diagnosticDrainMs: opts?.diagnosticDrainMs ?? DIAGNOSTIC_DRAIN_MS,
   }
   return {
-    async query(req, cwdOrRoots) {
-      const roots =
-        typeof cwdOrRoots === 'string'
-          ? { workspaceCwd: cwdOrRoots, configCwd: cwdOrRoots }
-          : cwdOrRoots
-      const config = loadLspConfig(roots.configCwd)
+    async query(req, roots) {
+      const config = loadLspConfig(roots.configCwd, roots.trust)
       const server = config ? findServerForPath(config, req.path) : undefined
       if (!server) return NO_SERVER_MESSAGE
       if (opts?.query) return opts.query(req)

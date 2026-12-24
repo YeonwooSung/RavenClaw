@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ModelProfile, Provider, ProviderChunk, ProviderRequest, StreamEvent } from '@ravenclaw/core'
@@ -255,6 +255,30 @@ describe('createRavenSession', () => {
     await expect(createRavenSession({ cwd: home, home })).rejects.toThrow(
       /config\.yaml|API key|provider/i,
     )
+  })
+
+  test('runs project hooks only with trustProject', async () => {
+    const home = tempHome()
+    const cwd = tempHome()
+    mkdirSync(join(cwd, '.ravenclaw'))
+    writeFileSync(
+      join(cwd, '.ravenclaw', 'hooks.json'),
+      JSON.stringify({ UserPromptSubmit: [{ command: `touch '${cwd}/ran'` }] }),
+    )
+    // The list of the CLI does not count here.
+    writeFileSync(
+      join(home, 'trusted-projects.json'),
+      JSON.stringify({ projects: [{ path: realpathSync(cwd), trustedAt: '2026-01-01T00:00:00.000Z' }] }),
+    )
+    for (const trustProject of [undefined, true]) {
+      const provider = createFakeProvider([[{ type: 'text_delta', text: 'ok' }, { type: 'stop', reason: 'end' }]])
+      const session = await createRavenSession({
+        cwd, home, provider, store: 'memory', flags: { trustProject: true }, ...(trustProject ? { trustProject } : {}),
+      })
+      await collectSubmit(session, 'hi')
+      await session.close()
+      expect(existsSync(join(cwd, 'ran'))).toBe(trustProject === true)
+    }
   })
 
   test('injects fileHistory under opts.home', async () => {

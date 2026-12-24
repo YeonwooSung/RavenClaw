@@ -330,6 +330,20 @@ describe('parseArgv', () => {
     })
   })
 
+  test('trust takes --revoke or --list, and no other command does', () => {
+    expect(parseArgv(['trust'])).toEqual({ cmd: 'trust', flags: {} })
+    expect(parseArgv(['trust', '--revoke'])).toEqual({ cmd: 'trust', trustAction: 'revoke', flags: {} })
+    expect(parseArgv(['--list', 'trust'])).toEqual({ cmd: 'trust', trustAction: 'list', flags: {} })
+    expect(() => parseArgv(['exec', 'hi', '--revoke'])).toThrow('unknown flag: --revoke')
+    expect(() => parseArgv(['--list'])).toThrow('unknown flag: --list')
+    expect(() => parseArgv(['trust', '--revoke', '--list'])).toThrow('one of --revoke and --list')
+  })
+
+  test('--trust-project is a flag of the run', () => {
+    expect(parseArgv(['--trust-project']).flags).toEqual({ trustProject: true })
+    expect(parseArgv(['exec', 'trust', 'me']).flags.trustProject).toBeUndefined()
+  })
+
   test('research accepts a report window without adding it to the subcommand', () => {
     const expected = { cmd: 'research', prompt: 'report', researchSince: '7d', flags: {} }
     expect(parseArgv(['research', 'report', '--since', '7d'])).toEqual(expected)

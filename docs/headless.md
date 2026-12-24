@@ -2,18 +2,20 @@
 
 `raven exec` (and `serve` / cron fires) force `dontAsk`. Interactive `raven acp` defaults to `default` so the editor can answer leftover asks; pass `--dont-ask` for unattended ACP. That is **not** `bypass`. Leftover asks become denials. There is no yolo / auto-allow-all-Bash mode.
 
+**Trust comes first.** Project `allow` rules, hooks, plugins and language servers are ignored until the project is trusted ([SECURITY.md](../SECURITY.md#project-trust)). `exec` then prints a warning on stderr, or as one `status` event with `level: "warning"` under `--json`. Use `raven trust` on your own machine and `--trust-project` in CI.
+
 ## What `dontAsk` allows
 
 - Read-only tools (`Read`, `Grep`, `Glob`, `ListDir`, `ReadSubtree`, `Skill`, …)
 - In-tree `Edit` / `Write` / `ApplyPatch` (path under the session cwd or an `--add-dir` root)
 - Bash that `checkPermissions` already allows (clearly read-only commands such as `echo` / `ls`)
-- Bash that a **project, user, or session allow rule** matches
+- Bash that a **project, user, or session allow rule** matches (project rules only in a trusted project)
 
 ## What `dontAsk` still denies
 
 - Leftover mutating Bash (`bun test`, `curl | sh`, anything that still asks)
 - Out-of-tree writes (symlink escapes, `../outside`)
-- File-tool writes to `.ravenclaw/permissions.json`, `hooks.json`, `lsp.json`, `plugins/` or `agents/`, or to those names, `config.yaml` or `.env` in `$RAVENCLAW_HOME`, even with an allow rule or hook
+- File-tool writes to `.ravenclaw/permissions.json`, `hooks.json`, `lsp.json`, `plugins/` or `agents/`, or to those names, `config.yaml`, `.env`, `trusted-projects.json` or `project-permissions.json` in `$RAVENCLAW_HOME`, even with an allow rule or hook
 - Leftover-ask `Fetch` and `AskUser` (network / host prompt — not auto-allowed just because they are read-only)
 - Other leftover-ask mutators (`NotebookEdit`, `Agent`, plugins, …)
 
@@ -29,8 +31,12 @@ Write that array to `.ravenclaw/permissions.json`. Prefix match: `bun test` also
 
 ```bash
 # optional: restrict the pool (omit --allowed-tools to use the preset)
-raven exec --dont-ask --tools-preset ci "run bun test"
+raven exec --dont-ask --tools-preset ci --trust-project "run bun test"
 ```
+
+`--trust-project` trusts the project of the working directory for this run and stores nothing. It covers child agents. It does not cover cron jobs, resumed sessions or ACP sessions in other projects; run `raven trust` there.
+
+**Do not use `--trust-project` on pull requests from forks.** The author of the pull request writes the hooks and allow rules that then run in your job, with its secrets and token. This matters most for `pull_request_target` and `workflow_run`, which have secrets even for forks. For those, leave the flag out and put the rules you need in `$RAVENCLAW_HOME/permissions.json` outside the checkout. Even then, an allowed command such as `bun test` runs the pull request's code.
 
 `--tools-preset` is `read` | `write` | `ci` and fills `--allowed-tools` only when that flag is unset.
 
@@ -38,7 +44,7 @@ raven exec --dont-ask --tools-preset ci "run bun test"
 |---|---|
 | `read` | Read, Grep, Glob, ListDir, ReadSubtree, Skill |
 | `write` | read + Edit, Write, ApplyPatch, NotebookEdit |
-| `ci` | write + Bash (still needs a project allow rule under `dontAsk`) |
+| `ci` | write + Bash (still needs an allow rule under `dontAsk`) |
 
 `--allowed-tools Read,Grep` always wins if both flags are present.
 
@@ -75,7 +81,7 @@ Slack, Discord, and `raven serve` serialize inbound with `singleFlight` (`turnPo
 `--listen` must be loopback (`127.0.0.1`, `localhost`, `::1`).
 `POST /v1/turn` requires `Authorization: Bearer <secret>` (`timingSafeEqual`).
 It stays dontAsk, one-shot JSON. `?version=`, `?after=`, and `?continuationToken=` on `/v1/turn` are ignored.
-The response is `{ text, end, sessionId, notice? }`; `notice` holds warnings.
+The response is `{ text, end, sessionId, notice? }`; `notice` holds warnings, such as an untrusted project.
 
 Session routes use an engine that does **not** force `dontAsk`. All require the same Bearer token:
 

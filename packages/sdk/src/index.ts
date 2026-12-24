@@ -26,6 +26,7 @@ import {
   createReadTool,
   createWriteTool,
   loadConfig,
+  projectRoot,
   normalizeOpenAiBaseUrl,
   OLLAMA_DEFAULT_HOST,
   ravenclawHome,
@@ -99,6 +100,12 @@ export interface CreateRavenSessionOptions {
   permissionMode?: PermissionMode
   session?: SessionRecord
   messages?: Message[]
+  /**
+   * Run what the project in `cwd` configures: hooks, `allow` rules and language servers under
+   * `.ravenclaw/`. Default false. The SDK does not read the CLI's `raven trust` list, and
+   * `flags.trustProject` has no effect here.
+   */
+  trustProject?: boolean
 }
 
 export interface RavenSession {
@@ -278,6 +285,7 @@ export async function createRavenSession(
     askUser,
     system,
     instructionFiles: config.instructionFiles,
+    projectTrust: { root: projectRoot(session.cwd), trusted: opts.trustProject === true },
     fileHistory: createFileHistory(session.id, home, { backend, cwd: session.cwd }),
   }
   if (opts.messages !== undefined) engineOpts.messages = opts.messages

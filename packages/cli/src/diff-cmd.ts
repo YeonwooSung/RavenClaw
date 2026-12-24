@@ -182,7 +182,7 @@ function runGit(cwd: string, args: string[]): { ok: boolean; stdout: string } {
     delete env.GIT_DIR
     delete env.GIT_WORK_TREE
     delete env.GIT_INDEX_FILE
-    const result = spawnSync('git', args, {
+    const result = spawnSync('git', ['-c', 'core.fsmonitor=false', ...args], {
       cwd,
       encoding: 'utf8',
       timeout: GIT_TIMEOUT_MS,

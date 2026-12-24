@@ -27,7 +27,7 @@
       "name": "@ravenclaw/cli",
       "version": "0.1.33",
       "bin": {
-        "raven": "src/index.ts",
+        "raven": "bin/raven",
       },
       "dependencies": {
         "@ravenclaw/acp": "workspace:*",

@@ -1,0 +1,12 @@
+#!/bin/sh
+# Bun runs the preload of a bunfig.toml and loads the .env files in the current directory, which can
+# be any repository. The flags stop both. `exec` keeps this process: exit code, signals, TTY, stdin.
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    /*) self=$link ;;
+    *) self=${self%/*}/$link ;;
+  esac
+done
+exec bun --config=/dev/null --env-file=/dev/null "${self%/*}/../src/index.ts" "$@"

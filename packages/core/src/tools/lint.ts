@@ -50,6 +50,7 @@ function checkerFor(ext: string, absPath: string): Checker | undefined {
     return {
       command: 'python3',
       args: [
+        '-I', // else `import` finds modules in the current directory first
         '-B',
         '-c',
         'import pathlib,sys; compile(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"), sys.argv[1], "exec")',

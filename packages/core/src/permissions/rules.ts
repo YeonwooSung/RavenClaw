@@ -1,22 +1,43 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { PermissionRule, PermissionScope, SessionStore } from '../types'
 import { ravenclawHome } from '../home'
+import type { ProjectTrust } from '../trust'
 import type { PermissionRuleSet } from './types'
 
+/** `allow` rules the user saved for projects that are not trusted, by project root. */
+export const PROJECT_RULES_FILE = 'project-permissions.json'
+
+/**
+ * The project's own file can only deny while the project is not trusted. What the user allowed there
+ * is in RAVENCLAW_HOME and always applies.
+ */
 export async function loadPermissionRules(opts: {
   cwd: string
+  trust: ProjectTrust
   store?: SessionStore
   sessionId?: string
 }): Promise<PermissionRuleSet> {
-  const [session, user, project] = await Promise.all([
+  const [session, user, project, saved] = await Promise.all([
     opts.store && opts.sessionId !== undefined
       ? opts.store.listPermissionRules(opts.sessionId)
       : Promise.resolve([] as PermissionRule[]),
     readRuleFile(userRulesPath(), ''),
     readRuleFile(projectRulesPath(opts.cwd), ''),
+    readSavedProjectRules(opts.trust.root),
   ])
-  return { session, user, project }
+  const own = opts.trust.trusted ? project : project.filter((rule) => rule.behavior !== 'allow')
+  return { session, user, project: [...own, ...saved] }
+}
+
+/** Whether the project's own permissions.json allows anything. */
+export function hasProjectAllowRules(cwd: string): boolean {
+  try {
+    return asFileRules(JSON.parse(readFileSync(projectRulesPath(cwd), 'utf8')), '').some((rule) => rule.behavior === 'allow')
+  } catch {
+    return false
+  }
 }
 
 export function appendPermissionRule(
@@ -33,6 +54,7 @@ export async function persistAllowAlways(opts: {
   store: SessionStore
   sessionId: string
   cwd: string
+  trust: ProjectTrust
   scope: PermissionScope
   tool: string
   spec?: unknown
@@ -48,6 +70,10 @@ export async function persistAllowAlways(opts: {
     const existing = await opts.store.listPermissionRules(opts.sessionId)
     rule.sessionId = opts.sessionId
     await opts.store.setPermissionRules(opts.sessionId, [...existing, rule])
+    return rule
+  }
+  if (opts.scope === 'project' && !opts.trust.trusted) {
+    await saveProjectRule(opts.trust.root, rule)
     return rule
   }
   const path = opts.scope === 'user' ? userRulesPath() : projectRulesPath(opts.cwd)
@@ -95,37 +121,55 @@ function userRulesPath(): string {
 }
 
 async function readRuleFile(path: string, sessionId: string): Promise<PermissionRule[]> {
+  return asFileRules(await readJson(path), sessionId)
+}
+
+function asFileRules(parsed: unknown, sessionId: string): PermissionRule[] {
+  if (!Array.isArray(parsed)) return []
+  return parsed.flatMap((item) => asFileRule(item, sessionId) ?? [])
+}
+
+async function readSavedProjectRules(root: string): Promise<PermissionRule[]> {
+  const saved = await readJson(join(ravenclawHome(), PROJECT_RULES_FILE))
+  return isRecord(saved) && Object.hasOwn(saved, root) ? asFileRules(saved[root], '') : []
+}
+
+async function saveProjectRule(root: string, rule: PermissionRule): Promise<void> {
+  const path = join(ravenclawHome(), PROJECT_RULES_FILE)
+  const saved = await readJson(path)
+  const rules = [...await readSavedProjectRules(root), rule].map(toFileRule)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, `${JSON.stringify({ ...(isRecord(saved) ? saved : {}), [root]: rules }, null, 2)}\n`, { mode: 0o600 })
+  await chmod(path, 0o600)
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/** Undefined when the file is missing or is not JSON. */
+async function readJson(path: string): Promise<unknown> {
   let raw: string
   try {
     raw = await readFile(path, 'utf8')
   } catch (error) {
-    if (isNotFound(error)) return []
+    if (isNotFound(error)) return undefined
     throw error
   }
-  let parsed: unknown
   try {
-    parsed = JSON.parse(raw)
+    return JSON.parse(raw) as unknown
   } catch {
-    return []
+    return undefined
   }
-  if (!Array.isArray(parsed)) return []
-  const out: PermissionRule[] = []
-  for (const item of parsed) {
-    const rule = asFileRule(item, sessionId)
-    if (rule) out.push(rule)
-  }
-  return out
 }
 
 async function writeRuleFile(path: string, rules: PermissionRule[]): Promise<void> {
   await mkdir(dirname(path), { recursive: true })
-  const body = rules.map((rule) => ({
-    id: rule.id,
-    tool: rule.tool,
-    spec: rule.spec,
-    behavior: rule.behavior,
-  }))
-  await writeFile(path, `${JSON.stringify(body, null, 2)}\n`, 'utf8')
+  await writeFile(path, `${JSON.stringify(rules.map(toFileRule), null, 2)}\n`, 'utf8')
+}
+
+function toFileRule({ id, tool, spec, behavior }: PermissionRule): Omit<PermissionRule, 'sessionId'> {
+  return { id, tool, spec, behavior }
 }
 
 function asFileRule(item: unknown, sessionId: string): PermissionRule | undefined {

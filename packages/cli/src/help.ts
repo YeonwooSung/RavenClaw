@@ -34,6 +34,7 @@ Usage:
   raven discord
   raven pairing [list|approve <code>|revoke discord <userId>]
   raven eval [dir]
+  raven trust [--revoke|--list]
   raven research status
   raven research report [--since <days>d]
   raven research purge <session-id>
@@ -68,6 +69,7 @@ Commands:
   discord       Discord Gateway bot (allowlist + DM pairing)
   pairing       Approve or revoke Discord DM pairing (no API key)
   eval          In-process fixture gates (no model; default core fixtures)
+  trust         Let this project's .ravenclaw hooks, allow rules, plugins and language servers run (no API key)
   research      Inspect local experimental session records or purge a session
 
 Options:
@@ -85,6 +87,7 @@ Options:
   --add-dir <path>       extra permission root (repeatable)
   --cwd <dir>            working directory
   --effort <level>       thinking effort hint
+  --trust-project        trust the project in the working directory for this run only
   --bare                 skip extra hooks/memory discovery
   --verify-on-stop       require a successful check after changes (default)
   --no-verify-on-stop    skip the completion check for this session or cron job

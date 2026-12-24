@@ -78,9 +78,9 @@ describe('loadLocalPlugins', () => {
       ],
     })
 
-    expect(loadLocalPlugins(cwd)).toEqual([])
+    expect(loadLocalPlugins(cwd, { root: cwd, trusted: false })).toEqual([])
 
-    const tools = loadLocalPlugins(cwd, undefined, { project: true })
+    const tools = loadLocalPlugins(cwd, { root: cwd, trusted: true })
     expect(tools).toHaveLength(1)
     expect(tools[0]?.name).toBe('EchoJson')
     expect(tools[0]?.description).toBe('echo stdin')
@@ -109,8 +109,8 @@ describe('loadLocalPlugins', () => {
       tools: [{ name: 'ProjectEcho', description: 'project', command: '/bin/cat' }],
     })
 
-    expect(loadLocalPlugins(cwd).map((tool) => tool.name)).toEqual(['UserEcho'])
-    expect(loadLocalPlugins(cwd, undefined, { project: true }).map((tool) => tool.name)).toEqual([
+    expect(loadLocalPlugins(cwd, { root: cwd, trusted: false }).map((tool) => tool.name)).toEqual(['UserEcho'])
+    expect(loadLocalPlugins(cwd, { root: cwd, trusted: true }).map((tool) => tool.name)).toEqual([
       'ProjectEcho',
     ])
   })
@@ -127,7 +127,7 @@ describe('loadLocalPlugins', () => {
       tools: [{ name: 'GoodTool', description: 'ok', command: '/bin/cat' }],
     })
 
-    const tools = loadLocalPlugins(cwd, undefined, { project: true })
+    const tools = loadLocalPlugins(cwd, { root: cwd, trusted: true })
     expect(tools.map((tool) => tool.name)).toEqual(['GoodTool'])
   })
 
@@ -138,7 +138,7 @@ describe('loadLocalPlugins', () => {
       description: 'echo plugin',
       tools: [{ name: 'EchoJson', description: 'echo stdin', command: '/bin/cat' }],
     })
-    const tool = loadLocalPlugins(cwd, undefined, { project: true })[0]
+    const tool = loadLocalPlugins(cwd, { root: cwd, trusted: true })[0]
     if (!tool) throw new Error('expected plugin tool')
     const decision = await decidePermission({
       name: tool.name,

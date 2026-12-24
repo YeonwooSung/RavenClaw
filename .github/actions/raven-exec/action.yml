@@ -1,7 +1,8 @@
 name: raven-exec
 description: >
-  Run raven exec --json --dont-ask --tools-preset ci. Requires a project
-  .ravenclaw/permissions.json. Does not pass bypass and does not allow all Bash.
+  Run raven exec --json --dont-ask --tools-preset ci --trust-project. Requires a project
+  .ravenclaw/permissions.json. Runs the project's hooks and allow rules, so do not use it on
+  pull requests from forks. Does not pass bypass and does not allow all Bash.
 
 inputs:
   prompt:
@@ -50,6 +51,8 @@ runs:
       shell: bash
       env:
         RAVEN_VERSION: ${{ inputs.raven-version }}
+      # Not in the checkout: its bunfig.toml could name another registry.
+      working-directory: ${{ runner.temp }}
       run: |
         set -euo pipefail
         spec='@ravenclaw/cli'
@@ -65,7 +68,7 @@ runs:
       env:
         RAVEN_PROMPT: ${{ inputs.prompt }}
         RAVEN_WORKDIR: ${{ inputs.working-directory }}
-        RAVENCLAW_HOME: ${{ github.workspace }}/.ravenclaw-home
+        RAVENCLAW_HOME: ${{ runner.temp }}/ravenclaw-home
       run: |
         set -euo pipefail
         if [ -z "${RAVEN_PROMPT}" ]; then
@@ -98,7 +101,7 @@ runs:
         out="${RUNNER_TEMP:-/tmp}/raven-exec.jsonl"
 
         set +e
-        raven exec --json --dont-ask --tools-preset ci --cwd "${workdir}" "${RAVEN_PROMPT}" | tee "${out}"
+        raven exec --json --dont-ask --tools-preset ci --trust-project --cwd "${workdir}" "${RAVEN_PROMPT}" | tee "${out}"
         status="${PIPESTATUS[0]}"
         set -e
 

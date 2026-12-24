@@ -34,6 +34,7 @@ describe('scanTeamOnboarding', () => {
     const store = createMemoryStore()
     const scan = await scanTeamOnboarding({
       cwd,
+      trust: { root: cwd, trusted: true },
       home,
       store,
       mcp: {
@@ -96,7 +97,7 @@ describe('scanTeamOnboarding', () => {
       blocks: [{ type: 'text', text: '/deploy secret' }],
       createdAt: 3,
     })
-    const scan = await scanTeamOnboarding({ cwd, home: tempCwd(), store, mcp: { servers: [] } })
+    const scan = await scanTeamOnboarding({ cwd, trust: { root: cwd, trusted: true }, home: tempCwd(), store, mcp: { servers: [] } })
     expect(scan.teamName).toBe('Acme')
     expect(scan.projectFiles[0]?.kind).toBe('AGENTS.md')
     expect(scan.skills.some((s) => s.name === 'deploy' && s.source === 'project')).toBe(true)
@@ -131,7 +132,7 @@ describe('scanTeamOnboarding', () => {
       createdAt: 2,
     })
 
-    const scan = await scanTeamOnboarding({ cwd, home: tempCwd(), store, mcp: { servers: [] } })
+    const scan = await scanTeamOnboarding({ cwd, trust: { root: cwd, trusted: true }, home: tempCwd(), store, mcp: { servers: [] } })
     expect(persistedTools).toBe(0)
     expect(scan.usage.slashCounts).toEqual([{ name: 'review', count: 1 }])
   })

@@ -41,6 +41,7 @@ function makeTurn(cwd: string, over: Partial<Turn> = {}): Turn {
     cwd,
     model: 'dummy',
     readFiles: new Set(),
+    projectTrust: { root: cwd, trusted: true },
     ...over,
   }
 }

@@ -389,6 +389,7 @@ describe('slash status helpers', () => {
       formatPermissionsNotice({
         home,
         cwd,
+        trusted: true,
         sessionRuleCount: 0,
       }),
     ).toBe(NO_EXTRA_RULES_NOTICE)
@@ -402,8 +403,12 @@ describe('slash status helpers', () => {
       formatPermissionsNotice({
         home,
         cwd,
+        trusted: true,
         sessionRuleCount: 2,
       }),
     ).toBe(`${userPath}\n${projectPath}\nsession  2 rules`)
+    expect(formatPermissionsNotice({ home, cwd, trusted: false, sessionRuleCount: 0 })).toBe(
+      `${userPath}\n${projectPath}  (deny rules only: the project is not trusted)`,
+    )
   })
 })

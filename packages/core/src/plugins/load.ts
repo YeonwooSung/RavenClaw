@@ -3,6 +3,7 @@ import { readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { ravenclawHome } from '../home'
 import { parseWithSchema } from '../tools/parse'
+import type { ProjectTrust } from '../trust'
 import type { Tool, ToolContext } from '../types'
 
 export interface PluginToolSpec {
@@ -25,15 +26,13 @@ const toolInputSchema = { type: 'object' }
 
 export function loadLocalPlugins(
   cwd: string,
+  trust: ProjectTrust,
   home?: string,
-  opts?: { project?: boolean },
 ): Tool[] {
   const userHome = home ?? ravenclawHome()
   const byName = new Map<string, { dir: string; manifest: PluginManifest }>()
   loadPluginRoot(join(userHome, 'plugins'), byName)
-  if (opts?.project === true) {
-    loadPluginRoot(join(cwd, '.ravenclaw', 'plugins'), byName)
-  }
+  if (trust.trusted) loadPluginRoot(projectPluginsRoot(cwd), byName)
 
   const tools: Tool[] = []
   for (const loaded of byName.values()) {
@@ -42,6 +41,17 @@ export function loadLocalPlugins(
     }
   }
   return tools.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+}
+
+/** Whether the project has a plugin that offers a tool. */
+export function hasProjectPlugins(cwd: string): boolean {
+  const byName = new Map<string, { dir: string; manifest: PluginManifest }>()
+  loadPluginRoot(projectPluginsRoot(cwd), byName)
+  return [...byName.values()].some(({ manifest }) => (manifest.tools ?? []).length > 0)
+}
+
+function projectPluginsRoot(cwd: string): string {
+  return join(cwd, '.ravenclaw', 'plugins')
 }
 
 function loadPluginRoot(

@@ -7,6 +7,8 @@ describe('help text', () => {
   test('mentions commands and flags a first-time user needs', () => {
     expect(HELP_TEXT).toContain(CLI_VERSION)
     expect(HELP_TEXT).toContain('raven exec')
+    expect(HELP_TEXT).toContain('raven trust [--revoke|--list]')
+    expect(HELP_TEXT).toContain('--trust-project')
     expect(HELP_TEXT).toContain('raven acp')
     expect(HELP_TEXT).toContain('raven setup')
     expect(HELP_TEXT).toContain('raven smoke')

@@ -3,6 +3,9 @@ import { resolve } from 'node:path'
 import {
   ensureHomeDir,
   loadConfig,
+  projectRoot,
+  resolveProjectTrust,
+  untrustedProjectNotice,
   type ConfigFlags,
   type Provider,
   type ResolvedConfig,
@@ -71,12 +74,19 @@ export async function runDurableCommand(input: {
       }
       const provider = await resolveProvider(config)
       const cwd = input.cwd ?? input.flags.cwd ?? process.cwd()
+      const trust = resolveProjectTrust(cwd, {
+        home,
+        trustedRoot: input.flags.trustProject === true ? projectRoot(cwd) : undefined,
+      })
+      const notice = untrustedProjectNotice(cwd, trust, home)
+      if (notice !== undefined) stderr.write(`${notice}\n`)
       session = await createSession({
         path: input.path,
         cwd,
         provider,
         model: config.model,
         permissionMode: 'dontAsk',
+        trustProject: trust.trusted,
       })
       const submission = await session.submit({
         content: input.prompt,

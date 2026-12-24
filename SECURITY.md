@@ -13,6 +13,37 @@ Never put API keys, `.env` contents, or `~/.ravenclaw/.env` in issues, PRs, or l
 
 If you already pasted a key, rotate it at the provider and treat it as burned.
 
+## Project trust
+
+A repository can contain files that run commands on your machine or allow commands without asking. RavenClaw ignores them until you trust the project:
+
+| In the project | Before trust | After `raven trust` |
+|---|---|---|
+| `.ravenclaw/hooks.json` | ignored | runs |
+| `.ravenclaw/lsp.json` | ignored | starts language servers |
+| `.ravenclaw/plugins/` | ignored | adds tools (they still ask) |
+| `allow` rules in `.ravenclaw/permissions.json` | ignored | apply |
+| `deny` and `ask` rules | apply | apply |
+| Commands in the repository's own git configuration (`core.fsmonitor`, filters, checkout hooks) | not run by RavenClaw's status check and new worktrees; read-only git commands ask | run as git does |
+| `AGENTS.md`, `CLAUDE.md`, rules, skills, agents, memory | load | load |
+| `.env` and `bunfig.toml` in the working directory | never read by `raven` | never read by `raven` |
+
+When something was ignored, the session shows one notice that names it.
+
+- `raven trust` trusts the project of the working directory. `raven trust --list` shows the list, `raven trust --revoke` removes the project. `--trust-project` trusts the project of the working directory for one run and stores nothing. There is no environment variable or project setting for it.
+- **Trust covers later changes.** After `git pull` or a checkout of someone else's branch, the new hooks and rules are in effect. Review changes under `.ravenclaw/` as you review code, and revoke trust when you no longer want that.
+- A project is the git repository, by real path, or the folder itself outside git. Linked worktrees belong to their main repository if that repository lists them. A repository inside a trusted folder, such as a submodule, is a project of its own. Trust belongs to the path: another repository put at the same path later is trusted too.
+- The list is `$RAVENCLAW_HOME/trusted-projects.json` (mode `0600`). If it is damaged, no project is trusted.
+- An "always allow" that a tool stores for the project goes to `$RAVENCLAW_HOME/project-permissions.json` while the project is not trusted. It keeps working in later sessions and does not turn on the project's own rules.
+
+What trust does not do:
+
+- The agent cannot trust a project with `raven trust` or `--trust-project` from its Bash tool, and file tools need your approval every time to write the two files above. A shell command that you approve, or that your own allow rules match, can still do anything you can, including writing those files.
+- Project instructions, skills and agents are text for the model and load without trust. An untrusted repository can still try to talk the model into something, so read what you approve.
+- MCP servers from your own `config.yaml` start in the project directory. A command such as `npx <name>` may pick up files there.
+- Commands you run yourself (`!cmd`, `raven play`, `/diff`, `git`) and commands you approve use the project's files as usual, such as `package.json` scripts or a `Makefile`.
+- `bun packages/cli/src/index.ts` skips the launcher, so Bun itself reads `.env` and `bunfig.toml` of the working directory. Use `raven` or `bun run raven`.
+
 ## Report a vulnerability
 
 Use [GitHub Security Advisories](https://github.com/YeonwooSung/RavenClaw/security/advisories/new) for anything that could let a prompt or tool call:
@@ -20,6 +51,7 @@ Use [GitHub Security Advisories](https://github.com/YeonwooSung/RavenClaw/securi
 - exfiltrate keys or the session database
 - write outside the intended workspace
 - skip a permission deny
+- run a repository's code or apply its allow rules before the project is trusted
 
 Include RavenClaw version (`raven --version`), a minimal repro, and **redacted** logs. Do not open a public issue for that class of bug.
 

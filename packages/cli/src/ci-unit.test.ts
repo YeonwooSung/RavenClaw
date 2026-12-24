@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -68,6 +68,35 @@ describe('ci-unit.sh', () => {
     expect(yml).not.toMatch(/doctor \|\| true/)
     expect(yml).toContain('bun packages/cli/src/index.ts doctor')
     expect(yml).toContain('test "$code" -eq 1')
+  })
+
+  test('the raven-exec action trusts the project and keeps its home outside the checkout', () => {
+    const yml = readFileSync(join(import.meta.dir, '../../..', '.github/actions/raven-exec/action.yml'), 'utf8')
+    expect(yml).toContain('RAVENCLAW_HOME: ${{ runner.temp }}/ravenclaw-home')
+    const step = yml.slice(yml.indexOf('- name: Require permissions.json and run raven exec'))
+    const script = step.slice(step.indexOf('run: |\n') + 'run: |\n'.length).replace(/^ {8}/gm, '')
+    const root = mkdtempSync(join(tmpdir(), 'ravenclaw-action-'))
+    try {
+      mkdirSync(join(root, 'work', '.ravenclaw'), { recursive: true })
+      writeFileSync(join(root, 'work', '.ravenclaw', 'permissions.json'), '[]')
+      writeFileSync(join(root, 'raven'), '#!/bin/sh\necho "raven $*"\n')
+      chmodSync(join(root, 'raven'), 0o755)
+      const ran = spawnSync('/bin/bash', ['-c', script], {
+        encoding: 'utf8',
+        env: {
+          PATH: `${root}:/usr/bin:/bin`,
+          RAVEN_PROMPT: 'go',
+          RAVEN_WORKDIR: join(root, 'work'),
+          RAVENCLAW_HOME: join(root, 'home'),
+          RUNNER_TEMP: root,
+        },
+      })
+      expect(ran.stderr).toBe('')
+      expect(ran.stdout).toMatch(/^raven exec --json --dont-ask --tools-preset ci --trust-project --cwd \S+ go\n$/)
+      expect(ran.status).toBe(0)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   test('CONTRIBUTING names ci-unit.sh for every workspace package', () => {

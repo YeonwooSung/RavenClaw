@@ -37,14 +37,18 @@ function writeConfig(cwd: string, config: LspConfig): void {
   writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`, 'utf8')
 }
 
+function rootsOf(root: string) {
+  return { workspaceCwd: root, configCwd: root, trust: { root, trusted: true } }
+}
+
 describe('lsp client', () => {
   test('loadLspConfig reads servers from .ravenclaw/lsp.json', () => {
     const root = fixtureRoot()
-    expect(loadLspConfig(root)).toBeUndefined()
+    expect(loadLspConfig(root, { root, trusted: true })).toBeUndefined()
     writeConfig(root, {
       servers: [{ command: 'fake-ls', args: ['--stdio'], extensions: ['.ts'] }],
     })
-    expect(loadLspConfig(root)).toEqual({
+    expect(loadLspConfig(root, { root, trusted: true })).toEqual({
       servers: [{ command: 'fake-ls', args: ['--stdio'], extensions: ['.ts'] }],
     })
   })
@@ -71,12 +75,12 @@ describe('lsp client', () => {
       },
     })
     expect(
-      await client.query({ operation: 'hover', path: 'src/a.ts', line: 0 }, root),
+      await client.query({ operation: 'hover', path: 'src/a.ts', line: 0 }, rootsOf(root)),
     ).toBe(NO_SERVER_MESSAGE)
 
     writeConfig(root, { servers: [{ command: 'fake-ls', extensions: ['.ts'] }] })
     expect(
-      await client.query({ operation: 'hover', path: 'src/a.py', line: 0 }, root),
+      await client.query({ operation: 'hover', path: 'src/a.py', line: 0 }, rootsOf(root)),
     ).toBe(NO_SERVER_MESSAGE)
   })
 
@@ -93,7 +97,7 @@ describe('lsp client', () => {
     })
     const out = await client.query(
       { operation: 'definition', path: 'src/a.ts', line: 4, character: 2 },
-      root,
+      rootsOf(root),
     )
     expect(out).toBe('mock definition src/a.ts:4:2')
     expect(spawned).toEqual([])
@@ -114,7 +118,7 @@ describe('lsp client', () => {
         return fake.child
       },
     })
-    const out = await client.query({ operation: 'hover', path: 'lib.ts', line: 0, character: 13 }, root)
+    const out = await client.query({ operation: 'hover', path: 'lib.ts', line: 0, character: 13 }, rootsOf(root))
     expect(fake.starts).toEqual([{ command: 'fake-ls', args: ['--stdio'], cwd: root }])
     expect(fake.methods).toEqual(['initialize', 'initialized', 'textDocument/didOpen', 'textDocument/hover'])
     expect(out).toContain('const n: number')
@@ -130,9 +134,9 @@ describe('lsp client', () => {
       definition: [{ uri: 'file:///lib.ts', range: { start: { line: 0, character: 6 } } }],
     })
     const client = createLspClient({ start: () => fake.child })
-    await client.query({ operation: 'definition', path: 'lib.ts', line: 0, character: 6 }, root)
+    await client.query({ operation: 'definition', path: 'lib.ts', line: 0, character: 6 }, rootsOf(root))
     writeFileSync(path, 'const a = 2\n')
-    await client.query({ operation: 'definition', path: 'lib.ts', line: 0, character: 6 }, root)
+    await client.query({ operation: 'definition', path: 'lib.ts', line: 0, character: 6 }, rootsOf(root))
     expect(fake.methods.filter((method) => method === 'initialize')).toHaveLength(1)
     expect(fake.methods.filter((method) => method === 'textDocument/didOpen')).toHaveLength(1)
     expect(fake.methods.filter((method) => method === 'textDocument/didChange')).toHaveLength(1)
@@ -157,8 +161,8 @@ describe('lsp client', () => {
       },
     })
     const [a, b] = await Promise.all([
-      client.query({ operation: 'hover', path: 'a.ts', line: 0 }, root),
-      client.query({ operation: 'hover', path: 'a.ts', line: 0 }, root),
+      client.query({ operation: 'hover', path: 'a.ts', line: 0 }, rootsOf(root)),
+      client.query({ operation: 'hover', path: 'a.ts', line: 0 }, rootsOf(root)),
     ])
     expect(starts).toBe(1)
     expect(a).toContain('shared')
@@ -180,10 +184,10 @@ describe('lsp client', () => {
         return next.child
       },
     })
-    expect(await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, root)).toContain('one')
+    expect(await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, rootsOf(root))).toContain('one')
     first.exit()
     expect(first.killed).toBe(true)
-    expect(await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, root)).toContain('two')
+    expect(await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, rootsOf(root))).toContain('two')
     expect(second.methods).toContain('initialize')
   })
 
@@ -196,7 +200,7 @@ describe('lsp client', () => {
         throw new Error('ENOENT')
       },
     })
-    expect(await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, root)).toBe(
+    expect(await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, rootsOf(root))).toBe(
       'LSP failed: language server not available',
     )
   })
@@ -207,7 +211,7 @@ describe('lsp client', () => {
     writeConfig(root, { servers: [{ command: 'fake-ls', extensions: ['.ts'] }] })
     const fake = fakeLspChild({ hover: { contents: 'x'.repeat(LSP_RESULT_CAP + 50) } })
     const client = createLspClient({ start: () => fake.child })
-    const out = await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, root)
+    const out = await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, rootsOf(root))
     expect(out.length).toBeGreaterThan(LSP_RESULT_CAP)
     expect(out).toContain('... [truncated]')
     expect(out).not.toContain('x'.repeat(LSP_RESULT_CAP + 1))
@@ -224,7 +228,7 @@ describe('lsp client', () => {
         return fake.child
       },
     })
-    await client.query({ operation: 'hover', path: 'lib.ts', line: 0 }, root)
+    await client.query({ operation: 'hover', path: 'lib.ts', line: 0 }, rootsOf(root))
     const init = fake.params[0] as {
       processId?: unknown
       rootUri?: string
@@ -263,7 +267,7 @@ describe('lsp client', () => {
       hover: { contents: 'should not run' },
     })
     const client = createLspClient({ start: () => fake.child })
-    expect(await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, root)).toBe(
+    expect(await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, rootsOf(root))).toBe(
       'LSP failed: server does not support hover',
     )
     expect(fake.methods).toContain('initialize')
@@ -280,7 +284,7 @@ describe('lsp client', () => {
       hover: { contents: 'tried' },
     })
     const client = createLspClient({ start: () => fake.child })
-    const out = await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, root)
+    const out = await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, rootsOf(root))
     expect(fake.methods).toContain('textDocument/hover')
     expect(out).toContain('tried')
   })
@@ -292,7 +296,7 @@ describe('lsp client', () => {
     writeConfig(root, { servers: [{ command: 'fake-ls', extensions: ['.ts'] }] })
     const fake = fakeLspChild({ hover: { contents: 'ok' } })
     const client = createLspClient({ start: () => fake.child })
-    await client.query({ operation: 'hover', path: 'lib.ts', line: 0 }, root)
+    await client.query({ operation: 'hover', path: 'lib.ts', line: 0 }, rootsOf(root))
     const before = readFileSync(path, 'utf8')
     const folders = [{ uri: pathToFileURL(root).href, name: basename(root) }]
     fake.emitRequest('workspace/workspaceFolders', 71, null)
@@ -324,7 +328,7 @@ describe('lsp client', () => {
     writeConfig(root, { servers: [{ command: 'fake-ls', extensions: ['.ts'] }] })
     const fake = fakeLspChild({ hover: { contents: 'late' } }, { silent: new Set(['textDocument/hover']) })
     const client = createLspClient({ start: () => fake.child, queryTimeoutMs: 40 })
-    expect(await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, root)).toBe(
+    expect(await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, rootsOf(root))).toBe(
       'LSP failed: timed out',
     )
   })
@@ -335,7 +339,7 @@ describe('lsp client', () => {
     writeConfig(root, { servers: [{ command: 'fake-ls', extensions: ['.ts'] }] })
     const fake = fakeLspChild({}, { silent: new Set(['initialize']) })
     const client = createLspClient({ start: () => fake.child, initializeTimeoutMs: 40 })
-    expect(await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, root)).toBe(
+    expect(await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, rootsOf(root))).toBe(
       'LSP failed: timed out',
     )
   })
@@ -346,7 +350,7 @@ describe('lsp client', () => {
     writeConfig(root, { servers: [{ command: 'fake-ls', extensions: ['.ts'] }] })
     const fake = fakeLspChild({ hover: { contents: 'one' } })
     const client = createLspClient({ start: () => fake.child })
-    await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, root)
+    await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, rootsOf(root))
     fake.exit()
     expect(fake.methods).toContain('shutdown')
     expect(fake.methods).toContain('exit')
@@ -360,10 +364,10 @@ describe('lsp client', () => {
     writeConfig(root, { servers: [{ command: 'fake-ls', extensions: ['.ts'] }] })
     const fake = fakeLspChild({ hover: { contents: 'ok' } })
     const client = createLspClient({ start: () => fake.child })
-    await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, root)
+    await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, rootsOf(root))
     const huge = Buffer.alloc(256 * 1024 + 32, 0x78)
     fake.pushRaw(Buffer.concat([Buffer.from(`Content-Length: ${huge.length}\r\n\r\n`), huge]))
-    const out = await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, root)
+    const out = await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, rootsOf(root))
     expect(out).toContain('ok')
   })
 
@@ -390,7 +394,7 @@ describe('lsp client', () => {
     })
     const out = await client.query(
       { operation: 'hover', path: 'lib.ts', line: 0 },
-      { workspaceCwd: worktree, configCwd: project },
+      { workspaceCwd: worktree, configCwd: project, trust: { root: project, trusted: true } },
     )
     expect(out).toContain('wt')
     expect(fake.starts).toEqual([{ command: 'fake-ls', args: ['--stdio'], cwd: worktree }])
@@ -418,7 +422,7 @@ describe('lsp client', () => {
       })}\n`,
       'utf8',
     )
-    expect(loadLspConfig(root)).toEqual({
+    expect(loadLspConfig(root, { root, trusted: true })).toEqual({
       servers: [
         {
           command: 'fake-ls',
@@ -429,7 +433,7 @@ describe('lsp client', () => {
     })
     const fake = fakeLspChild({ hover: { contents: 'ok' } })
     const client = createLspClient({ start: () => fake.child })
-    await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, root)
+    await client.query({ operation: 'hover', path: 'a.ts', line: 0 }, rootsOf(root))
     const init = fake.params[0] as { initializationOptions?: unknown }
     expect(init.initializationOptions).toEqual({ plugins: ['p'] })
   })
@@ -443,8 +447,8 @@ describe('lsp client', () => {
       typeDefinition: [{ uri: 'file:///a.ts', range: { start: { line: 2, character: 0 } } }],
     })
     const client = createLspClient({ start: () => fake.child })
-    const impl = await client.query({ operation: 'implementation', path: 'a.ts', line: 0 }, root)
-    const typed = await client.query({ operation: 'typeDefinition', path: 'a.ts', line: 0, character: 1 }, root)
+    const impl = await client.query({ operation: 'implementation', path: 'a.ts', line: 0 }, rootsOf(root))
+    const typed = await client.query({ operation: 'typeDefinition', path: 'a.ts', line: 0, character: 1 }, rootsOf(root))
     expect(fake.methods).toContain('textDocument/implementation')
     expect(fake.methods).toContain('textDocument/typeDefinition')
     expect(JSON.parse(impl)).toEqual([
@@ -464,7 +468,7 @@ describe('lsp client', () => {
       implementation: [{ uri: 'file:///nope' }],
     })
     const client = createLspClient({ start: () => fake.child })
-    expect(await client.query({ operation: 'implementation', path: 'a.ts', line: 0 }, root)).toBe(
+    expect(await client.query({ operation: 'implementation', path: 'a.ts', line: 0 }, rootsOf(root))).toBe(
       'LSP failed: server does not support implementation',
     )
     expect(fake.methods).not.toContain('textDocument/implementation')
@@ -494,7 +498,7 @@ describe('lsp client', () => {
       },
     )
     const client = createLspClient({ start: () => fake.child, diagnosticDrainMs: 80 })
-    const out = await client.query({ operation: 'diagnostic', path: 'a.ts', line: 0 }, root)
+    const out = await client.query({ operation: 'diagnostic', path: 'a.ts', line: 0 }, rootsOf(root))
     expect(fake.methods).not.toContain('textDocument/diagnostic')
     expect(out).toBe('a.ts:1:0 error E1 boom\na.ts:3:1 warning W1 careful')
   })
@@ -526,10 +530,10 @@ describe('lsp client', () => {
       },
     )
     const client = createLspClient({ start: () => fake.child, diagnosticDrainMs: 80 })
-    const first = await client.query({ operation: 'diagnostic', path: 'a.ts', line: 0 }, root)
+    const first = await client.query({ operation: 'diagnostic', path: 'a.ts', line: 0 }, rootsOf(root))
     expect(first).toBe('a.ts:0:0 error OLD stale line')
     writeFileSync(path, 'const a = 2\n')
-    const second = await client.query({ operation: 'diagnostic', path: 'a.ts', line: 0 }, root)
+    const second = await client.query({ operation: 'diagnostic', path: 'a.ts', line: 0 }, rootsOf(root))
     expect(fake.methods.filter((method) => method === 'textDocument/didChange')).toHaveLength(1)
     expect(second).toBe('a.ts:2:4 error NEW fresh line')
     expect(second).not.toContain('OLD')
@@ -558,7 +562,7 @@ describe('lsp client', () => {
     })
     const client = createLspClient({ start: () => fake.child, diagnosticDrainMs: 200 })
     const started = Date.now()
-    const out = await client.query({ operation: 'diagnostic', path: 'a.ts', line: 99, character: 7 }, root)
+    const out = await client.query({ operation: 'diagnostic', path: 'a.ts', line: 99, character: 7 }, rootsOf(root))
     expect(Date.now() - started).toBeLessThan(150)
     expect(fake.methods).toContain('textDocument/diagnostic')
     expect(out).toBe('a.ts:2:4 error TS2322 nope')
@@ -578,7 +582,7 @@ describe('lsp client', () => {
       diagnostic: { kind: 'full', items },
     })
     const client = createLspClient({ start: () => fake.child })
-    const out = await client.query({ operation: 'diagnostic', path: 'a.ts', line: 0 }, root)
+    const out = await client.query({ operation: 'diagnostic', path: 'a.ts', line: 0 }, rootsOf(root))
     const lines = out.split('\n').filter((line) => line !== '... [truncated]')
     expect(lines.length).toBeLessThanOrEqual(20)
     expect(out).toContain('error')

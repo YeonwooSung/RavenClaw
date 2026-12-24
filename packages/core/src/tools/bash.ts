@@ -2,6 +2,8 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Tool, ToolContext } from '../types'
 import { ravenclawHome } from '../home'
+import { repositoryGitCommands } from '../git-guard'
+import { turnTrust } from '../trust'
 import { enqueueAgentMail, formatBashMailboxNotice } from '../tasks/mailbox'
 import { parseWithSchema } from './parse'
 import { createLocalTerminalBackend, type TerminalBackend } from './terminal-backend'
@@ -218,7 +220,7 @@ export function createBashTool(backend: TerminalBackend): Tool<BashInput, BashRe
     interruptBehavior() {
       return 'cancel'
     },
-    async checkPermissions(input: BashInput) {
+    async checkPermissions(input: BashInput, ctx: ToolContext) {
       if (matchesDangerousPattern(input.command)) {
         return {
           behavior: 'ask',
@@ -227,6 +229,17 @@ export function createBashTool(backend: TerminalBackend): Tool<BashInput, BashRe
         }
       }
       if (isReadOnlyBashCommand(input.command)) {
+        // Without quotes and backslashes: `g\it` runs git too.
+        if (/git/.test(input.command.replace(/["'\\]/g, '')) && !turnTrust(ctx.turn).trusted) {
+          const commands = repositoryGitCommands(ctx.turn.cwd)
+          if (commands.length > 0) {
+            return {
+              behavior: 'ask',
+              message: `Run this command? The project is not trusted and its git configuration names commands to run: ${commands.join(', ')}.`,
+              saveAs: 'session',
+            }
+          }
+        }
         return { behavior: 'allow', reason: 'mode' }
       }
       return {

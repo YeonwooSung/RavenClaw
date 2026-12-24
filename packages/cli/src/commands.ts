@@ -243,13 +243,16 @@ export function formatContextNotice(compactGeneration: number, messageCount: num
 export function formatPermissionsNotice(opts: {
   home: string
   cwd: string
+  trusted: boolean
   sessionRuleCount: number
 }): string {
   const lines: string[] = []
   const userPath = join(opts.home, 'permissions.json')
   const projectPath = join(opts.cwd, '.ravenclaw', 'permissions.json')
   if (existsSync(userPath)) lines.push(userPath)
-  if (existsSync(projectPath)) lines.push(projectPath)
+  if (existsSync(projectPath)) {
+    lines.push(opts.trusted ? projectPath : `${projectPath}  (deny rules only: the project is not trusted)`)
+  }
   if (opts.sessionRuleCount > 0) lines.push(`session  ${opts.sessionRuleCount} rules`)
   return lines.length === 0 ? NO_EXTRA_RULES_NOTICE : lines.join('\n')
 }

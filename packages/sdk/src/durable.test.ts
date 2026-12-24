@@ -556,6 +556,7 @@ describe('durable permission rules and replay classification', () => {
     input: Record<string, unknown>,
     rules: unknown[],
     mode: 'default' | 'dontAsk',
+    trustProject = false,
   ): Promise<string[]> {
     const dir = tempDir()
     const home = tempDir()
@@ -577,7 +578,7 @@ describe('durable permission rules and replay classification', () => {
     })
     try {
       const session = await openDurableSession(
-        { path: join(dir, 'd.db'), cwd: dir, model: 'm', provider: model, permissionMode: mode },
+        { path: join(dir, 'd.db'), cwd: dir, model: 'm', provider: model, permissionMode: mode, trustProject },
         [tool],
       )
       await (await session.submit({ content: 'go', requestId: 'r1' })).wait()
@@ -602,7 +603,7 @@ describe('durable permission rules and replay classification', () => {
     expect(execs).toBe(0)
   })
 
-  test('an allow rule promotes a leftover ask', async () => {
+  test('an allow rule promotes a leftover ask only with trustProject', async () => {
     let execs = 0
     const ask: Tool = {
       ...fakeTool('Custom', false, async () => {
@@ -613,7 +614,9 @@ describe('durable permission rules and replay classification', () => {
     }
     expect(await runOnce(ask, {}, [], 'default')).toEqual(['permission_denied'])
     expect(execs).toBe(0)
-    const seen = await runOnce(ask, {}, [{ tool: 'Custom', spec: '', behavior: 'allow' }], 'default')
+    const allow = [{ tool: 'Custom', spec: '', behavior: 'allow' }]
+    expect(await runOnce(ask, {}, allow, 'default')).toEqual(['permission_denied'])
+    const seen = await runOnce(ask, {}, allow, 'default', true)
     expect(seen).toEqual(['ran'])
     expect(execs).toBe(1)
   })

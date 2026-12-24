@@ -5,10 +5,11 @@ import {
   runHookCommand,
   type HookCommand,
 } from '../hooks/lifecycle'
+import type { ProjectTrust } from '../trust'
 import type { PermissionHook } from './hooks'
 
-export function loadFileHooks(cwd: string, home = ravenclawHome()): PermissionHook[] {
-  return collectHookCommands(cwd, 'PreToolUse', home).map((spec) => commandHook(spec, cwd))
+export function loadFileHooks(cwd: string, trust: ProjectTrust, home = ravenclawHome()): PermissionHook[] {
+  return collectHookCommands(cwd, 'PreToolUse', trust, home).map((spec) => commandHook(spec, cwd))
 }
 
 function commandHook(spec: HookCommand, cwd: string): PermissionHook {

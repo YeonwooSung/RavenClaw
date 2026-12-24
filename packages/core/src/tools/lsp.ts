@@ -5,6 +5,7 @@ import {
   type LspQueryRequest,
   type LspStartFn,
 } from '../lsp/client'
+import { turnTrust } from '../trust'
 import type { Tool, ToolContext } from '../types'
 import { parseWithSchema } from './parse'
 
@@ -31,13 +32,13 @@ export function createLspTool(opts?: LspClientOpts): Tool<LspInput, string> {
   return {
     name: 'LSP',
     description:
-      'Query a local language server for hover, definition, references, implementation, typeDefinition, or diagnostic via JSON-RPC. path is a workspace file; line is 0-based; character defaults to 0. diagnostic ignores line and character. Requires .ravenclaw/lsp.json.',
+      'Query a local language server for hover, definition, references, implementation, typeDefinition, or diagnostic via JSON-RPC. path is a workspace file; line is 0-based; character defaults to 0. diagnostic ignores line and character. Requires .ravenclaw/lsp.json in a trusted project.',
     inputSchema,
     parse(input: unknown) {
       return parseWithSchema<LspInput>(inputSchema, input)
     },
     isEnabled(ctx: ToolContext) {
-      return loadLspConfig(ctx.turn.projectCwd ?? ctx.turn.cwd) != null
+      return loadLspConfig(ctx.turn.projectCwd ?? ctx.turn.cwd, turnTrust(ctx.turn)) != null
     },
     isConcurrencySafe() {
       return true
@@ -56,6 +57,7 @@ export function createLspTool(opts?: LspClientOpts): Tool<LspInput, string> {
       return client.query(input, {
         workspaceCwd: ctx.turn.cwd,
         configCwd: ctx.turn.projectCwd ?? ctx.turn.cwd,
+        trust: turnTrust(ctx.turn),
       })
     },
   }

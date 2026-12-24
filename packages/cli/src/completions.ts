@@ -25,6 +25,7 @@ export const COMPLETION_COMMANDS = [
   'discord',
   'pairing',
   'eval',
+  'trust',
   'help',
   'version',
 ] as const
@@ -39,7 +40,7 @@ export function bashCompletions(): string {
     '  cur="${COMP_WORDS[COMP_CWORD]}"',
     '  prev="${COMP_WORDS[COMP_CWORD-1]}"',
     `  local cmds="${cmds}"`,
-    '  local opts="--help --version --provider --model --tui --dont-ask --json --all"',
+    '  local opts="--help --version --provider --model --tui --dont-ask --trust-project --json --all"',
     '  if [[ ${COMP_CWORD} -eq 1 ]]; then',
     '    COMPREPLY=( $(compgen -W "${cmds} ${opts}" -- "${cur}") )',
     '    return 0',
@@ -65,6 +66,7 @@ _arguments -C \\
   '--model[model id]' \\
   '--tui[ui]:ui:(ink opentui)' \\
   '--dont-ask[skip permission prompts]' \\
+  '--trust-project[trust this project for one run]' \\
   '--json[JSONL events for exec]' \\
   '--all[search every session]' \\
   '--help[help]' \\

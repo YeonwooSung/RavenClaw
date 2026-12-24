@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFil
 import { join, resolve, sep } from 'node:path'
 import { ravenclawHome } from '../home'
 import type { SessionJob } from '../types'
+import { gitOptionsFor } from '../git-guard'
+import type { ProjectTrust } from '../trust'
 
 export interface SessionWorktree {
   originalCwd: string
@@ -58,6 +60,7 @@ export function enterSessionWorktree(
   sessionId: string,
   parentCwd: string,
   name?: string,
+  trust?: ProjectTrust,
 ): { ok: boolean; cwd: string; job?: SessionJob; error?: string } {
   const existing = getSessionWorktree(sessionId)
   if (existing) {
@@ -85,7 +88,7 @@ export function enterSessionWorktree(
   const baseBranch =
     runGit(toplevel, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim() || 'HEAD'
   const shadow = shadowBranchName(sessionId, name)
-  const added = runGit(toplevel, [...WORKTREE_ADD, '-b', shadow, worktreePath, baseSha])
+  const added = runGit(toplevel, [...gitOptionsFor(toplevel, trust), ...WORKTREE_ADD, '-b', shadow, worktreePath, baseSha])
   if (!added.ok) {
     const detail = added.stderr.trim() || added.stdout.trim() || 'git worktree add failed'
     return { ok: false, cwd: parentCwd, error: detail }
@@ -429,7 +432,7 @@ export function runGit(
     delete env.GIT_WORK_TREE
     delete env.GIT_INDEX_FILE
     if (indexFile !== undefined) env.GIT_INDEX_FILE = indexFile
-    const result = spawnSync('git', args, {
+    const result = spawnSync('git', ['-c', 'core.fsmonitor=false', ...args], {
       cwd,
       encoding: 'utf8',
       timeout: GIT_TIMEOUT_MS,

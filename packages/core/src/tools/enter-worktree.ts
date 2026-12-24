@@ -1,3 +1,4 @@
+import { turnTrust } from '../trust'
 import type { Tool, ToolContext } from '../types'
 import { parseWithSchema } from './parse'
 import { enterSessionWorktree, getSessionWorktree, gitToplevel } from './session-worktree'
@@ -43,7 +44,7 @@ export const enterWorktreeTool: Tool<EnterWorktreeInput, string> = {
   async execute(input: EnterWorktreeInput, ctx: ToolContext) {
     if (ctx.signal.aborted) throw abortError()
     const parent = ctx.turn.projectCwd ?? ctx.turn.cwd
-    const result = enterSessionWorktree(ctx.turn.sessionId, parent, input.name)
+    const result = enterSessionWorktree(ctx.turn.sessionId, parent, input.name, turnTrust(ctx.turn))
     if (!result.ok) return `EnterWorktree failed: ${result.error}`
     if (ctx.turn.projectCwd === undefined) ctx.turn.projectCwd = parent
     ctx.turn.cwd = result.cwd

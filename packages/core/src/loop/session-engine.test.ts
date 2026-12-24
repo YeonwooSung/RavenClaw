@@ -3833,14 +3833,10 @@ describe('dismiss-on-message', () => {
     const echo = createAskEcho()
     await store.enqueueAgentMail(session.id, 'mail')
     const provider = createFakeProvider([textThenStop('done')])
-    const engine = await createSessionEngine(
-      engineOpts({
-        provider,
-        store,
-        session,
-        tools: [echo],
-      }),
-    )
+    const engine = await createSessionEngine({
+      ...engineOpts({ provider, store, session, tools: [echo] }),
+      projectTrust: { root, trusted: true },
+    })
     const before = (await store.loadSession(session.id)).messages
     for (const input of ['', ' \n', { text: ' ', images: [] }, { images: [{ mediaType: 'image/png', data: '' }] }]) {
       const { events, result } = await drain(engine.submitMessage(input))

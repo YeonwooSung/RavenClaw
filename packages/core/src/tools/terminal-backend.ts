@@ -1,5 +1,6 @@
 import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
+import { AGENT_SHELL_ENV } from '../trust'
 
 export interface TerminalExecOpts {
   command: string
@@ -128,7 +129,7 @@ function execLocal(opts: TerminalExecOpts): Promise<TerminalExecResult> {
       command: 'bash',
       args: ['-c', script],
       cwd: opts.cwd,
-      env: process.env,
+      env: { ...process.env, [AGENT_SHELL_ENV]: '1' },
       timeoutMs,
       signal: opts.signal,
       onOutput: opts.onOutput,
@@ -148,7 +149,7 @@ function startLocal(opts: TerminalExecOpts): TerminalJob {
       command: 'bash',
       args: ['-c', script],
       cwd: opts.cwd,
-      env: process.env,
+      env: { ...process.env, [AGENT_SHELL_ENV]: '1' },
       timeoutMs,
       signal: controller.signal,
       onOutput: opts.onOutput,

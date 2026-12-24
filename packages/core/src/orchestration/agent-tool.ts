@@ -10,6 +10,7 @@ import { loadDiskAgents } from '../agent/load'
 import { rootAgent } from '../agent/root'
 import { decidePermission } from '../permissions/pipeline'
 import { loadPermissionRules } from '../permissions/rules'
+import { turnTrust } from '../trust'
 import {
   addTokenUsage,
   allAssistantText,
@@ -271,6 +272,7 @@ async function runChild(
   observe?: (event: StreamEvent) => void,
 ): Promise<ChildCompletion> {
   const projectCwd = ctx.turn.projectCwd ?? ctx.turn.cwd
+  const trust = turnTrust(ctx.turn)
   const targetId = input.subagent ?? 'general'
   if (!spawnableFrom(ctx.turn, projectCwd).has(targetId)) {
     return { result: `Subagent '${targetId}' is not spawnable`, status: 'failed' }
@@ -317,6 +319,7 @@ async function runChild(
     childSession.id,
     input.isolation ?? 'none',
     await loadParentJob(ctx, opts.store),
+    trust,
   )
   const userMessage = buildChildUserMessage(input, definition, now)
   const preambleMessages = buildChildPreamble(definition, ctx.turn.messages)
@@ -337,6 +340,7 @@ async function runChild(
   // still has a real directory after cleanup removes the worktree.
   childTurn.cwd = isolated.cwd
   childTurn.projectCwd = projectCwd
+  childTurn.projectTrust = trust
   const basePool = filterChildTools(opts.tools, definition)
   const childPool = canSpawnNested(definition, childDepth, graph.maxAgentDepth)
     ? [...basePool, graph.self as Tool]
@@ -383,6 +387,7 @@ async function runChild(
         maxRounds,
         askUser: opts.askUser,
         bare: true,
+        projectTrust: trust,
       }
       if (ctx.instructionFiles !== undefined) engineOpts.instructionFiles = ctx.instructionFiles
       if (ctx.turn.interactiveDontAsk) engineOpts.interactiveDontAsk = true
@@ -830,6 +835,7 @@ async function maybeRunCommandRunner(
   const value = commandInput(parsed, command)
   const rules = await loadPermissionRules({
     cwd: childTurn.projectCwd ?? childTurn.cwd,
+    trust: turnTrust(childTurn),
     store: opts.store,
     sessionId: childTurn.sessionId,
   })

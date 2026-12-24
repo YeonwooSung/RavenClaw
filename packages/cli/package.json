@@ -5,12 +5,12 @@
   "license": "Apache-2.0",
   "type": "module",
   "bin": {
-    "raven": "src/index.ts"
+    "raven": "bin/raven"
   },
   "exports": {
     ".": "./src/index.ts"
   },
-  "files": ["src"],
+  "files": ["bin", "src"],
   "publishConfig": {
     "access": "public"
   },

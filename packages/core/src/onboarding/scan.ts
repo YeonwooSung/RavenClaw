@@ -4,6 +4,7 @@ import { basename, join } from 'node:path'
 import { agentCatalog } from '../agent/catalog'
 import type { McpConfig } from '../config'
 import { listConfiguredHookEvents } from '../hooks/lifecycle'
+import type { ProjectTrust } from '../trust'
 import { discoverSkills } from '../tools/skill'
 import type { Message, SessionRecord, SessionStore } from '../types'
 
@@ -37,6 +38,7 @@ export async function scanTeamOnboarding(opts: {
   home: string
   store: SessionStore
   mcp: McpConfig
+  trust: ProjectTrust
   now?: () => number
 }): Promise<OnboardingScan> {
   const projectFiles = listProjectFiles(opts.cwd)
@@ -52,7 +54,7 @@ export async function scanTeamOnboarding(opts: {
     id: agent.id,
     displayName: agent.displayName,
   }))
-  const hookEvents = listConfiguredHookEvents(opts.cwd, opts.home)
+  const hookEvents = listConfiguredHookEvents(opts.cwd, opts.trust, opts.home)
   const mcpServers = opts.mcp.servers.map((server) => ({
     name: server.name,
     transport: server.type ?? 'stdio',

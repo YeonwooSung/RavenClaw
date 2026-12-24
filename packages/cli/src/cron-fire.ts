@@ -35,6 +35,8 @@ export type FireCronJobHooks = {
   runExec?: (opts: RunExecOpts) => ReturnType<typeof runExec>
   runPreScript?: typeof runCronPreScript
   delay?: (ms: number, onFire: () => void) => () => void
+  /** Receives warnings of the job's session, such as an untrusted project. */
+  warn?: (message: string) => void
 }
 
 export async function runCronPreScript(opts: {
@@ -98,7 +100,7 @@ export async function fireCronJob(
       child.engine.abort()
     })
     try {
-      const result = await exec({ prompt: job.prompt, engine: child.engine, write: () => {} })
+      const result = await exec({ prompt: job.prompt, engine: child.engine, write: () => {}, ...(hooks?.warn ? { warn: hooks.warn } : {}) })
       if (timedOut) return { ok: false, sessionId, error: 'timeout' }
       const ok = result.end.reason === 'completed' || result.end.reason === 'hook_stopped'
       return {

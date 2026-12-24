@@ -241,6 +241,18 @@ export { decidePermission } from './permissions/pipeline'
 export type { DecidePermissionOpts, PermissionRuleSet } from './permissions/pipeline'
 export { cyclePermissionMode, isMutatingTool, isReadOnlyToolName } from './permissions/modes'
 export { loadPermissionRules, persistAllowAlways } from './permissions/rules'
+export {
+  AGENT_SHELL_ENV,
+  projectRoot,
+  readTrustStore,
+  resolveProjectTrust,
+  setProjectTrust,
+  turnTrust,
+  untrustedProject,
+  type ProjectTrust,
+  type TrustedProject,
+} from './trust'
+export { trustGatedFiles, untrustedProjectNotice } from './trust-notice'
 export { safetyCheck } from './permissions/safety'
 export { createPlanModeTools } from './tools/plan-mode'
 export { planFilePath, isPlanFilePath } from './tools/plan-file'

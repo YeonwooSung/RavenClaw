@@ -62,7 +62,7 @@ describe('permission rules', () => {
       { id: 's1', sessionId: 'sess_1', tool: 'Edit', spec: {}, behavior: 'ask' },
     ])
 
-    const loaded = await loadPermissionRules({ cwd, store, sessionId: 'sess_1' })
+    const loaded = await loadPermissionRules({ cwd, trust: { root: cwd, trusted: true }, store, sessionId: 'sess_1' })
     expect(loaded.session).toHaveLength(1)
     expect(loaded.session[0]?.tool).toBe('Edit')
     expect(loaded.user).toHaveLength(1)
@@ -77,7 +77,7 @@ describe('permission rules', () => {
     isolateHome()
     const cwd = tempDir('ravenclaw-perm-empty-')
     const store = createMemoryStore()
-    const loaded = await loadPermissionRules({ cwd, store, sessionId: 'missing' })
+    const loaded = await loadPermissionRules({ cwd, trust: { root: cwd, trusted: true }, store, sessionId: 'missing' })
     expect(loaded).toEqual({ session: [], user: [], project: [] })
   })
 
@@ -99,6 +99,7 @@ describe('permission rules', () => {
       store,
       sessionId: 'sess_1',
       cwd: '/tmp',
+      trust: { root: '/tmp', trusted: true },
       scope: 'session',
       tool: 'Bash',
       spec: 'echo',
@@ -120,6 +121,7 @@ describe('permission rules', () => {
       store,
       sessionId: 'sess_1',
       cwd,
+      trust: { root: cwd, trusted: true },
       scope: 'project',
       tool: 'Edit',
       spec: 'src/',
@@ -128,6 +130,7 @@ describe('permission rules', () => {
       store,
       sessionId: 'sess_1',
       cwd,
+      trust: { root: cwd, trusted: true },
       scope: 'user',
       tool: 'Write',
       spec: {},

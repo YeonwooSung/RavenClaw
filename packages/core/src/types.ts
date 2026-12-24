@@ -174,6 +174,8 @@ export interface Turn {
   terminalBackend?: 'local' | 'docker'
   /** Project root for permissions/skills. Unset means `cwd`. Isolated worktrees set this to the parent. */
   projectCwd?: string
+  /** Decided once by the session. Unset means the project is not trusted. */
+  projectTrust?: import('./trust').ProjectTrust
   /** Extra working roots for path checks (AddDir). Unset means cwd only. */
   additionalDirectories?: string[]
   model: string
@@ -585,6 +587,10 @@ export interface SessionEngineOptions {
   jsonSchema?: unknown
   bare?: boolean
   additionalDirectories?: string[]
+  /** Whether project hooks, allow rules and language servers apply. Unset means they do not. */
+  projectTrust?: import('./trust').ProjectTrust
+  /** Shown once, as a warning, before the first prompt runs. */
+  startupNotice?: string
   interactiveDontAsk?: boolean
   onEnterDontAsk?: () => void
   /** Copied onto each Turn. Unset means local. */

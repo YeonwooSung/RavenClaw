@@ -158,6 +158,7 @@ export class WireHarness {
       askUser,
       system: buildSystemParts({ cwd: this.cwd, permissionMode: 'acceptEdits' }),
       sessionLock: { holderId: LOCK },
+      projectTrust: { root: this.cwd, trusted: true },
       ...this.options.engine,
       tools: [
         ...createSessionTools({ store: this.store, provider, compact, model, askUser, childMaxRounds: 5 }),

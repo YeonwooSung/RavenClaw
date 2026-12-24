@@ -38,7 +38,7 @@ describe('loadFileHooks', () => {
     const home = tempDir('ravenclaw-hooks-home-')
     const cwd = tempDir('ravenclaw-hooks-cwd-')
     process.env[ENV_KEY] = home
-    expect(loadFileHooks(cwd)).toEqual([])
+    expect(loadFileHooks(cwd, { root: cwd, trusted: true })).toEqual([])
   })
 
   test('invalid JSON and empty pre_tool yield no hooks', () => {
@@ -47,7 +47,7 @@ describe('loadFileHooks', () => {
     process.env[ENV_KEY] = home
     writeFileSync(join(home, 'hooks.json'), '{not json', 'utf8')
     writeHooks(join(cwd, '.ravenclaw'), { pre_tool: [] })
-    expect(loadFileHooks(cwd)).toEqual([])
+    expect(loadFileHooks(cwd, { root: cwd, trusted: true })).toEqual([])
   })
 
   test('pre_tool command allow/deny/empty stdout', async () => {
@@ -64,7 +64,7 @@ describe('loadFileHooks', () => {
       ],
     })
 
-    const hooks = loadFileHooks(cwd)
+    const hooks = loadFileHooks(cwd, { root: cwd, trusted: true })
     expect(hooks).toHaveLength(3)
     expect(await hooks[0]!({ name: 'Bash', input: { command: 'ls' } })).toEqual({
       behavior: 'allow',
@@ -88,7 +88,7 @@ describe('loadFileHooks', () => {
         { command: 'sleep 10' },
       ],
     })
-    const hooks = loadFileHooks(cwd)
+    const hooks = loadFileHooks(cwd, { root: cwd, trusted: true })
     expect(hooks).toHaveLength(2)
     expect(await hooks[0]!({ name: 'Bash', input: {} })).toBeUndefined()
     expect(await hooks[1]!({ name: 'Bash', input: {} })).toBeUndefined()
@@ -111,7 +111,7 @@ process.stdout.write(JSON.stringify(ok
       'utf8',
     )
     writeHooks(home, { pre_tool: [{ command: `bun "${script}"` }] })
-    const [hook] = loadFileHooks(cwd)
+    const [hook] = loadFileHooks(cwd, { root: cwd, trusted: true })
     expect(hook).toBeDefined()
     expect(await hook!({ name: 'Bash', input: { command: 'rm -rf /' } })).toEqual({
       behavior: 'deny',
@@ -130,7 +130,7 @@ process.stdout.write(JSON.stringify(ok
     writeHooks(join(cwd, '.ravenclaw'), {
       pre_tool: [{ command: `printf '%s' '{"behavior":"deny","message":"project"}'` }],
     })
-    const hooks = loadFileHooks(cwd)
+    const hooks = loadFileHooks(cwd, { root: cwd, trusted: true })
     expect(await runPermissionHooks(hooks, { name: 'Bash', input: {} })).toEqual({
       behavior: 'deny',
       reason: 'hook',
@@ -145,7 +145,7 @@ process.stdout.write(JSON.stringify(ok
     writeHooks(home, {
       PreToolUse: [{ command: `printf '%s' '{"behavior":"deny","message":"pascal"}'` }],
     })
-    const hooks = loadFileHooks(cwd)
+    const hooks = loadFileHooks(cwd, { root: cwd, trusted: true })
     expect(hooks).toHaveLength(1)
     expect(await hooks[0]!({ name: 'Bash', input: {} })).toEqual({
       behavior: 'deny',
@@ -162,7 +162,7 @@ process.stdout.write(JSON.stringify(ok
       pre_tool: [{ command: `printf '%s' '{"behavior":"allow"}'` }],
       PreToolUse: [{ command: `printf '%s' '{"behavior":"deny","message":"second"}'` }],
     })
-    const hooks = loadFileHooks(cwd)
+    const hooks = loadFileHooks(cwd, { root: cwd, trusted: true })
     expect(hooks).toHaveLength(2)
     expect(await hooks[0]!({ name: 'Bash', input: {} })).toEqual({
       behavior: 'allow',
@@ -186,7 +186,7 @@ process.stdout.write(JSON.stringify(ok
         { command: `printf '%s' '{"behavior":"allow"}'`, if: 'Read' },
       ],
     })
-    const hooks = loadFileHooks(cwd)
+    const hooks = loadFileHooks(cwd, { root: cwd, trusted: true })
     expect(hooks).toHaveLength(3)
     expect(await hooks[0]!({ name: 'Read', input: {} })).toBeUndefined()
     expect(await hooks[0]!({ name: 'Bash', input: {} })).toEqual({
