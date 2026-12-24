@@ -466,7 +466,7 @@ The Ink/OpenTUI ticker also fires due jobs every 15s. Claim-before-execute; over
 
 ## Project trust
 
-`.ravenclaw/hooks.json`, `lsp.json`, `plugins/` and the `allow` rules of `permissions.json` can run code or skip a question, so RavenClaw ignores them in a project you have not trusted and says so when the session starts. `deny` rules, `AGENTS.md`, skills and agents always load. If the repository has git hooks or unusual git settings, RavenClaw also leaves its git state and worktrees alone until you trust it.
+`.ravenclaw/hooks.json`, `lsp.json`, `plugins/` and the `allow` rules of `permissions.json` can run code or skip a question, so RavenClaw ignores them in a project you have not trusted and says so when the session starts. `deny` rules, `AGENTS.md`, skills and agents always load. If the repository has unusual git settings, RavenClaw also leaves its git state and worktrees alone until you trust it.
 
 ```bash
 raven trust            # trust the project in this directory, including later changes to these files

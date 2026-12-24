@@ -1,9 +1,10 @@
-import { closeSync, constants, lstatSync, mkdirSync, openSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, realpathSync, renameSync, writeFileSync, type Stats } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { safeText } from './safe-text'
+import { replaceFile } from './state-file'
 import { projectRoot } from './trust'
 
-/** A path below `.ravenclaw` that a symlink of the project leads somewhere else. */
+/** A path below `.ravenclaw` that leads somewhere else or that the project already uses. */
 export class ProjectPathError extends Error {}
 
 /**
@@ -38,16 +39,20 @@ export function makeProjectDir(root: string, path: string): void {
   mkdirSync(assertProjectPath(root, path, 'folder'), { recursive: true })
 }
 
-/** Writes a file of the project. `create` fails when it exists. */
+/** Throws when a folder that git is about to create exists: git would follow a link to an empty one. Call it right before. */
+export function assertNewProjectPath(root: string, path: string): void {
+  if (statOf(assertProjectPath(root, path)) !== undefined) {
+    throw new ProjectPathError(`${safeText(join(root, path))} already exists, so RavenClaw does not create it`)
+  }
+}
+
+/** Writes a file of the project as a new one, because the old one could be a hard link. `create` fails when it exists. */
 export function writeProjectFile(root: string, path: string, content: string, mode: 'replace' | 'create' = 'replace'): void {
   makeProjectDir(root, dirname(path))
-  const { O_WRONLY, O_CREAT, O_EXCL, O_TRUNC, O_NOFOLLOW } = constants
-  const fd = openSync(assertProjectPath(root, path), O_WRONLY | O_CREAT | O_NOFOLLOW | (mode === 'create' ? O_EXCL : O_TRUNC), 0o666)
-  try {
-    writeFileSync(fd, content, 'utf8')
-  } finally {
-    closeSync(fd)
-  }
+  const target = assertProjectPath(root, path)
+  if (mode === 'create') return writeFileSync(target, content, { flag: 'wx' })
+  const old = statOf(target)
+  replaceFile(target, content, old === undefined ? undefined : old.mode & 0o777)
 }
 
 /** Moves a folder within the project. */
@@ -56,12 +61,15 @@ export function moveProjectPath(root: string, from: string, to: string): void {
   renameSync(assertProjectPath(root, from), assertProjectPath(root, to))
 }
 
-function isLink(path: string): boolean {
+const isLink = (path: string) => statOf(path)?.isSymbolicLink() === true
+
+/** Of the path itself, not of what a link names. Undefined when nothing is there. */
+function statOf(path: string): Stats | undefined {
   try {
-    return lstatSync(path).isSymbolicLink()
+    return lstatSync(path)
   } catch (error) {
     const { code } = error as NodeJS.ErrnoException
-    if (code === 'ENOENT' || code === 'ENOTDIR') return false
+    if (code === 'ENOENT' || code === 'ENOTDIR') return undefined
     throw error
   }
 }

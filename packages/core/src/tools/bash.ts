@@ -47,7 +47,53 @@ const BRANCH_LIST_OPTIONS = new Set([
 ])
 /** These make git treat positional arguments as patterns instead of a branch to create. */
 const BRANCH_LIST_MODES = new Set(['--list', '--contains', '--merged', '--no-merged', '--points-at'])
-const UNSAFE_DIFF_OPTIONS = ['--output', '--ext-diff', '--textconv', '--no-index']
+
+/**
+ * Options that only choose what is read and how it is printed. Never add one that writes a file,
+ * starts a program or enters another repository: --output, --ext-diff, --textconv, --no-index,
+ * --submodule, --show-signature, -O.
+ */
+const DIFF_OPTIONS = [
+  '--patch', '--no-patch', '--unified', '--raw', '--patch-with-raw', '--patch-with-stat', '--stat', '--numstat', '--shortstat',
+  '--compact-summary', '--summary', '--dirstat', '--cumulative', '--dirstat-by-file', '--name-only', '--name-status',
+  '--output-indicator-new', '--output-indicator-old', '--output-indicator-context', '--indent-heuristic', '--no-indent-heuristic',
+  '--minimal', '--patience', '--histogram', '--anchored', '--diff-algorithm', '--color', '--no-color', '--color-moved', '--no-color-moved',
+  '--color-moved-ws', '--no-color-moved-ws', '--word-diff', '--word-diff-regex', '--color-words', '--no-renames', '--rename-empty',
+  '--no-rename-empty', '--check', '--ws-error-highlight', '--full-index', '--binary', '--abbrev', '--no-abbrev', '--break-rewrites',
+  '--find-renames', '--find-copies', '--find-copies-harder', '--irreversible-delete', '--diff-filter', '--find-object', '--pickaxe-all',
+  '--pickaxe-regex', '--relative', '--no-relative', '--text', '--ignore-cr-at-eol', '--ignore-space-at-eol', '--ignore-space-change',
+  '--ignore-all-space', '--ignore-blank-lines', '--ignore-matching-lines', '--inter-hunk-context', '--function-context', '--exit-code',
+  '--quiet', '--no-ext-diff', '--no-textconv', '--src-prefix', '--dst-prefix', '--no-prefix', '--line-prefix', '--cc', '--ignore-submodules',
+]
+const GIT_DIFF_OPTIONS = new Set([...DIFF_OPTIONS, '--cached', '--staged', '--merge-base', '--base', '--ours', '--theirs'])
+const GIT_LOG_OPTIONS = new Set([
+  ...DIFF_OPTIONS,
+  '--oneline', '--format', '--pretty', '--abbrev-commit', '--no-abbrev-commit', '--date', '--relative-date', '--decorate', '--no-decorate',
+  '--decorate-refs', '--decorate-refs-exclude', '--graph', '--no-graph', '--source', '--log-size', '--parents', '--children', '--left-right',
+  '--show-linear-break', '--notes', '--no-notes', '--encoding', '--expand-tabs', '--no-expand-tabs', '--mailmap', '--no-mailmap',
+  '--max-count', '--skip', '--since', '--after', '--until', '--before', '--author', '--committer', '--grep', '--grep-reflog', '--all-match',
+  '--invert-grep', '--regexp-ignore-case', '--basic-regexp', '--extended-regexp', '--fixed-strings', '--perl-regexp', '--follow',
+  '--merges', '--no-merges', '--min-parents', '--max-parents', '--no-min-parents', '--no-max-parents', '--first-parent', '--not', '--all',
+  '--branches', '--tags', '--remotes', '--glob', '--exclude', '--reflog', '--walk-reflogs', '--boundary', '--cherry', '--cherry-mark',
+  '--cherry-pick', '--left-only', '--right-only', '--merge', '--no-walk', '--do-walk', '--reverse', '--date-order', '--author-date-order',
+  '--topo-order', '--simplify-by-decoration', '--simplify-merges', '--full-history', '--dense', '--sparse', '--ancestry-path',
+  '--show-pulls', '--diff-merges', '--no-diff-merges', '--combined-all-paths',
+])
+const GIT_STATUS_OPTIONS = new Set([
+  '--short', '--branch', '--no-branch', '--show-stash', '--porcelain', '--long', '--verbose', '--untracked-files', '--ignore-submodules',
+  '--ignored', '--column', '--no-column', '--ahead-behind', '--no-ahead-behind', '--renames', '--no-renames', '--find-renames', '--null',
+])
+const GIT_REV_PARSE_OPTIONS = new Set([
+  '--verify', '--quiet', '--short', '--abbrev-ref', '--symbolic', '--symbolic-full-name', '--all', '--branches', '--tags', '--remotes',
+  '--glob', '--exclude', '--not', '--revs-only', '--no-revs', '--flags', '--no-flags', '--default', '--disambiguate', '--git-dir',
+  '--absolute-git-dir', '--git-common-dir', '--git-path', '--path-format', '--show-toplevel', '--show-prefix', '--show-cdup',
+  '--is-inside-work-tree', '--is-inside-git-dir', '--is-bare-repository', '--is-shallow-repository', '--show-object-format',
+  '--since', '--after', '--until', '--before',
+])
+/** Flags in any bundle, then at most one with a number or with the rest of the word as its value. */
+const DIFF_SHORT_OPTIONS = /^-(?:\d+|[acgimpqrstuwzbEFPRW]*(?:[BCDMUln][\d%/]*|[GILSX].*)?)$/
+const STATUS_SHORT_OPTIONS = /^-[bsvz]*(?:u(?:no|normal|all)?)?$/
+const REV_PARSE_SHORT_OPTIONS = /^-q$/
 
 /** True only when the command is certain to read inside the workspace. Unsure means false, which asks. */
 export function isReadOnlyBashCommand(command: string): boolean {
@@ -76,16 +122,17 @@ export function isReadOnlyBashCommand(command: string): boolean {
   const texts = rest.map((word) => word.text)
   switch (subcommand?.text) {
     case 'status':
+      return hasOnlyOptions(texts, GIT_STATUS_OPTIONS, STATUS_SHORT_OPTIONS)
     case 'rev-parse':
-      return true
+      return hasOnlyOptions(texts, GIT_REV_PARSE_OPTIONS, REV_PARSE_SHORT_OPTIONS)
     case 'branch':
       return isBranchListing(texts)
     case 'diff':
       // Outside paths make `git diff` behave as if --no-index was given.
-      return !rest.some(mayLeaveWorkspace) && !texts.some(isUnsafeDiffOption)
+      return !rest.some(mayLeaveWorkspace) && hasOnlyOptions(texts, GIT_DIFF_OPTIONS, DIFF_SHORT_OPTIONS)
     case 'log':
     case 'show':
-      return !texts.some(isUnsafeDiffOption)
+      return hasOnlyOptions(texts, GIT_LOG_OPTIONS, DIFF_SHORT_OPTIONS)
     default:
       return false
   }
@@ -158,6 +205,7 @@ function isBranchListing(args: string[]): boolean {
       // Without `=` these take the next word, which could hide a list option.
       const needsValue = name === '--sort' || name === '--format'
       if (needsValue ? !arg.includes('=') : !BRANCH_LIST_OPTIONS.has(name)) return false
+      if (startsGpg(arg)) return false
       if (BRANCH_LIST_MODES.has(name)) listing = true
     } else if (arg.startsWith('-')) {
       if (!/^-[arvliq]+$/.test(arg)) return false
@@ -169,13 +217,20 @@ function isBranchListing(args: string[]): boolean {
   return listing || !positional
 }
 
-/** Git accepts any unique prefix of a long option. `--text` is its own, harmless option. */
-function isUnsafeDiffOption(arg: string): boolean {
-  // `-O<file>` reads an order file, also in a bundle. After -S, -G or -L the rest is a search value.
-  if (/^-[^-SGL]*O/.test(arg)) return true
-  const name = arg.split('=')[0]!
-  if (name.length <= 2 || name === '--text') return false
-  return UNSAFE_DIFF_OPTIONS.some((option) => option.startsWith(name))
+/**
+ * Whether every option is on the list, spelled out. Arguments are not read as git does: a word that
+ * starts with a dash counts as an option after `--` and as a value too, which only asks more often.
+ */
+function hasOnlyOptions(args: string[], long: ReadonlySet<string>, short: RegExp): boolean {
+  return args.every((arg) => {
+    if (!arg.startsWith('-') || arg === '--') return true
+    return arg.startsWith('--') ? long.has(arg.split('=')[0]!) && !startsGpg(arg) : short.test(arg)
+  })
+}
+
+/** Formats that print a signature start gpg. */
+function startsGpg(arg: string): boolean {
+  return /%G|%\(signature/.test(arg)
 }
 
 export function matchesDangerousPattern(command: string): boolean {

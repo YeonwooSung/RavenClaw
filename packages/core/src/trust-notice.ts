@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { realpathSync } from 'node:fs'
-import { unusualGitSetup } from './git-guard'
+import { unusualGitSetup, unusualHooks } from './git-guard'
 import { hasProjectHooks } from './hooks/lifecycle'
 import { loadLspConfig } from './lsp/client'
 import { hasProjectAllowRules } from './permissions/rules'
@@ -20,6 +20,8 @@ export function trustGatedFiles(cwd: string, home: string): string[] {
   }
   const unusual = unusualGitSetup(cwd)
   if (unusual.length > 0) files.push(`git status and worktrees (git setup: ${safeNames(unusual)})`)
+  const hooks = unusualHooks(cwd)
+  if (hooks.length > 0) files.push(`git commands without a question (${safeNames(hooks)})`)
   return files
 }
 

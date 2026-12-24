@@ -10,7 +10,7 @@ const GUARD_MAX_BUFFER = 64 * 1024 * 1024
 
 const UNREADABLE = 'a git configuration that could not be read'
 
-type Check = (value: string) => boolean
+type Check = (value: string, key?: string) => boolean
 
 const isFlag: Check = (value) => /^(|true|false|yes|no|on|off|\d+)$/i.test(value)
 /** One line that no command reads as an option. */
@@ -26,9 +26,23 @@ const isUrl: Check = (value) => {
   return !/^(\w+:\/\/)?([^/]*@)?-/.test(value)
 }
 
+/** What `git lfs install --local` writes. Any other program in a filter is one the repository chose. */
+const LFS_FILTER: Readonly<Record<string, string>> = {
+  'filter.lfs.clean': 'git-lfs clean -- %f',
+  'filter.lfs.smudge': 'git-lfs smudge -- %f',
+  'filter.lfs.process': 'git-lfs filter-process',
+  'filter.lfs.required': 'true',
+}
+
+/** Hooks that Git LFS writes into every clone. No git command that runs without a question starts one of them. */
+const LFS_HOOKS = new Set(['post-checkout', 'post-commit', 'post-merge', 'pre-push'])
+
+/** For `lfs.<url>.<name>`. */
+const isLfsUrl = (key = '') => isUrl(key.slice('lfs.'.length, key.lastIndexOf('.')))
+
 /**
- * Every setting that `git init`, `git clone`, `git branch`, `git sparse-checkout`, `git submodule` and
- * common hosts write, with a check of the value. Git has too many settings that name a command, a
+ * Every setting that `git init`, `git clone`, `git branch`, `git sparse-checkout`, `git submodule`,
+ * Git LFS and common hosts write, with a check of the value. Git has too many settings that name a command, a
  * path or a helper, and adds more, so this lists the harmless ones. Never add one of the others.
  */
 const HARMLESS: ReadonlyArray<[key: RegExp, isHarmless: Check]> = [
@@ -46,17 +60,22 @@ const HARMLESS: ReadonlyArray<[key: RegExp, isHarmless: Check]> = [
   [/^remote\..+\.(fetch|tagopt|prune|mirror|gh-resolved)$/, (value) => isPlain(value) || value === '--no-tags' || value === '--tags'],
   [/^branch\..+\.description$/, () => true],
   [/^branch\..+\.(?!mergeoptions$)[^.]+$/, (value) => isPlain(value) && !/^[^/[]*::/.test(value)],
-  [/^user\.(name|email)$/, isPlain],
+  [/^user\.(name|email|signingkey)$/, isPlain],
   [/^submodule\..+\.url$/, isUrl],
   [/^submodule\.(.+\.)?active$/, isPlain],
   [/^pull\.(rebase|ff)$/, isWord],
   [/^push\.(default|autosetupremote|followtags|recursesubmodules)$/, isWord],
   // GitHub Actions and GitLab runners put their token here.
   [/^http\..+\.extraheader$/, isPlain],
+  // Never add the other settings of LFS: transfer agents and extensions are programs.
+  [/^lfs\.repositoryformatversion$/, (value) => /^\d+$/.test(value)],
+  [/^lfs\..+\.access$/, (value, key) => /^(none|basic|private|negotiate|ntlm)$/.test(value) && isLfsUrl(key)],
+  [/^lfs\..+\.locksverify$/, (value, key) => /^(true|false)$/.test(value) && isLfsUrl(key)],
+  [/^filter\.lfs\.(clean|smudge|process|required)$/, (value, key = '') => value === LFS_FILTER[key]],
 ]
 
 /** Turned off for every git call in a project that is not trusted. They go before the subcommand. */
-const INERT_OPTIONS = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.allow=never']
+const INERT_OPTIONS = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.allow=never', '-c', 'diff.submodule=short']
 const INERT_ENV = {
   GIT_NO_LAZY_FETCH: '1',
   GIT_OPTIONAL_LOCKS: '0',
@@ -133,7 +152,8 @@ function refusalText(unusual: string[]): string {
 
 /**
  * What keeps a repository from being plain: settings of its own configuration that are not known to
- * be harmless, and hooks. Empty for a plain repository, outside a repository, and without git.
+ * be harmless. Empty for a plain repository, outside a repository, and without git. Hooks do not
+ * count, because `runGit` turns them off.
  * A clone never brings these, but an unpacked archive, a shared folder or a command can.
  * `.gitattributes` alone runs nothing: it can only name drivers that the configuration defines.
  */
@@ -141,18 +161,30 @@ export function unusualGitSetup(cwd: string, env: NodeJS.ProcessEnv = gitEnv()):
   const dirs = gitDirs(cwd, env)
   if (dirs === undefined) return []
   if (dirs === 'unreadable') return [UNREADABLE]
-  const settings = unknownSettings(cwd, env)
-  return settings === undefined ? [UNREADABLE] : [...settings, ...activeHooks(dirs.common)]
+  return unknownSettings(cwd, env) ?? [UNREADABLE]
+}
+
+/** Hooks that a git command in a shell could start, except the ones of Git LFS. */
+export function unusualHooks(cwd: string, env: NodeJS.ProcessEnv = gitEnv()): string[] {
+  const dirs = gitDirs(cwd, env)
+  if (dirs === undefined || dirs === 'unreadable') return []
+  try {
+    return readdirSync(join(dirs.common, 'hooks')).filter((name) => !name.endsWith('.sample') && !LFS_HOOKS.has(name)).map((name) => `hook ${name}`)
+  } catch (error) {
+    return isNotFound(error) ? [] : ['a hooks folder that could not be read']
+  }
 }
 
 /** What a git command the agent runs could start in this repository. It also looks into submodules. */
 export function unusualForShell(cwd: string): string[] {
   // The shell inherits this environment, so a GIT_DIR in it counts here.
   const env = process.env
-  const unusual = unusualGitSetup(cwd, env)
+  const unusual = [...unusualGitSetup(cwd, env), ...unusualHooks(cwd, env)]
   if (unusual.length > 0) return unusual
   const dirs = gitDirs(cwd, env)
   if (dirs === undefined) return []
+  // Set by the user, but it makes `git log -p` start git in a nested repository.
+  if (guardGit(cwd, ['config', 'diff.submodule'], env, [])?.stdout.trim() === 'diff') return ['your setting diff.submodule=diff']
   const submodules = dirs === 'unreadable' || [dirs.own, dirs.common].some((dir) => exists(join(dir, 'modules'))) || hasCheckedOutSubmodule(cwd, env)
   return submodules ? ['submodules with a configuration of their own'] : []
 }
@@ -175,17 +207,9 @@ function unknownSettings(cwd: string, env: NodeJS.ProcessEnv): string[] | undefi
     const key = end < 0 ? entry : entry.slice(0, end)
     const value = end < 0 ? 'true' : entry.slice(end + 1)
     // The first matching row decides, so a general one cannot loosen it.
-    if (HARMLESS.find(([pattern]) => pattern.test(key))?.[1](value) !== true) found.add(key)
+    if (HARMLESS.find(([pattern]) => pattern.test(key))?.[1](value, key) !== true) found.add(key)
   }
   return [...found]
-}
-
-function activeHooks(commonDir: string): string[] {
-  try {
-    return readdirSync(join(commonDir, 'hooks')).filter((name) => !name.endsWith('.sample')).map((name) => `hook ${name}`)
-  } catch (error) {
-    return isNotFound(error) ? [] : ['a hooks folder that could not be read']
-  }
 }
 
 /** Whether the index lists a repository that is there. Git reads its configuration too. */
@@ -210,15 +234,18 @@ function gitDirs(cwd: string, env: NodeJS.ProcessEnv): { own: string; common: st
 }
 
 /** Undefined when git cannot be started: it is not installed or `cwd` is gone. */
-function guardGit(cwd: string, args: string[], env: NodeJS.ProcessEnv): SpawnSyncReturns<string> | undefined {
+function guardGit(cwd: string, args: string[], env: NodeJS.ProcessEnv, options = INERT_OPTIONS): SpawnSyncReturns<string> | undefined {
+  const guardEnv: NodeJS.ProcessEnv = { ...env, ...INERT_ENV, LC_ALL: 'C' }
+  // Only `git config` reads it, so the check would see other settings than the command.
+  delete guardEnv.GIT_CONFIG
   try {
-    const result = spawnSync('git', [...INERT_OPTIONS, ...args], {
+    const result = spawnSync('git', [...options, ...args], {
       cwd,
       encoding: 'utf8',
       timeout: GUARD_TIMEOUT_MS,
       maxBuffer: GUARD_MAX_BUFFER,
       // English messages, to tell "not a git repository" from other errors.
-      env: { ...env, ...INERT_ENV, LC_ALL: 'C' },
+      env: guardEnv,
     })
     return isNotFound(result.error) ? undefined : result
   } catch (error) {
@@ -228,12 +255,13 @@ function guardGit(cwd: string, args: string[], env: NodeJS.ProcessEnv): SpawnSyn
   }
 }
 
-/** Without the variables that would point git at another repository than the one in `cwd`. */
+/** Without the variables that would point git at another repository or configuration than those of `cwd`. */
 function gitEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' }
   delete env.GIT_DIR
   delete env.GIT_WORK_TREE
   delete env.GIT_INDEX_FILE
+  delete env.GIT_CONFIG
   return env
 }
 

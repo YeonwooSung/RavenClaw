@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { prepareChildWorktree } from './orchestration/worktree'
@@ -88,6 +88,14 @@ describe('writes below .ravenclaw', () => {
       await attempt(write)
       expect(readFileSync(target, 'utf8')).toBe(rules)
 
+      // A second name of the same file.
+      rmSync(join(cwd, '.ravenclaw', file))
+      linkSync(target, join(cwd, '.ravenclaw', file))
+      await attempt(write)
+      expect(readFileSync(target, 'utf8')).toBe(rules)
+      rmSync(join(cwd, '.ravenclaw', file))
+      symlinkSync('../../home/permissions.json', join(cwd, '.ravenclaw', file))
+
       // A link to a file that is not there, and a linked folder.
       rmSync(target)
       await attempt(write)
@@ -125,6 +133,40 @@ describe('writes below .ravenclaw', () => {
       expect(entered).toMatchObject({ ok: false, error: expect.stringContaining('symbolic link') as unknown as string })
       expect(child).toMatchObject({ created: false, refused: expect.stringContaining('symbolic link') as unknown as string })
     }
+  })
+
+  test('a worktree is not created where the project already has something, not even an empty folder behind a link', () => {
+    const child = 'child-session'
+    const empty = join(home, 'skills')
+    mkdirSync(empty)
+    mkdirSync(join(cwd, '.ravenclaw/worktrees'), { recursive: true })
+    const plants: Array<(path: string) => void> = [
+      (path) => symlinkSync('../../../home/skills', path),
+      (path) => symlinkSync('../../../home/missing', path),
+      (path) => mkdirSync(path),
+    ]
+    for (const plant of plants) {
+      for (const name of ['one', child]) plant(join(cwd, '.ravenclaw/worktrees', name))
+      for (const trusted of [false, true]) {
+        const trust = { root: cwd, trusted }
+        const entered = enterSessionWorktree(crypto.randomUUID(), cwd, 'one', trust)
+        const isolated = prepareChildWorktree(cwd, child, 'worktree', undefined, trust)
+        expect([readdirSync(empty), existsSync(join(home, 'missing'))]).toEqual([[], false])
+        expect(entered).toMatchObject({ ok: false, error: expect.stringContaining('.ravenclaw/worktrees/one') as unknown as string })
+        expect(isolated).toMatchObject({ created: false, refused: expect.stringContaining(child) as unknown as string })
+      }
+      for (const name of ['one', child]) rmSync(join(cwd, '.ravenclaw/worktrees', name), { recursive: true })
+    }
+    expect(enterSessionWorktree(crypto.randomUUID(), cwd, 'one').ok).toBe(true)
+  })
+
+  test('replacing a file keeps its mode and leaves no draft', () => {
+    projectSessionTodos(cwd, [])
+    const file = join(cwd, '.ravenclaw/todo.json')
+    chmodSync(file, 0o600)
+    projectSessionTodos(cwd, [{ text: 't', status: 'pending' }])
+    expect(lstatSync(file).mode & 0o777).toBe(0o600)
+    expect(readdirSync(join(cwd, '.ravenclaw'))).toEqual(['todo.json'])
   })
 
   test('pruning does not move a skill of the user that a project links to', () => {

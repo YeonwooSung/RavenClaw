@@ -46,12 +46,17 @@ export function writeFileAtomic(path: string, content: string, mode?: number): v
   } catch {
     // It does not exist yet.
   }
-  const draft = `${target}.${crypto.randomUUID()}.tmp`
+  replaceFile(target, content, mode)
+}
+
+/** Puts a new file at `path`, so that a link there is replaced and never followed. */
+export function replaceFile(path: string, content: string, mode?: number): void {
+  const draft = `${path}.${crypto.randomUUID()}.tmp`
   try {
     writeFileSync(draft, content, { flag: 'wx', ...(mode !== undefined ? { mode } : {}) })
     // The umask applied above.
     if (mode !== undefined) chmodSync(draft, mode)
-    renameSync(draft, target)
+    renameSync(draft, path)
   } catch (error) {
     rmSync(draft, { force: true })
     throw error

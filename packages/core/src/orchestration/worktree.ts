@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { SessionJob } from '../types'
 import { gitRefusal, runGit } from '../git-guard'
-import { makeProjectDir, ProjectPathError } from '../project-state'
+import { assertNewProjectPath, makeProjectDir, ProjectPathError } from '../project-state'
 import type { ProjectTrust } from '../trust'
 import {
   commitAt,
@@ -97,6 +97,11 @@ export function prepareChildWorktree(
   const base = runGit(parentJob ? parentJob.worktreePath : toplevel, ['rev-parse', '--verify', 'HEAD^{commit}'])
   const baseSha = base.stdout.trim()
   if (!base.ok || baseSha === '') return fallback
+  try {
+    assertNewProjectPath(parentCwd, join('.ravenclaw', 'worktrees', childSessionId))
+  } catch (error) {
+    return error instanceof ProjectPathError ? { ...fallback, refused: error.message } : fallback
+  }
   if (parentJob) {
     shadow = shadowBranchName(childSessionId)
     added = runGit(toplevel, [...WORKTREE_ADD, '-b', shadow, worktreePath, baseSha], { trust })

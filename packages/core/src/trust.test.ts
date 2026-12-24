@@ -425,12 +425,14 @@ describe('programs that run before trust', () => {
     }
     expect((await decide('cat a.txt', false)).behavior).toBe('allow')
     expect(trustGatedFiles(cwd, home)).toEqual([
-      'git status and worktrees (git setup: core.fsmonitor, filter.evil.clean, filter.evil.smudge, filter.evil.required, hook post-checkout)',
+      'git status and worktrees (git setup: core.fsmonitor, filter.evil.clean, filter.evil.smudge, filter.evil.required)',
     ])
 
     for (const key of ['core.fsmonitor', 'filter.evil.clean', 'filter.evil.smudge', 'filter.evil.required']) git(cwd, 'config', '--unset', key)
-    rmSync(join(cwd, '.git/hooks/post-checkout'))
     expect(trustGatedFiles(cwd, home)).toEqual([])
+    put(join(cwd, '.git/hooks/pre-commit'), '')
+    expect(trustGatedFiles(cwd, home)).toEqual(['git commands without a question (hook pre-commit)'])
+    rmSync(join(cwd, '.git/hooks/pre-commit'))
     expect((await decide('git status', false)).behavior).toBe('allow')
   })
 

@@ -16,10 +16,10 @@
 - The `raven-exec` action passes `--trust-project` and keeps `RAVENCLAW_HOME` in the runner's temporary directory instead of the checkout. It needs a `raven` newer than 0.1.33.
 
 ### Security
-- Read-only Bash commands that run without a question are checked more strictly: line breaks, output options of `git`, branch changes, and paths outside the workspace now ask.
+- Read-only Bash commands that run without a question are checked more strictly: line breaks, `git` options that are not known to be harmless (abbreviated ones too), branch changes, and paths outside the workspace now ask.
 - File tools ask every time before they write RavenClaw's own configuration (`permissions.json`, `hooks.json`, `lsp.json`, `plugins/`, `agents/`, and `config.yaml`, `.env` and the trust files in `~/.ravenclaw`), also through symlinks. `dontAsk` denies it.
-- In an untrusted project, RavenClaw's own git calls run no hooks or network access. If the repository has git hooks or settings that are not known to be harmless, its state reads `unknown`, worktrees, job commits and `/diff` are refused until `raven trust`, and read-only `git` commands ask. Automatic job commits in an untrusted project skip git hooks and say so.
-- Files and worktrees below `.ravenclaw/` are not written through symbolic links that leave the project.
+- In an untrusted project, RavenClaw's own git calls run no hooks and git gets no network access. If the repository has settings that are not known to be harmless, its state reads `unknown`, worktrees, job commits and `/diff` are refused until `raven trust`, and read-only `git` commands ask. They also ask if it has hooks other than those of Git LFS. With Git LFS in your own git configuration, creating a worktree can still contact the LFS server that the repository names in `.lfsconfig`. Automatic job commits in an untrusted project skip git hooks and say so.
+- Files and worktrees below `.ravenclaw/` are not written through symbolic links that leave the project, and a worktree is created only where nothing exists yet.
 - Names from a project are escaped and shortened in the trust notice, `raven trust` and permission questions.
 - A damaged `permissions.json` is no longer replaced when you choose "always allow"; the rule is refused with a message.
 - The syntax check after a write to a Python file no longer imports modules from the current directory.

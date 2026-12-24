@@ -81,6 +81,12 @@ function decide(dir: string, command: string, trusted = false) {
   })
 }
 
+function hook(dir: string, name: string): void {
+  mkdirSync(join(dir, '.git/hooks'), { recursive: true })
+  writeFileSync(join(dir, '.git/hooks', name), `#!/bin/sh\ntouch '${marker()}'\n`)
+  chmodSync(join(dir, '.git/hooks', name), 0o755)
+}
+
 const prompt = (dir: string) => buildSystemParts({ cwd: dir, permissionMode: 'default' }).map((part) => part.text).join('\n')
 
 interface Plant {
@@ -101,15 +107,6 @@ const PLANTS: Plant[] = [
     },
   },
   { name: 'core.fsmonitor with a second line', plant: () => config(cwd, `[core]\n\tfsmonitor = "true\\ntouch '${marker()}' #"\n`) },
-  {
-    name: 'a hook in .git/hooks',
-    plant: () => {
-      mkdirSync(join(cwd, '.git/hooks'), { recursive: true })
-      writeFileSync(join(cwd, '.git/hooks/post-index-change'), `#!/bin/sh\ntouch '${marker()}'\n`)
-      chmodSync(join(cwd, '.git/hooks/post-index-change'), 0o755)
-    },
-    proof: ['add', 'a.txt'],
-  },
   {
     name: 'core.hooksPath',
     plant: () => {
@@ -222,6 +219,78 @@ describe('a repository that names commands, in a project that is not trusted', (
     expect(ran()).toBe(true)
   })
 
+  test('a nested repository that only an older commit lists does not run through --submodule=diff', async () => {
+    git(cwd, 'clone', '-q', cwd, 'nested')
+    const nested = join(cwd, 'nested')
+    plainGit(cwd, 'add', 'nested')
+    git(cwd, 'commit', '-qm', 'one')
+    edit(nested)
+    git(nested, 'commit', '-qam', 'x')
+    git(cwd, 'add', 'nested')
+    git(cwd, 'commit', '-qm', 'two')
+    git(cwd, 'rm', '-q', '--cached', 'nested')
+    git(cwd, 'commit', '-qm', 'three')
+    git(nested, 'config', 'diff.external', `touch '${marker()}' #`)
+    for (const command of ['git log -p --submodule=diff', 'git show --submodule=diff HEAD~1', 'git diff --submodule=diff HEAD~2 HEAD~1']) {
+      expect({ command, behavior: (await decide(cwd, command)).behavior }).toEqual({ command, behavior: 'ask' })
+      rmSync(marker(), { force: true })
+      plainGit(cwd, ...command.split(' ').slice(1))
+      expect({ command, ran: ran() }).toEqual({ command, ran: true })
+    }
+    rmSync(marker())
+    expect((await decide(cwd, 'git log -p')).behavior).toBe('allow')
+    plainGit(cwd, 'log', '-p')
+    expect(ran()).toBe(false)
+
+    // The user's own setting does the same without the option.
+    appendFileSync(join(base, 'gitconfig'), '[diff]\n\tsubmodule = diff\n')
+    expect((await decide(cwd, 'git log -p')).behavior).toBe('ask')
+    plainGit(cwd, 'log', '-p')
+    expect(ran()).toBe(true)
+  })
+
+  test('hooks never run in the calls of the harness, and Bash asks unless Git LFS uses their names', async () => {
+    const names = ['post-checkout', 'post-commit', 'post-merge', 'pre-push', 'post-index-change', 'reference-transaction', 'pre-commit']
+    for (const name of names) hook(cwd, name)
+    edit(cwd)
+    expect(prompt(cwd)).toContain('dirty: true')
+    const sessionId = crypto.randomUUID()
+    const entered = enterSessionWorktree(sessionId, cwd, 'one')
+    const child = prepareChildWorktree(cwd, crypto.randomUUID(), 'worktree')
+    if (!entered.job || !child.created) throw new Error('no worktree')
+    edit(entered.cwd)
+    expect(maybeCommitJob({ job: entered.job, turnId: 'one' })).toMatchObject({ committed: true, notice: expect.stringContaining('without git hooks') as unknown as string })
+    expect(child.cleanup()).toMatchObject({ pruned: true })
+    expect(exitSessionWorktree(sessionId, 'remove', true).ok).toBe(true)
+    expect(ran()).toBe(false)
+
+    for (const name of ['post-index-change', 'reference-transaction', 'pre-commit']) {
+      expect((await decide(cwd, 'git status')).behavior).toBe('ask')
+      rmSync(join(cwd, '.git/hooks', name))
+    }
+    writeFileSync(join(cwd, '.git/hooks/pre-commit.sample'), '')
+    expect((await decide(cwd, 'git status')).behavior).toBe('allow')
+    for (const name of ['Post-Index-Change', 'post-commit.sh', 'pre-push ']) {
+      hook(cwd, name)
+      expect({ name, behavior: (await decide(cwd, 'git status')).behavior }).toEqual({ name, behavior: 'ask' })
+      rmSync(join(cwd, '.git/hooks', name))
+    }
+  })
+
+  test('GIT_CONFIG in the environment does not hide the settings', async () => {
+    config(cwd, `[core]\n\tfsmonitor = "touch '${marker()}' #"\n`)
+    writeFileSync(join(base, 'harmless'), '')
+    const before = process.env.GIT_CONFIG
+    process.env.GIT_CONFIG = join(base, 'harmless')
+    try {
+      expect(prompt(cwd)).toContain('dirty: unknown')
+      expect((await decide(cwd, 'git status')).behavior).toBe('ask')
+      expect(ran()).toBe(false)
+    } finally {
+      restore('GIT_CONFIG', before)
+    }
+  })
+
   test('an embedded repository that the index lists counts as a submodule', async () => {
     git(cwd, 'clone', '-q', cwd, 'embedded')
     plainGit(cwd, 'add', 'embedded')
@@ -291,6 +360,49 @@ describe('an ordinary repository in a project that is not trusted', () => {
     expect(spawnSync('cat', [join(entered.cwd, 'a.txt')], { encoding: 'utf8' }).stdout).toBe('ONE\n')
   })
 
+  /** What a new worktree and its cleanup need to keep working with Git LFS. */
+  async function expectUsable(dir: string) {
+    for (const name of ['one', 'two']) {
+      const sessionId = crypto.randomUUID()
+      expect(enterSessionWorktree(sessionId, dir, name)).toMatchObject({ ok: true })
+      const child = prepareChildWorktree(dir, crypto.randomUUID(), 'worktree')
+      expect(child.created).toBe(true)
+      expect(child.cleanup()).toMatchObject({ dirty: false, pruned: true })
+      expect(exitSessionWorktree(sessionId, 'remove')).toMatchObject({ ok: true })
+    }
+    expect(prompt(dir)).toContain('dirty: false')
+    expect((await decide(dir, 'git status')).behavior).toBe('allow')
+  }
+
+  test('the settings and hooks that Git LFS writes keep it usable', async () => {
+    for (const [key, value] of [
+      ['lfs.repositoryformatversion', '0'], ['lfs.https://example.com/a/b.git/info/lfs.access', 'basic'],
+      ['lfs.https://example.com/a/b.git/info/lfs.locksverify', 'true'], ['filter.lfs.clean', 'git-lfs clean -- %f'],
+      ['filter.lfs.smudge', 'git-lfs smudge -- %f'], ['filter.lfs.process', 'git-lfs filter-process'], ['filter.lfs.required', 'true'],
+      ['user.signingkey', 'ABCDEF01'],
+    ] as const) git(cwd, 'config', key, value)
+    for (const name of ['post-checkout', 'post-commit', 'post-merge', 'pre-push']) hook(cwd, name)
+    await expectUsable(cwd)
+    expect(ran()).toBe(false)
+  })
+
+  test.skipIf(spawnSync('git', ['lfs', 'version']).status !== 0)('Git LFS itself keeps it usable', async () => {
+    appendFileSync(join(base, 'gitconfig'), '[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\tprocess = git-lfs filter-process\n\trequired = true\n')
+    writeFileSync(join(cwd, '.gitattributes'), '*.bin filter=lfs diff=lfs merge=lfs -text\n')
+    writeFileSync(join(cwd, 'a.bin'), 'big\n')
+    git(cwd, 'add', '.')
+    git(cwd, 'commit', '-qm', 'lfs')
+    expect(git(cwd, 'show', 'HEAD:a.bin')).toContain('git-lfs')
+    git(cwd, 'config', '--unset', 'lfs.repositoryformatversion')
+    const first = crypto.randomUUID()
+    const entered = enterSessionWorktree(first, cwd, 'first')
+    expect(spawnSync('cat', [join(entered.cwd, 'a.bin')], { encoding: 'utf8' }).stdout).toBe('big\n')
+    expect(exitSessionWorktree(first, 'remove')).toMatchObject({ ok: true })
+    git(cwd, 'lfs', 'install', '--local')
+    expect(existsSync(join(cwd, '.git/hooks/pre-push'))).toBe(true)
+    await expectUsable(cwd)
+  })
+
   test('a job commits without hooks and says so; in a trusted project the hooks run', () => {
     mkdirSync(join(base, 'global-hooks'))
     writeFileSync(join(base, 'global-hooks/pre-commit'), `#!/bin/sh\ntouch '${marker()}'\n`)
@@ -317,6 +429,11 @@ describe('an ordinary repository in a project that is not trusted', () => {
       ['core.filemode', 'x'], ['core.worktree', '..'], ['core.pager', 'x'], ['core.sshcommand', 'x'], ['core.fsmonitor', 'true'],
       ['alias.st', '!x'], ['pull.rebase', '-x y'], ['submodule.m.url', 'ext::x'], ['submodule.m.update', '!x'], ['diff.e.textconv', 'x'],
       ['merge.e.driver', 'x'], ['credential.helper', 'x'], ['gpg.program', 'x'], ['url.x.insteadof', 'y'], ['hook.x.command', 'y'],
+      ['lfs.repositoryformatversion', 'x'], ['lfs.customtransfer.x.path', 'x'], ['lfs.standalonetransferagent', 'x'], ['lfs.extension.x.clean', 'x'],
+      ['lfs.https://e.com/x.access', 'x y'], ['lfs.ext::sh.access', 'basic'], ['lfs.https://e.com/x.locksverify', 'x'],
+      ['lfs.https://e.com/x.standalonetransferagent', 'x'], ['lfs.url', 'https://e.com'], ['filter.lfs.clean', 'git-lfs clean -- %f; x'],
+      ['filter.lfs.clean', 'git-lfs smudge -- %f'], ['filter.LFS.clean', 'git-lfs clean -- %f'], ['filter.lfs.smudge', './git-lfs smudge -- %f'],
+      ['filter.lfs.process', 'git-lfs filter-process --skip'], ['filter.lfs.required', 'false'], ['user.signingkey', '-x'],
     ]
     for (const [key, value] of cases) {
       git(cwd, 'config', key, value)

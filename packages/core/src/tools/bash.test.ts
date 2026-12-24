@@ -372,6 +372,17 @@ describe('isReadOnlyBashCommand', () => {
     'git diff --text --output-indicator-new=+',
     'git show HEAD:src/a.ts',
     'git show stash@{0}',
+    'git log -p -n 5 --author=x --since="2 weeks ago" --format="%h %s" --graph --all -- src',
+    'git log -5 --name-status --no-merges --follow src/a.ts',
+    'git log -L1,5:src/a.ts',
+    'git log -U3 -M90% -Gfoo -i',
+    'git show --stat --format=%B -s HEAD',
+    'git diff --cached --name-only -z',
+    'git diff --staged -w --word-diff=color --diff-filter=AM',
+    'git status -sb',
+    'git status --porcelain=v2 --untracked-files=all --ignored',
+    'git rev-parse --abbrev-ref HEAD',
+    'git rev-parse --short=8 --verify HEAD',
     'git branch',
     'git branch -a',
     'git branch -vv',
@@ -417,6 +428,18 @@ describe('isReadOnlyBashCommand', () => {
     ].map((flag) => `git branch ${flag}`),
     'git branch --set-upstream-to=origin/main',
     'git branch --set-up=origin/main',
+    // git options that are not known to be harmless, abbreviations included
+    ...['diff A B', 'log -p', 'show'].flatMap((sub) =>
+      ['--submodule=diff', '--submodule', '--submod=diff', '--sub=diff', '--unknown-option', '--stdin', '--help', '-h', '-pOa', '-pk', '--stats']
+        .map((flag) => `git ${sub} ${flag}`)),
+    'git log -- --submodule=diff',
+    'git log --show-signature',
+    'git log --format=%G?',
+    'git branch --format="%(signature)"',
+    'git status --help',
+    'git status --unknown-option',
+    'git rev-parse --show-superproject-working-tree',
+    'git rev-parse --parseopt',
     // git output that writes files, runs helpers or leaves the repository
     ...['diff', 'log', 'show'].flatMap((sub) =>
       ['--output=a.ts', '--output a.ts', '--outpu=a.ts', '--ext-diff', '--ext', '--textconv', '--textc', '--no-index a b', '--no-ind a b']

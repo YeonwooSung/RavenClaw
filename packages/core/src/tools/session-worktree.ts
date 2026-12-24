@@ -3,7 +3,7 @@ import { join, resolve, sep } from 'node:path'
 import { ravenclawHome } from '../home'
 import type { SessionJob } from '../types'
 import { gitRefusal, runGit } from '../git-guard'
-import { makeProjectDir } from '../project-state'
+import { assertNewProjectPath, makeProjectDir } from '../project-state'
 import type { ProjectTrust } from '../trust'
 
 export interface SessionWorktree {
@@ -90,6 +90,11 @@ export function enterSessionWorktree(
   const baseBranch =
     runGit(toplevel, ['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim() || 'HEAD'
   const shadow = shadowBranchName(sessionId, name)
+  try {
+    assertNewProjectPath(parentCwd, join('.ravenclaw', 'worktrees', slug))
+  } catch (error) {
+    return { ok: false, cwd: parentCwd, error: errorMessage(error) }
+  }
   const added = runGit(toplevel, [...WORKTREE_ADD, '-b', shadow, worktreePath, baseSha], { trust })
   if (!added.ok) {
     const detail = added.stderr.trim() || added.stdout.trim() || 'git worktree add failed'
