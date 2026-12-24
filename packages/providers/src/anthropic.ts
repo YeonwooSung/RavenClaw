@@ -18,6 +18,7 @@ import {
   throwForHttpError,
   tryParseJson,
 } from './errors'
+import { PendingToolCalls, type PendingToolCall } from './tool-calls'
 
 const DEFAULT_BASE_URL = 'https://api.anthropic.com'
 const ANTHROPIC_VERSION = '2023-06-01'
@@ -83,7 +84,8 @@ export class AnthropicMessagesProvider implements Provider {
     let stopped = false
     let usageYielded = false
     const usage: TokenUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-    const blocks = new Map<number, BlockState>()
+    const calls = new PendingToolCalls()
+    const blocks = new Map<number, PendingToolCall>()
 
     const flushUsage = (): ProviderChunk | undefined => {
       if (usageYielded) return undefined
@@ -124,20 +126,16 @@ export class AnthropicMessagesProvider implements Provider {
         if (type === 'content_block_start') {
           const index = body.index ?? 0
           const block = asRecord(body.content_block)
-          const state: BlockState = {
-            type: typeof block?.type === 'string' ? block.type : 'text',
-            id: typeof block?.id === 'string' ? block.id : '',
-            name: typeof block?.name === 'string' ? block.name : '',
-            json: '',
-            emitted: false,
+          if (block?.type !== 'tool_use') {
+            blocks.delete(index)
+            continue
           }
-          if (state.type === 'tool_use' && block && 'input' in block && block.input !== undefined) {
-            const seeded = block.input
-            if (seeded && typeof seeded === 'object' && !Array.isArray(seeded) && Object.keys(seeded).length > 0) {
-              state.json = JSON.stringify(seeded)
-            }
-          }
-          blocks.set(index, state)
+          const call = calls.add()
+          if (typeof block.id === 'string') call.id = block.id
+          if (typeof block.name === 'string') call.name = block.name
+          const seeded = asRecord(block.input)
+          if (seeded && Object.keys(seeded).length > 0) call.append(JSON.stringify(seeded))
+          blocks.set(index, call)
           continue
         }
 
@@ -154,22 +152,16 @@ export class AnthropicMessagesProvider implements Provider {
           ) {
             yield { type: 'thinking_delta', text: delta.thinking }
           } else if (deltaType === 'input_json_delta' && typeof delta?.partial_json === 'string') {
-            const state = blocks.get(index)
-            if (state) {
-              state.json += delta.partial_json
-              const call = completeTool(state)
-              if (call) yield call
-            }
+            blocks.get(index)?.append(delta.partial_json)
+            yield* calls.ready()
           }
           continue
         }
 
         if (type === 'content_block_stop') {
-          const state = blocks.get(body.index ?? 0)
-          if (state) {
-            const call = completeTool(state)
-            if (call) yield call
-          }
+          const call = blocks.get(body.index ?? 0)
+          if (call) call.ended = true
+          yield* calls.ready()
           continue
         }
 
@@ -181,6 +173,7 @@ export class AnthropicMessagesProvider implements Provider {
         }
 
         if (type === 'message_stop') {
+          yield* calls.finish(stopReason)
           const usageChunk = flushUsage()
           if (usageChunk) yield usageChunk
           if (!stopped) {
@@ -196,6 +189,7 @@ export class AnthropicMessagesProvider implements Provider {
       throw streamDroppedError(bytes)
     }
 
+    yield* calls.finish(stopReason)
     const usageChunk = flushUsage()
     if (usageChunk) yield usageChunk
     if (!stopped) yield { type: 'stop', reason: stopReason }
@@ -210,14 +204,6 @@ interface AnthropicEvent {
   message?: unknown
   content_block?: unknown
   error?: unknown
-}
-
-interface BlockState {
-  type: string
-  id: string
-  name: string
-  json: string
-  emitted: boolean
 }
 
 function abortLike(): DOMException {
@@ -377,15 +363,6 @@ function toAnthropicTool(tool: { name: string; description: string; inputSchema:
     description: tool.description,
     input_schema: tool.inputSchema,
   }
-}
-
-function completeTool(state: BlockState): Extract<ProviderChunk, { type: 'tool_call' }> | undefined {
-  if (state.type !== 'tool_use' || state.emitted || state.id === '' || state.name === '') return undefined
-  if (state.json === '') return undefined
-  const parsed = tryParseJson(state.json)
-  if (!parsed.ok) return undefined
-  state.emitted = true
-  return { type: 'tool_call', id: state.id, name: state.name, input: parsed.value }
 }
 
 function applyUsage(target: TokenUsage, raw: Record<string, unknown> | undefined): void {

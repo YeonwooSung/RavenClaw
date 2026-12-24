@@ -1,20 +1,20 @@
-import type { Tool } from '../types'
+import type { PendingToolCall, Tool } from '../types'
 
 const DEFAULT_PARALLEL_CAP = 8
 const FILE_TOOLS = new Set(['Read', 'Grep', 'Glob', 'Edit', 'Write'])
 const MUTATING_FILE_TOOLS = new Set(['Edit', 'Write'])
 
 export function partitionToolCalls(
-  calls: Array<{ id: string; name: string; input: unknown }>,
+  calls: PendingToolCall[],
   tools: Tool[],
   opts?: { cap?: number },
-): Array<Array<{ id: string; name: string; input: unknown }>> {
+): PendingToolCall[][] {
   const cap = opts?.cap ?? DEFAULT_PARALLEL_CAP
   const byName = new Map<string, Tool>()
   for (const tool of tools) byName.set(tool.name, tool)
 
   type Prepared = {
-    call: { id: string; name: string; input: unknown }
+    call: PendingToolCall
     serial: boolean
     mutating: boolean
     value: unknown
@@ -43,7 +43,7 @@ export function partitionToolCalls(
     }
   })
 
-  const batches: Array<Array<{ id: string; name: string; input: unknown }>> = []
+  const batches: PendingToolCall[][] = []
   let current: Prepared[] = []
 
   function flush(): void {

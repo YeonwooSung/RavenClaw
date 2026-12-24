@@ -29,11 +29,25 @@ export interface ProviderRequest {
   maxTokens: number
 }
 
+/** Set on a finished call whose arguments are not a JSON object. The call must not run. */
+export interface ToolCallParseError {
+  message: string
+  /** The argument text as the model wrote it, at any length. */
+  raw: string
+}
+
+export interface PendingToolCall {
+  id: string
+  name: string
+  input: unknown
+  parseError?: ToolCallParseError
+}
+
 export type ProviderChunk =
   | { type: 'text_delta'; text: string }
   | { type: 'thinking_delta'; text: string }
   | OpenAIReasoningBlock
-  | { type: 'tool_call'; id: string; name: string; input: unknown }
+  | { type: 'tool_call'; id: string; name: string; input: unknown; parseError?: ToolCallParseError }
   | { type: 'usage'; usage: TokenUsage }
   | { type: 'stop'; reason: string | null }
 

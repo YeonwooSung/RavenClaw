@@ -221,14 +221,14 @@ export async function* streamModel(
             state.pendingOpenAIReasoning ??= []
             state.pendingOpenAIReasoning.push(chunk)
             break
-          case 'tool_call':
-            state.pendingToolCalls.push({
-              id: chunk.id,
-              name: chunk.name,
-              input: chunk.input,
-            })
-            yield { type: 'tool_call', id: chunk.id, name: chunk.name, input: chunk.input }
+          case 'tool_call': {
+            const { id, name, parseError } = chunk
+            // The call is stored and sent back to the provider, which takes only an object here.
+            const input = parseError ? {} : chunk.input
+            state.pendingToolCalls.push({ id, name, input, ...(parseError ? { parseError } : {}) })
+            yield { type: 'tool_call', id, name, input }
             break
+          }
           case 'usage':
             state.pendingUsage = chunk.usage
             state.turn.usage = addUsage(state.turn.usage, chunk.usage)

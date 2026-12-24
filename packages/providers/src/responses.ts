@@ -18,6 +18,7 @@ import {
   throwForHttpError,
   tryParseJson,
 } from './errors'
+import { PendingToolCalls, type PendingToolCall } from './tool-calls'
 
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1'
 const DEFAULT_MODEL = defaultModelId('openai')
@@ -109,7 +110,8 @@ export class OpenAIResponsesProvider implements Provider {
     let stopReason: string | null = null
     let stopped = false
     let usageYielded = false
-    const pending = new Map<string, PendingFunctionCall>()
+    const calls = new PendingToolCalls()
+    const pending = new Map<string, PendingToolCall>()
 
     try {
       for await (const event of iterateSse(response.body, (n) => {
@@ -118,6 +120,7 @@ export class OpenAIResponsesProvider implements Provider {
         if (signal.aborted) throw abortLike()
         if (event.data === '[DONE]') {
           if (plan) throw streamDroppedError(bytes)
+          yield* calls.finish(stopReason)
           if (!stopped) {
             stopped = true
             yield { type: 'stop', reason: stopReason }
@@ -158,9 +161,9 @@ export class OpenAIResponsesProvider implements Provider {
             yield { type: 'openai_reasoning', id: item.id, encryptedContent: item.encrypted_content }
           }
           if (item && item.type === 'function_call') {
-            const call = upsertFunctionCall(pending, item, body.item_id)
-            const complete = completeFunctionCall(call)
-            if (complete) yield complete
+            const call = upsertFunctionCall(calls, pending, item, body.item_id)
+            if (type === 'response.output_item.done') call.ended = true
+            yield* calls.ready()
           }
           continue
         }
@@ -168,9 +171,8 @@ export class OpenAIResponsesProvider implements Provider {
         if (type === 'response.function_call_arguments.delta') {
           const call = pendingByItem(pending, body.item_id)
           if (call && typeof body.delta === 'string') {
-            call.arguments += body.delta
-            const complete = completeFunctionCall(call)
-            if (complete) yield complete
+            call.append(body.delta)
+            yield* calls.ready()
           }
           continue
         }
@@ -178,9 +180,9 @@ export class OpenAIResponsesProvider implements Provider {
         if (type === 'response.function_call_arguments.done') {
           const call = pendingByItem(pending, body.item_id)
           if (call) {
-            if (typeof body.arguments === 'string') call.arguments = body.arguments
-            const complete = completeFunctionCall(call)
-            if (complete) yield complete
+            if (typeof body.arguments === 'string') call.replace(body.arguments)
+            call.ended = true
+            yield* calls.ready()
           }
           continue
         }
@@ -193,6 +195,8 @@ export class OpenAIResponsesProvider implements Provider {
           if (typeof resp?.status === 'string') stopReason = resp.status
           else if (type === 'response.incomplete') stopReason = 'incomplete'
           else stopReason = 'completed'
+          // The output limit is reported here, after the call itself was marked done.
+          yield* calls.finish(stopReason)
           const usage = mapResponsesUsage(asRecord(resp?.usage) ?? asRecord(body.usage))
           if (usage && !usageYielded) {
             usageYielded = true
@@ -212,6 +216,7 @@ export class OpenAIResponsesProvider implements Provider {
     }
 
     if (plan) throw streamDroppedError(bytes)
+    yield* calls.finish(stopReason)
     if (!stopped) yield { type: 'stop', reason: stopReason }
   }
 }
@@ -251,14 +256,6 @@ interface ResponsesEvent {
   error?: unknown
   response?: unknown
   usage?: unknown
-}
-
-interface PendingFunctionCall {
-  itemId: string
-  id: string
-  name: string
-  arguments: string
-  emitted: boolean
 }
 
 function abortLike(): DOMException {
@@ -383,43 +380,34 @@ function pendingKey(itemId: unknown, fallback: string): string {
 }
 
 function upsertFunctionCall(
-  pending: Map<string, PendingFunctionCall>,
+  calls: PendingToolCalls,
+  pending: Map<string, PendingToolCall>,
   item: Record<string, unknown>,
   eventItemId: unknown,
-): PendingFunctionCall {
+): PendingToolCall {
   const itemId = pendingKey(
     typeof item.id === 'string' ? item.id : eventItemId,
     typeof item.call_id === 'string' ? item.call_id : `fn_${pending.size}`,
   )
   let slot = pending.get(itemId)
   if (!slot) {
-    slot = { itemId, id: '', name: '', arguments: '', emitted: false }
+    slot = calls.add()
     pending.set(itemId, slot)
   }
   if (typeof item.call_id === 'string' && item.call_id.length > 0) slot.id = item.call_id
   else if (typeof item.id === 'string' && item.id.length > 0 && slot.id === '') slot.id = item.id
   if (typeof item.name === 'string' && item.name.length > 0) slot.name = item.name
-  if (typeof item.arguments === 'string' && item.arguments.length > 0) slot.arguments = item.arguments
+  if (typeof item.arguments === 'string') slot.replace(item.arguments)
   return slot
 }
 
 function pendingByItem(
-  pending: Map<string, PendingFunctionCall>,
+  pending: Map<string, PendingToolCall>,
   itemId: unknown,
-): PendingFunctionCall | undefined {
+): PendingToolCall | undefined {
   if (typeof itemId === 'string' && pending.has(itemId)) return pending.get(itemId)
   if (pending.size === 1) return pending.values().next().value
   return undefined
-}
-
-function completeFunctionCall(
-  state: PendingFunctionCall,
-): Extract<ProviderChunk, { type: 'tool_call' }> | undefined {
-  if (state.emitted || state.id === '' || state.name === '' || state.arguments === '') return undefined
-  const parsed = tryParseJson(state.arguments)
-  if (!parsed.ok) return undefined
-  state.emitted = true
-  return { type: 'tool_call', id: state.id, name: state.name, input: parsed.value }
 }
 
 function mapResponsesUsage(raw: Record<string, unknown> | undefined): TokenUsage | undefined {

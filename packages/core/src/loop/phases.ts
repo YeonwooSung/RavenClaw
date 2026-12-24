@@ -8,6 +8,7 @@ import type {
   ContentBlock,
   Message,
   OpenAIReasoningBlock,
+  PendingToolCall,
   QueryLoopOptions,
   RoundEnd,
   StreamEvent,
@@ -40,6 +41,7 @@ import { filterToolsForTurn } from '../tools/skill'
 import { appendDeferredMcpTools } from '../mcp/tools'
 import { estimateTokens, shouldEnterGrace } from './budget'
 import {
+  badArgumentsText,
   denyText,
   executeFailedText,
   IGNORED_TEXT,
@@ -60,7 +62,7 @@ export interface LoopState extends QueryLoopOptions {
   pendingText: string
   pendingThinking: string
   pendingOpenAIReasoning?: OpenAIReasoningBlock[]
-  pendingToolCalls: Array<{ id: string; name: string; input: unknown }>
+  pendingToolCalls: PendingToolCall[]
   pendingUsage: TokenUsage
   streamAborted: boolean
   assistantMessage: Extract<Message, { role: 'assistant' }> | null
@@ -903,7 +905,7 @@ function createLiveEvents(): {
 
 async function executeOneCall(
   state: LoopState,
-  call: { id: string; name: string; input: unknown },
+  call: PendingToolCall,
   box: { rules: PermissionRuleSet },
   serializedAsk: SerializedAsk,
   signal: AbortSignal,
@@ -916,6 +918,18 @@ async function executeOneCall(
   const events: StreamEvent[] = []
   if (signal.aborted) {
     return { messages: pairMissing([call.id], 'aborted'), events, abortRest: true }
+  }
+
+  if (call.parseError) {
+    const content = badArgumentsText(call.parseError)
+    events.push({ type: 'tool_result', id: call.id, result: { toolUseId: call.id, ok: false, content } })
+    state.research?.toolResult({
+      round: state.turn.round,
+      tool: state.tools.some((entry) => entry.name === call.name) ? call.name : '(unresolved)',
+      outcome: 'execution_error',
+      executed: false,
+    })
+    return { messages: [makeToolMessage(call.id, false, content)], events, abortRest: false }
   }
 
   const resolved = resolveCallTool(state, call)

@@ -1,4 +1,4 @@
-import type { Message } from '../types'
+import type { Message, ToolCallParseError } from '../types'
 
 export const INCOMPLETE_TEXT =
   'incomplete: the process ended before this tool result was saved. The tool was not re-run.'
@@ -109,6 +109,25 @@ export function resolveToolAlias(
 
 export function parseFailedText(message: string): string {
   return `parse_failed: ${message}`
+}
+
+const SAMPLE_CHARS = 200
+
+/** Keeps the start and the end of long text. */
+function clipMiddle(text: string): string {
+  if (text.length <= SAMPLE_CHARS) return text
+  const half = SAMPLE_CHARS / 2
+  // Do not cut a surrogate pair: some providers reject the lone half.
+  const start = text.slice(0, half).replace(/[\uD800-\uDBFF]$/, '')
+  const end = text.slice(-half).replace(/^[\uDC00-\uDFFF]/, '')
+  return `${start} ... ${end}`
+}
+
+export function badArgumentsText(error: ToolCallParseError): string {
+  return parseFailedText(
+    `${clipMiddle(error.message)}\nThe tool did not run. Call it again with a JSON object.\n` +
+      `Received ${error.raw.length} characters: ${clipMiddle(error.raw)}`,
+  )
 }
 
 export function executeFailedText(message: string): string {

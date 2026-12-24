@@ -198,6 +198,7 @@ function toProviderRequest(
 }
 
 function toolCallFromChunk(chunk: Extract<ProviderChunk, { type: 'tool_call' }>) {
+  if (chunk.parseError) throw new Error(`tool input was not a JSON object: ${chunk.parseError.message}`)
   if (!isJsonObject(chunk.input)) throw new Error('tool input was not a JSON object')
   return { id: chunk.id, name: chunk.name, arguments: chunk.input }
 }

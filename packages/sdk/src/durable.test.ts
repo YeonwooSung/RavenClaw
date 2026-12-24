@@ -246,6 +246,22 @@ describe('createDurableSession', () => {
     }
   })
 
+  test('a tool call with malformed arguments fails the model call and does not run', async () => {
+    const model = provider(async function* () {
+      yield {
+        type: 'tool_call',
+        id: 't',
+        name: 'Read',
+        input: {},
+        parseError: { message: 'arguments are not valid JSON', raw: '{"path' },
+      } satisfies ProviderChunk
+      yield { type: 'stop', reason: 'tool' } satisfies ProviderChunk
+    })
+    await expect(
+      collectProviderStream(model, 'm', [{ role: 'user', content: 'hi' }], [], new AbortController().signal),
+    ).rejects.toThrow('tool input was not a JSON object: arguments are not valid JSON')
+  })
+
   async function runRealBash(opts: {
     dir: string
     command: string

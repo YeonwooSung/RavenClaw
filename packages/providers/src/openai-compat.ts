@@ -18,6 +18,7 @@ import {
   throwForHttpError,
   tryParseJson,
 } from './errors'
+import { PendingToolCalls, type PendingToolCall } from './tool-calls'
 
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1'
 
@@ -79,7 +80,8 @@ export class OpenAICompatProvider implements Provider {
     let bytes = 0
     let stopReason: string | null = null
     let stopped = false
-    const pending = new Map<number, PendingToolCall>()
+    const calls = new PendingToolCalls()
+    const slots: ToolSlots = { byIndex: new Map(), byId: new Map(), last: undefined }
 
     try {
       for await (const event of iterateSse(response.body, (n) => {
@@ -87,6 +89,7 @@ export class OpenAICompatProvider implements Provider {
       })) {
         if (signal.aborted) throw abortLike()
         if (event.data === '[DONE]') {
+          yield* calls.finish(stopReason)
           if (!stopped) {
             stopped = true
             yield { type: 'stop', reason: stopReason }
@@ -108,9 +111,9 @@ export class OpenAICompatProvider implements Provider {
 
         if (delta?.tool_calls) {
           for (const part of delta.tool_calls) {
-            const complete = accumulateOpenAITool(pending, part)
-            if (complete) yield complete
+            accumulateOpenAITool(calls, slots, part)
           }
+          yield* calls.ready()
         }
 
         if (choice?.finish_reason != null && choice.finish_reason !== '') {
@@ -122,6 +125,7 @@ export class OpenAICompatProvider implements Provider {
       throw streamDroppedError(bytes)
     }
 
+    yield* calls.finish(stopReason)
     if (!stopped) yield { type: 'stop', reason: stopReason }
   }
 }
@@ -139,17 +143,16 @@ interface OpenAIStreamChunk {
 }
 
 interface OpenAIToolDelta {
-  index?: number
+  index?: number | null
   id?: string
   type?: string
   function?: { name?: string; arguments?: string }
 }
 
-interface PendingToolCall {
-  id: string
-  name: string
-  arguments: string
-  emitted: boolean
+interface ToolSlots {
+  byIndex: Map<number, PendingToolCall>
+  byId: Map<string, PendingToolCall>
+  last: PendingToolCall | undefined
 }
 
 function orcaAttributionHeaders(id: string, baseUrl: string): Record<string, string> {
@@ -285,24 +288,28 @@ function toOpenAITool(tool: { name: string; description: string; inputSchema: un
   }
 }
 
-function accumulateOpenAITool(
-  pending: Map<number, PendingToolCall>,
-  part: OpenAIToolDelta,
-): Extract<ProviderChunk, { type: 'tool_call' }> | undefined {
-  const index = part.index ?? 0
-  let slot = pending.get(index)
-  if (!slot) {
-    slot = { id: '', name: '', arguments: '', emitted: false }
-    pending.set(index, slot)
+function accumulateOpenAITool(calls: PendingToolCalls, slots: ToolSlots, part: OpenAIToolDelta): void {
+  const { byIndex, byId } = slots
+  let call: PendingToolCall | undefined
+  if (typeof part.index === 'number') call = byIndex.get(part.index)
+  // Some servers send no index. The id tells the calls apart, and a delta without one goes on with the last call.
+  else if (part.id) call = byId.get(part.id)
+  else call = slots.last
+  if (!call) {
+    call = calls.add()
+    // Nothing marks the end of a single call here. The finish reason covers all of them.
+    call.ended = true
+    if (typeof part.index === 'number') byIndex.set(part.index, call)
+    // A server that drops zero values leaves out only index 0.
+    else if (byIndex.size === 0 && byId.size === 0) byIndex.set(0, call)
   }
-  if (part.id) slot.id = part.id
-  if (part.function?.name) slot.name = part.function.name
-  if (part.function?.arguments) slot.arguments += part.function.arguments
-  if (slot.emitted || slot.id === '' || slot.name === '') return undefined
-  const parsed = tryParseJson(slot.arguments)
-  if (!parsed.ok) return undefined
-  slot.emitted = true
-  return { type: 'tool_call', id: slot.id, name: slot.name, input: parsed.value }
+  slots.last = call
+  if (part.id) {
+    call.id = part.id
+    byId.set(part.id, call)
+  }
+  if (part.function?.name) call.name = part.function.name
+  if (part.function?.arguments) call.append(part.function.arguments)
 }
 
 function mapOpenAIUsage(usage: Record<string, unknown>): TokenUsage {

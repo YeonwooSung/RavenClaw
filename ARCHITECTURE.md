@@ -338,6 +338,8 @@ Up to 8 tries, 500ms exponential backoff + 25% jitter. Auth 401/403 is not retry
 
 Yields `text_delta`, `thinking_delta`, `tool_call`, `usage`, `stop`, and status lines (`output truncated; escalating`, `fallback model …`).
 
+**Tool-call arguments** (`packages/providers/src/tool-calls.ts`): adapters emit calls in the order the model wrote them. A call goes out as soon as its arguments are a complete JSON object. Empty or malformed arguments wait for the stop reason. If the provider finished the call, empty arguments become `{}`, and arguments that are not a JSON object become input `{}` plus `parseError` (`message`, `raw`). If the reply was cut off (output limit, content filter, error, or no stop reason), the call is dropped.
+
 ### `normalizeResponse`
 
 Builds the assistant message from pending text / thinking / tool_calls.
@@ -393,7 +395,7 @@ sequenceDiagram
 2. `persistToolCalls`. On failure: in-memory `pairMissing(..., 'persist_failed')`, return `{ reason: 'persist_failed' }`. **The tool is not executed.**
 3. Load permission rules (session + `~/.ravenclaw/permissions.json` + `.ravenclaw/permissions.json`).
 4. `partitionToolCalls` (`packages/core/src/tools/partition.ts`): serial tools alone; concurrency-safe tools in parallel up to 8; mutating file tools on the same path do not share a batch. Parallel batches get a 300s merged abort.
-5. `executeOneCall`: resolve name (including `Task`→`Agent` and other aliases in `TOOL_NAME_ALIASES`), parse (Ajv), `PreToolUse` lifecycle, `decidePermission`, serialized `askUser` (one dialog at a time), stall check, `execute`, `PostToolUse`. `interruptBehavior() === 'block'` (Read, AddDir) ignores cancel during execute.
+5. `executeOneCall`: a call with `parseError` gets a `parse_failed` result with a short sample of the raw arguments, and nothing below runs. Otherwise: resolve name (including `Task`→`Agent` and other aliases in `TOOL_NAME_ALIASES`), parse (Ajv), `PreToolUse` lifecycle, `decidePermission`, serialized `askUser` (one dialog at a time), stall check, `execute`, `PostToolUse`. `interruptBehavior() === 'block'` (Read, AddDir) ignores cancel during execute.
 6. After all batches: `refreshTools()` may append newly ready MCP tools (`appendDeferredMcpTools`) — they stay off the frozen prefix.
 7. If abort: persist results, return `aborted`.
 

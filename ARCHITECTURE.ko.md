@@ -308,6 +308,8 @@ SDK `createRootTools`에 없는 CLI 루트 툴: `NotebookEdit`, `TaskSteer`, `Ad
 
 요청은 user role로 시작하고 끝난다. 기록이 응답 앞에서 잘렸으면 `(earlier conversation omitted)`를 먼저 보낸다. 이어진 user 행은 블록을 모두 유지한 채 한 메시지로 보낸다. 저장하지 않는 memory/learn nudge는 `assembleRequest`가 해당 프롬프트 바로 뒤에 붙이므로(`requestHints`) 이후 요청에서도 자리가 같다. Anthropic 어댑터는 assistant 메시지로 시작하거나 끝나는 요청에 재시도하지 않는 `ProviderError`를 던진다.
 
+툴 호출 인자(`packages/providers/src/tool-calls.ts`): 어댑터는 모델이 쓴 순서대로 호출을 낸다. 인자가 완전한 JSON 객체가 되면 바로 낸다. 비었거나 잘못된 인자는 stop reason을 기다린다. 프로바이더가 호출을 끝냈다면 빈 인자는 `{}`가 되고, JSON 객체가 아닌 인자는 input `{}`와 `parseError`(`message`, `raw`)가 된다. 응답이 잘렸으면(출력 한도, 콘텐츠 필터, 오류, stop reason 없음) 그 호출은 버린다. `parseError`가 있는 호출은 훅, 권한, `execute`를 거치지 않고, 원문 일부를 담은 `parse_failed` 결과를 받는다.
+
 empty-completion ladder (`normalizeResponse`):
 
 | 조건 | 동작 | cap |
