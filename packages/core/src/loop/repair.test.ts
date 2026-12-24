@@ -186,6 +186,18 @@ describe('repairRoleAlternation', () => {
     expect(repairRoleAlternation(built)).toEqual(built)
   })
 
+  test('the inserted rows are newer than the tail, even in the same millisecond', () => {
+    const real = Date.now
+    Date.now = () => 50
+    try {
+      const rows = (createdAt: number) => buildPostCompactMessages('SUMMARY', [user('u', 'x', 40), asstText('a', 'y', createdAt)])
+      expect(rows(50).slice(0, 2).map((row) => row.createdAt)).toEqual([51, 51])
+      expect(rows(45).slice(0, 2).map((row) => row.createdAt)).toEqual([50, 50])
+    } finally {
+      Date.now = real
+    }
+  })
+
   test('empty tail still yields a legal user summary', () => {
     const built = buildPostCompactMessages('SUMMARY', [])
     expect(built).toHaveLength(1)

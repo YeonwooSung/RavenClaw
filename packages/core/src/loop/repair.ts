@@ -208,11 +208,14 @@ export function selectProtectedTail(messages: Message[], n: number): Message[] {
 }
 
 export function buildPostCompactMessages(summary: string, tail: Message[]): Message[] {
+  const now = Date.now()
+  // Newer than the tail, since that is how a later turn sees that usage in the tail is from before the compaction.
+  const createdAt = tail.some((msg) => msg.createdAt === now) ? now + 1 : now
   const userSummary: Extract<Message, { role: 'user' }> = {
     id: crypto.randomUUID(),
     role: 'user',
     blocks: [{ type: 'text', text: summary }],
-    createdAt: Date.now(),
+    createdAt,
   }
   if (tail.length === 0) return [userSummary]
   if (tail[0]?.role === 'user') {
@@ -220,7 +223,7 @@ export function buildPostCompactMessages(summary: string, tail: Message[]): Mess
       id: crypto.randomUUID(),
       role: 'assistant',
       blocks: [{ type: 'text', text: ASSISTANT_STUB_TEXT }],
-      createdAt: Date.now(),
+      createdAt,
     }
     return [userSummary, stub, ...tail]
   }
