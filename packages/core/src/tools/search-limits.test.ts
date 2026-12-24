@@ -14,6 +14,7 @@ import { dirname, join } from 'node:path'
 import type { ToolContext, Turn } from '../types'
 import { createGlobTool } from './glob'
 import { createGrepTool } from './grep'
+import { compileFileFilter } from './sandbox-search'
 import { createDockerTerminalBackend, type TerminalBackend } from './terminal-backend'
 
 const tempDirs: string[] = []
@@ -470,6 +471,9 @@ const FILTER_CASES: Array<[string, string[]]> = [
   ['top.[!j]s', ['top.ts']],
   ['top[].]ts', ['top.ts']],
   ['top[[:.]ts', ['top.ts']],
+  // ripgrep 15 accepts nested braces; 14 rejects them itself.
+  ['*.{ts,{js,tsx}}', FILTER_TREE.toSorted()],
+  ['{src/{deep/**,a.ts},top.*}', ['src/a.ts', 'src/deep/b.tsx', 'top.js', 'top.ts']],
 ]
 
 const hitFiles = (out: string) =>
@@ -495,8 +499,6 @@ describe.each([
   })
 
   test.each([
-    '{src/{deep/**,a.ts},top.*}',
-    '{a,{b,c}}.ts',
     '{a',
     '[a',
     '[z-a]',
@@ -553,6 +555,24 @@ for a in "$@"; do [ "$prev" = '--glob' ] && echo "./glob:1:$a"; prev=$a; done`
     expect(got[0]).toBe('pkg/src/a.ts:1:pkg')
     expect(got[1]).toBe('pkg/glob:1:src/*.ts')
     expect(got[2]).toBe('pkg/glob:1:!node_modules')
+  })
+})
+
+describe('Grep glob filter', () => {
+  test('a run of stars does not backtrack for seconds', () => {
+    const started = Date.now()
+    expect(compileFileFilter('*******b').matches('a'.repeat(100))).toBe(false)
+    expect(Date.now() - started).toBeLessThan(1_000)
+  }, 60_000)
+
+  test.each([
+    ['local', () => createGrepTool()],
+    ['docker', () => createGrepTool(scriptDocker())],
+  ])('%s: rg gets a nested glob and its verdict is reported', async (_name, make) => {
+    const root = tempDir()
+    fakeRipgrep(`echo 'rg: nested alternate groups are not allowed' >&2\nexit 2`)
+    const out = await make().execute({ pattern: 'x', glob: '{a,{b,c}}' }, makeCtx(root))
+    expect(out).toBe('Grep failed: rg: nested alternate groups are not allowed')
   })
 })
 

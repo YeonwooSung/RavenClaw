@@ -83,10 +83,13 @@ type GlobToken =
   | { kind: 'class'; negated: boolean; ranges: Array<[string, string]> }
   | { kind: 'alternates'; branches: GlobToken[][] }
 
-/** Follows the parser of ripgrep's globset crate, including how it reads `**` next to braces. */
+/**
+ * Follows the parser of ripgrep's globset crate, including how it reads `**` next to braces.
+ * Compared with ripgrep 14.1.1; nested braces, which 15.0.0 added, are accepted here too.
+ */
 function parseGlob(pattern: string): GlobToken[] {
   const top: GlobToken[] = []
-  let branches: GlobToken[][] | undefined
+  const open: GlobToken[][][] = []
   let current = top
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern.charAt(i)
@@ -98,20 +101,19 @@ function parseGlob(pattern: string): GlobToken[] {
     } else if (ch === '[') {
       i = parseClass(pattern, i, current)
     } else if (ch === '{') {
-      if (branches !== undefined) throw new Error('nested alternate groups')
       current = []
-      branches = [current]
+      open.push([current])
     } else if (ch === '}') {
+      const branches = open.pop()
       if (branches === undefined) {
         current.push({ kind: 'empty' })
         continue
       }
-      top.push({ kind: 'alternates', branches })
-      branches = undefined
-      current = top
-    } else if (ch === ',' && branches !== undefined) {
+      current = open.at(-1)?.at(-1) ?? top
+      current.push({ kind: 'alternates', branches })
+    } else if (ch === ',' && open.length > 0) {
       current = []
-      branches.push(current)
+      open.at(-1)?.push(current)
     } else if (ch !== '*') {
       current.push({ kind: 'literal', char: ch })
     } else if (pattern[i + 1] !== '*') {
@@ -119,7 +121,7 @@ function parseGlob(pattern: string): GlobToken[] {
     } else {
       const prev = pattern[i - 1]
       const next = pattern[i + 2]
-      const inBrace = branches !== undefined
+      const inBrace = open.length > 0
       const stars = () => current.push({ kind: 'star' }, { kind: 'star' })
       i++
       if (current.length === 0) {
@@ -144,7 +146,7 @@ function parseGlob(pattern: string): GlobToken[] {
       current.push({ kind })
     }
   }
-  if (branches !== undefined) throw new Error('unclosed alternate group')
+  if (open.length > 0) throw new Error('unclosed alternate group')
   return top
 }
 
@@ -180,7 +182,11 @@ function parseClass(pattern: string, open: number, out: GlobToken[]): number {
 }
 
 function renderTokens(tokens: GlobToken[], flavor: RegexFlavor): string {
-  return tokens.map((token) => renderToken(token, flavor)).join('')
+  // A run of stars is one star; rendered one by one they backtrack exponentially.
+  return tokens
+    .filter((token, i) => token.kind !== 'star' || tokens[i - 1]?.kind !== 'star')
+    .map((token) => renderToken(token, flavor))
+    .join('')
 }
 
 function renderToken(token: GlobToken, flavor: RegexFlavor): string {
