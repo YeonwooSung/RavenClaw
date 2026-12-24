@@ -369,7 +369,7 @@ The root session can call:
 | `EnterPlanMode` `ExitPlanMode` | Plan file `.ravenclaw/plan.md` |
 | `ListMcpResources` `ReadMcpResource` | When MCP is configured |
 
-`safetyCheck` denies writes under `.git/`, credential-like names, and shell rc for `Edit` / `Write` / `ApplyPatch`. Hard-deny: `~/.ssh/id_*`, `$RAVENCLAW_HOME/state.db`, `/etc/shadow`. `.env` writes still ask. Writes to `.ravenclaw/permissions.json`, `hooks.json`, `lsp.json`, `plugins/` and `agents/` ask every time and are denied under `dontAsk`; allow rules and hooks cannot approve them.
+`safetyCheck` denies writes under `.git/`, credential-like names, and shell rc for `Edit` / `Write` / `ApplyPatch`. Hard-deny: `~/.ssh/id_*`, `$RAVENCLAW_HOME/state.db`, `/etc/shadow`. `.env` writes still ask. Writes to `.ravenclaw/permissions.json`, `hooks.json`, `lsp.json`, `plugins/` and `agents/`, and to the same names plus `config.yaml` and `.env` in `$RAVENCLAW_HOME`, ask every time and are denied under `dontAsk`; allow rules and hooks cannot approve them.
 
 ## Agents
 

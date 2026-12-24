@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -879,6 +879,70 @@ describe('protected harness config', () => {
       expect(await decideWrite(writeTool as Tool, path, 'acceptEdits', { cwd })).toMatchObject({ behavior: 'ask' })
       expect(await decideWrite(writeTool as Tool, path, 'dontAsk', { cwd })).toMatchObject({ behavior: 'deny' })
     }
+  })
+
+  const savedHome = process.env.RAVENCLAW_HOME
+  afterEach(() => {
+    if (savedHome === undefined) delete process.env.RAVENCLAW_HOME
+    else process.env.RAVENCLAW_HOME = savedHome
+  })
+
+  const homeFiles = [
+    'permissions.json', 'hooks.json', 'lsp.json', 'config.yaml', '.env', 'plugins/p/plugin.json', 'agents/a.md', 'Permissions.JSON',
+  ]
+
+  test('protects the same files under RAVENCLAW_HOME, including TUI dontAsk', async () => {
+    const cwd = makeRoot()
+    const home = join(makeRoot(), 'custom-home')
+    mkdirSync(home)
+    symlinkSync(home, join(cwd, 'home-link'))
+    process.env.RAVENCLAW_HOME = `${home}/`
+    for (const tool of tools) {
+      for (const file of homeFiles) {
+        for (const path of [join(home, file), join('home-link', file)]) {
+          for (const mode of ['default', 'acceptEdits'] as const) {
+            const ask = await decideWrite(tool, path, mode, { cwd, interactiveDontAsk: true })
+            expect(ask).toMatchObject({ behavior: 'ask', externalFiles: [{ target: join(home, file) }] })
+            expect(ask).toMatchObject({ message: expect.stringContaining('RavenClaw configuration') })
+          }
+          for (const interactiveDontAsk of [false, true]) {
+            expect(await decideWrite(tool, path, 'dontAsk', { cwd, interactiveDontAsk })).toMatchObject({ behavior: 'deny' })
+          }
+          expect(await decideWrite(tool, path, 'plan', { cwd })).toMatchObject({ behavior: 'deny' })
+        }
+      }
+    }
+  })
+
+  test('protects RAVENCLAW_HOME files when home is inside cwd, and leaves its other files alone', async () => {
+    const cwd = makeRoot()
+    process.env.RAVENCLAW_HOME = join(cwd, 'state')
+    for (const file of homeFiles) {
+      expect(await decideWrite(writeTool as Tool, `state/${file}`, 'dontAsk', { cwd })).toMatchObject({ behavior: 'deny' })
+    }
+    for (const path of ['state/notes.md', 'state/skills/s/SKILL.md', 'config.yaml', '.env', '.ravenclaw/config.yaml']) {
+      const decision = await decide({ tool: writeTool as Tool, input: { path, content: 'x' }, mode: 'dontAsk', cwd })
+      expect(decision).toEqual({ behavior: 'allow', reason: 'mode' })
+    }
+  })
+
+  test('protects the targets of symlinks inside protected directories', async () => {
+    const cwd = makeRoot()
+    const home = makeRoot()
+    process.env.RAVENCLAW_HOME = home
+    for (const dir of ['.ravenclaw/agents', '.ravenclaw/plugins/p/bin', 'src/shared']) mkdirSync(join(cwd, dir), { recursive: true })
+    mkdirSync(join(home, 'agents'))
+    for (const file of ['agent.md', 'run.sh', 'home-agent.md', 'free.md']) writeFileSync(join(cwd, 'src', file), 'x')
+    symlinkSync(join(cwd, 'src/agent.md'), join(cwd, '.ravenclaw/agents/a.md'))
+    symlinkSync(join(cwd, 'src/run.sh'), join(cwd, '.ravenclaw/plugins/p/bin/run.sh'))
+    symlinkSync(join(cwd, 'src/shared'), join(cwd, '.ravenclaw/plugins/p/shared'))
+    symlinkSync(join(cwd, 'src/home-agent.md'), join(home, 'agents/h.md'))
+    for (const path of ['src/agent.md', 'src/run.sh', 'src/shared/new.ts', 'src/home-agent.md']) {
+      expect(await decideWrite(writeTool as Tool, path, 'acceptEdits', { cwd })).toMatchObject({ behavior: 'ask', externalFiles: [] })
+      expect(await decideWrite(writeTool as Tool, path, 'dontAsk', { cwd, interactiveDontAsk: true })).toMatchObject({ behavior: 'deny' })
+    }
+    const free = await decide({ tool: writeTool as Tool, input: { path: 'src/free.md', content: 'x' }, mode: 'acceptEdits', cwd })
+    expect(free).toEqual({ behavior: 'allow', reason: 'mode' })
   })
 
   test('leaves other files under .ravenclaw and lookalike names alone', async () => {

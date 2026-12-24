@@ -423,6 +423,38 @@ describe('permission pipeline in queryLoop', () => {
     }
   })
 
+  test('TUI dontAsk writes an ordinary external file but not RAVENCLAW_HOME config', async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'raven-protected-home-')))
+    const cwd = join(dir, 'workspace')
+    const home = join(dir, 'home')
+    mkdirSync(cwd)
+    mkdirSync(home)
+    const savedHome = process.env.RAVENCLAW_HOME
+    process.env.RAVENCLAW_HOME = home
+    const store = createMemoryStore()
+    const session = makeSession({ cwd, permissionMode: 'dontAsk' })
+    await store.createSession(session)
+    const engine = await createSessionEngine({ ...engineOpts({
+      session, store, tools: [writeTool],
+      provider: createFakeProvider([
+        toolThenStop('rules', 'Write', { path: join(home, 'permissions.json'), content: '[]' }),
+        toolThenStop('note', 'Write', { path: join(dir, 'note.txt'), content: 'ok' }),
+        textThenStop('done'),
+      ]),
+    }), interactiveDontAsk: true })
+    try {
+      const { events } = await collect(engine.submitMessage('Write both.'))
+      expect(events.some((event) => event.type === 'permission_ask')).toBe(false)
+      expect(existsSync(join(home, 'permissions.json'))).toBe(false)
+      expect(readFileSync(join(dir, 'note.txt'), 'utf8')).toBe('ok')
+    } finally {
+      await engine.close()
+      if (savedHome === undefined) delete process.env.RAVENCLAW_HOME
+      else process.env.RAVENCLAW_HOME = savedHome
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test('a protected config ask stays one-time when replayed from SQLite', async () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), 'raven-protected-replay-')))
     const cwd = join(dir, 'workspace')

@@ -1,6 +1,8 @@
+import { readdirSync, type Dirent } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
 import type { PermissionDecision, Turn } from '../types'
+import { ravenclawHome } from '../home'
 import { resolveExisting } from './modes'
 
 const WRITE_TOOLS = new Set(['Edit', 'Write', 'ApplyPatch', 'NotebookEdit'])
@@ -27,11 +29,16 @@ export function safetyCheck(
   return undefined
 }
 
-const PROTECTED_CONFIG = ['permissions.json', 'hooks.json', 'lsp.json', 'plugins', 'agents']
+const PROTECTED_DIRS = ['plugins', 'agents']
+const PROTECTED_CONFIG = ['permissions.json', 'hooks.json', 'lsp.json', ...PROTECTED_DIRS]
+const PROTECTED_HOME_CONFIG = [...PROTECTED_CONFIG, 'config.yaml', '.env']
+/** Entries read per protected directory when looking for symlinks, nearest first. */
+const MAX_LISTED_ENTRIES = 1000
 
 /**
  * True when a file tool would write configuration that grants permissions or runs code:
- * `.ravenclaw/{permissions,hooks,lsp}.json` and everything under `.ravenclaw/{plugins,agents}/`.
+ * `{permissions,hooks,lsp}.json` and everything under `{plugins,agents}/`, in `.ravenclaw` of any
+ * workspace root and in RAVENCLAW_HOME, plus `config.yaml` and `.env` in RAVENCLAW_HOME.
  */
 export function writesProtectedConfig(
   name: string,
@@ -40,12 +47,39 @@ export function writesProtectedConfig(
 ): boolean {
   if (!WRITE_TOOLS.has(name)) return false
   const { cwd } = turn
-  const roots = [cwd, turn.projectCwd ?? cwd, ...(turn.additionalDirectories ?? [])]
-  const locations = roots.flatMap((root) =>
-    PROTECTED_CONFIG.flatMap((entry) => bothForms(cwd, join(resolve(cwd, root), '.ravenclaw', entry))))
-  return writePaths(name, input)
-    .flatMap((path) => bothForms(cwd, path))
-    .some((path) => locations.some((location) => path === location || path.startsWith(location + sep)))
+  const written = writePaths(name, input).flatMap((path) => bothForms(cwd, path))
+  const hits = (location: string) =>
+    bothForms(cwd, location).some((form) => written.some((path) => path === form || path.startsWith(form + sep)))
+
+  const home = resolve(ravenclawHome())
+  const configDirs = [cwd, turn.projectCwd ?? cwd, ...(turn.additionalDirectories ?? [])]
+    .map((root) => join(resolve(cwd, root), '.ravenclaw'))
+  if (PROTECTED_HOME_CONFIG.some((entry) => hits(join(home, entry)))) return true
+  if (configDirs.some((dir) => PROTECTED_CONFIG.some((entry) => hits(join(dir, entry))))) return true
+  return [...new Set([home, ...configDirs])].some((dir) =>
+    PROTECTED_DIRS.some((entry) => listSymlinks(join(dir, entry)).some(hits)))
+}
+
+/** Symlinks below `root`, breadth first and bounded. Linked directories are not entered. */
+function listSymlinks(root: string): string[] {
+  const links: string[] = []
+  const dirs = [root]
+  let left = MAX_LISTED_ENTRIES
+  for (const dir of dirs) {
+    let entries: Dirent[]
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (left-- <= 0) return links
+      const path = join(dir, entry.name)
+      if (entry.isSymbolicLink()) links.push(path)
+      else if (entry.isDirectory()) dirs.push(path)
+    }
+  }
+  return links
 }
 
 /** The path as written and with symlinks resolved, folded for case-insensitive filesystems. */

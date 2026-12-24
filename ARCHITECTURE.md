@@ -472,7 +472,7 @@ These run after `checkPermissions` and cannot be allow-ruled away.
 
 ### Protected harness config
 
-`Edit` / `Write` / `ApplyPatch` / `NotebookEdit` to `.ravenclaw/permissions.json`, `.ravenclaw/hooks.json`, `.ravenclaw/lsp.json`, or anything under `.ravenclaw/plugins/` or `.ravenclaw/agents/` is never auto-allowed (`writesProtectedConfig` in `safety.ts`). This covers cwd, `projectCwd` and additional directories, follows symlinks and ignores case. Mode promotion, allow rules and hook `allow` do not apply. `default` and `acceptEdits` ask for one-time approval, `plan` denies as usual, and every `dontAsk` form denies. One protected path makes a whole `ApplyPatch` protected.
+`Edit` / `Write` / `ApplyPatch` / `NotebookEdit` to `.ravenclaw/permissions.json`, `.ravenclaw/hooks.json`, `.ravenclaw/lsp.json`, or anything under `.ravenclaw/plugins/` or `.ravenclaw/agents/` is never auto-allowed (`writesProtectedConfig` in `safety.ts`). This covers cwd, `projectCwd` and additional directories, follows symlinks and ignores case. The same names under `$RAVENCLAW_HOME`, plus its `config.yaml` and `.env`, are protected too. So are the targets of symlinks inside `plugins/` and `agents/`, found by listing up to 1000 entries per directory. Mode promotion, allow rules and hook `allow` do not apply. `default` and `acceptEdits` ask for one-time approval, `plan` denies as usual, and every `dontAsk` form denies. One protected path makes a whole `ApplyPatch` protected.
 
 ### Extra roots
 

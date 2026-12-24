@@ -13,7 +13,7 @@
 
 - Leftover mutating Bash (`bun test`, `curl | sh`, anything that still asks)
 - Out-of-tree writes (symlink escapes, `../outside`)
-- File-tool writes to `.ravenclaw/permissions.json`, `hooks.json`, `lsp.json`, `plugins/` or `agents/`, even with an allow rule or hook
+- File-tool writes to `.ravenclaw/permissions.json`, `hooks.json`, `lsp.json`, `plugins/` or `agents/`, or to those names, `config.yaml` or `.env` in `$RAVENCLAW_HOME`, even with an allow rule or hook
 - Leftover-ask `Fetch` and `AskUser` (network / host prompt — not auto-allowed just because they are read-only)
 - Other leftover-ask mutators (`NotebookEdit`, `Agent`, plugins, …)
 
