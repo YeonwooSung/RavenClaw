@@ -395,35 +395,44 @@ describe('maybeCompact', () => {
 
   const usageOf = (input: number) => ({ input, output: 0, cacheRead: 0, cacheWrite: 0 })
 
-  test('a prompt measured at the hard limit ends the turn when it cannot shrink', async () => {
-    const run = async (input: number) => {
-      const state = await makeState({
-        messages: [user('u0', 'old', 1), asstText('a0', 'ok', 2), user('u1', 'go', 3), asstText('a1', 'ok', 4, usageOf(input))],
-      })
-      return (await drain(state)).result
+  test('a prompt measured at the hard limit is still sent when it cannot shrink', async () => {
+    const state = await makeState({
+      messages: [user('u0', 'old', 1), asstText('a0', 'ok', 2), user('u1', 'go', 3), asstText('a1', 'ok', 4, usageOf(29_500))],
+    })
+    const { events, result } = await drain(state)
+    expect([events.length, result]).toEqual([1, { action: 'continue' }])
+    const uncut = await makeState({ messages: [user('u0', 'go', 1), asstText('a0', 'ok', 2, usageOf(29_500))] })
+    expect(await drain(uncut)).toEqual({ events: [], result: { action: 'continue' } })
+
+    // A refusal then gets one recovery.
+    let attempts = 0
+    state.provider = {
+      ...dummyProvider(),
+      async *stream() {
+        attempts += 1
+        throw Object.assign(new Error('context length exceeded'), { retryable: false, status: 400 })
+      },
     }
-    expect(await run(29_000)).toEqual({ action: 'return', end: { reason: 'context_full' } })
-    expect(await run(28_999)).toEqual({ action: 'continue' })
-    const uncut = await makeState({ messages: [user('u0', 'go', 1), asstText('a0', 'ok', 2, usageOf(29_000))] })
-    expect((await drain(uncut)).result).toEqual({ action: 'return', end: { reason: 'context_full' } })
+    const gen = streamModel(state, assembleRequest(state))
+    let next = await gen.next()
+    while (!next.done) next = await gen.next()
+    expect(next.value).toEqual({ action: 'return', end: { reason: 'context_full' } })
+    expect(attempts).toBe(2)
   })
 
-  test('clearing old tool output counts as a reduction of a measured prompt', async () => {
-    const state = await makeState({
-      messages: [
-        user('u0', 'o', 1),
-        { id: 'a0', role: 'assistant', blocks: [{ type: 'tool_use', id: 'r', name: 'Read', input: {} }], createdAt: 2 },
-        { id: 't0', role: 'tool', toolUseId: 'r', ok: true, blocks: [{ type: 'text', text: over }], createdAt: 3 },
-        user('u1', 'go', 4),
-        asstText('a1', 'ok', 5, usageOf(29_500)),
-      ],
-      persist: false,
-    })
-    state.store.spliceCompactPath = async () => {}
-    state.todos = [{ id: '1', text: 'x'.repeat(400), status: 'pending' }]
-    const { events, result } = await drain(state)
-    expect(events).toHaveLength(1)
-    expect(result).toEqual({ action: 'continue' })
+  test('a compaction that cannot be stored does not end a measured turn', async () => {
+    const run = async (last: Message) => {
+      const state = await makeState({
+        messages: [user('u0', over, 1), asstText('a0', 'ok', 2), user('u1', 'go', 3), last],
+        compactFailures: 2,
+      })
+      state.store.spliceCompactPath = async () => {
+        throw new Error('disk full')
+      }
+      return (await drain(state)).result
+    }
+    expect(await run(asstText('a1', 'ok', 4, usageOf(29_500)))).toEqual({ action: 'continue' })
+    expect(await run(asstText('a1', 'ok', 4))).toEqual({ action: 'return', end: { reason: 'context_full' } })
   })
 
   test('after the failure limit, each time at the hard limit gets one more compaction', async () => {
@@ -457,12 +466,12 @@ describe('maybeCompact', () => {
       return [summaries, result.action]
     }
     expect(await round('Read', 29_500)).toEqual([1, 'continue'])
-    // Still at the limit: no second summary, and the turn goes on only while the cheap steps help.
+    // Still at the limit: the requests are sent, without a second summary.
     expect(await round('Read', 29_500)).toEqual([1, 'continue'])
-    expect(await round('Fetch', 29_500)).toEqual([1, 'return'])
+    expect(await round('Fetch', 29_500)).toEqual([1, 'continue'])
     // Back under the limit, and then at it again.
     expect(await round('Fetch', 10_000)).toEqual([1, 'continue'])
-    expect(await round('Fetch', 29_500)).toEqual([2, 'return'])
+    expect(await round('Fetch', 29_500)).toEqual([2, 'continue'])
     expect(await round('Fetch', 10_000)).toEqual([2, 'continue'])
     useful = true
     expect(await round('Fetch', 29_500)).toEqual([3, 'continue'])

@@ -308,6 +308,35 @@ describe('session on a chat completions server', () => {
       }
     })
 
+    /** Reports `size` tokens for every request, and refuses request number `refuseFrom` and later ones. */
+    async function stay(size: number, refuseFrom = Infinity) {
+      let n = 0
+      let summaries = 0
+      serve((payload) => {
+        if (!payload.tools) {
+          summaries += 1
+          return sse(text('s'.repeat(3_000 + 200 * summaries)), stop(), '[DONE]')()
+        }
+        n += 1
+        if (n >= refuseFrom) return rejected('maximum context length is 32000 tokens, your messages resulted in more')()
+        const usage = { prompt_tokens: size, completion_tokens: 20 }
+        return n > 30 ? sse(text('done'), stop(), { choices: [], usage }, '[DONE]')() : call(n, { usage })()
+      })
+      const { end } = await run({ protectLastMessages: 20, llmSummarize: true }, tool, { todos })
+      return { end, requests: n, summaries }
+    }
+
+    test('a prompt that stays between the hard limit and the window is sent without a summary every round', async () => {
+      const { end, requests, summaries } = await stay(30_000)
+      expect([end, requests]).toEqual([{ reason: 'completed' }, 31])
+      expect(summaries).toBeLessThanOrEqual(5)
+    })
+
+    test('a refusal there gets one recovery', async () => {
+      const { end, requests } = await stay(30_000, 20)
+      expect([end, requests]).toEqual([{ reason: 'context_full' }, 21])
+    })
+
     test('a real overflow later still ends it', async () => {
       const overflow = rejected("This model's maximum context length is 32000 tokens. However, your messages resulted in 40000 tokens.")
       const payloads = serve(...rounds.slice(0, 15), overflow)

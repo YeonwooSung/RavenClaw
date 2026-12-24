@@ -294,7 +294,6 @@ export async function* maybeCompact(
     return { action: 'continue' }
   }
 
-  const original = estimateTokens(state.turn.messages)
   state.turn.messages = applyToolResultBudget(state.turn.messages)
   state.turn.messages = microcompact(state.turn.messages, state.compact.protectLastMessages)
   forgetReadsNotInTail(state.turn, state.turn.messages)
@@ -303,16 +302,13 @@ export async function* maybeCompact(
   if (afterCheap === 'skip') return { action: 'continue' }
 
   const before = estimateTokens(state.turn.messages)
-  const anchor = freshAnchor(state)
-  // Called when compaction cannot make the transcript smaller. A reported size decides before the estimate does,
-  // but it no longer holds when the cheap steps above have cleared something.
-  const withoutReduction = (): PhaseResult => {
-    const limit = hardLimit(state.model, state.compact)
-    const full = anchor === undefined
-      ? estimateTokens(state.turn.messages) >= limit
-      : anchor >= limit && before >= original
-    return full ? { action: 'return', end: { reason: 'context_full' } } : { action: 'continue' }
-  }
+  const measured = freshAnchor(state) !== undefined
+  // Called when compaction cannot make the transcript smaller. A provider that reports usage can still accept a
+  // request at the hard limit, and if it refuses, the overflow recovery can cut more. An estimate has to decide here.
+  const withoutReduction = (): PhaseResult =>
+    !measured && estimateTokens(state.turn.messages) >= hardLimit(state.model, state.compact)
+      ? { action: 'return', end: { reason: 'context_full' } }
+      : { action: 'continue' }
 
   // At the hard limit one more compaction is tried after the maximum, since the earlier ones may have had little to
   // cut. A count above the maximum means that this was done. A round under the limit allows it again.
@@ -352,13 +348,7 @@ export async function* maybeCompact(
     return smaller ? { action: 'continue' } : withoutReduction()
   } catch {
     state.compactFailures += 1
-    if (
-      state.compactFailures >= state.compact.maxConsecutiveFailures &&
-      compactDecision(state) === 'context_full'
-    ) {
-      return { action: 'return', end: { reason: 'context_full' } }
-    }
-    return { action: 'continue' }
+    return state.compactFailures >= maxFailures ? withoutReduction() : { action: 'continue' }
   }
 }
 
