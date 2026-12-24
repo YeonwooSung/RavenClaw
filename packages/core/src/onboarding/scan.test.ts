@@ -107,7 +107,7 @@ describe('scanTeamOnboarding', () => {
     expect(scan.missing).toContain('no MCP servers in config')
   })
 
-  test('does not persist loadSession repairs while counting slashes', async () => {
+  test('writes no tool results while counting slashes', async () => {
     const cwd = tempCwd()
     const store = createMemoryStore()
     let persistedTools = 0
@@ -134,8 +134,5 @@ describe('scanTeamOnboarding', () => {
     const scan = await scanTeamOnboarding({ cwd, home: tempCwd(), store, mcp: { servers: [] } })
     expect(persistedTools).toBe(0)
     expect(scan.usage.slashCounts).toEqual([{ name: 'review', count: 1 }])
-
-    await store.loadSession('sess_here')
-    expect(persistedTools).toBeGreaterThan(0)
   })
 })

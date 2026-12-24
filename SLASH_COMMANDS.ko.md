@@ -162,6 +162,7 @@ Ink status line은 모델·mode·usage·`shortSessionId`·funding·near-compact�
 - mid-turn: 호스트가 엔진을 교체한다. 진행 중 턴은 이전 엔진 `close` 경로를 탄다
 - Ink: id 없으면 피커(`shortSessionId`, model, title 또는 ISO `updatedAt`). OpenTUI: `formatResumeSessionLine` 목록
 - 성공 notice: `resumed ${shortSessionId}`
+- 다른 프로세스가 락을 잡고 있으면 `session locked by <holder> until <time>`으로 실패하고 아무것도 쓰지 않는다. resume이 실패해도 현재 세션은 그대로 쓸 수 있다
 - 복원은 메시지·세션 레코드를 다시 연다. **툴을 다시 실행하지 않는다.** 다음 입력이 새 턴이다
 - included 세션은 게이트웨이가 없으면 `INCLUDED_RESUME_UNAVAILABLE`로 실패하고 BYOK로 조용히 떨어지지 않는다
 - 관련: `raven resume [id]`, `raven sessions` (키 없이 목록)

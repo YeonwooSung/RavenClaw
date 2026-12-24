@@ -160,10 +160,12 @@ Without an id, list up to 20 sessions for the current cwd (`store.listSessions({
 - OpenTUI: print one line per session via `formatResumeSessionLine`:
   `<id[:8]>  <title or model>  <updatedAt ISO>`
 
-With an id, `resumeRuntime` → `resumeSession(store, id)`:
+With an id, `resumeRuntime` takes the session lock, then calls `resumeSession(store, id, { lockHolderId })`:
 
 - Exact id (`loadSession`). Prefix resolve is a **CLI** `raven resume` / `raven show` feature, not this slash.
 - Unpaired `tool_use` blocks throw `resumeSession: unpaired tool_use: …`
+- Locked elsewhere: `session locked by <holder> until <time>`, and nothing is written
+- If the resume fails, the current session stays open and usable
 - Missing id: store error `session not found: <id>` (shown as the notice)
 - Success notice: `resumed <shortSessionId>` (`shortSessionId` is the UUID prefix before `-`, else first 8 chars)
 - Next typed message is a **new** turn. Tools from the restored transcript are **not** re-run.
@@ -1002,7 +1004,7 @@ Scan (`packages/core/src/onboarding/scan.ts`):
 | `usage.slashCounts` | Top 8 slash names from **user** text lines matching `^/([A-Za-z][\w-]*)`, this cwd only, skip `team-onboarding`, sort by count desc then name |
 | `missing` | `no AGENTS.md/RAVEN.md/CLAUDE.md in cwd`; `no MCP servers in config`; `no project skills` |
 
-The scan **never** includes MCP `env`, headers, OAuth, command args, or message bodies. Slash counting uses `loadMessages` when present (not `loadSession`) so it does not persist pairing repairs.
+The scan **never** includes MCP `env`, headers, OAuth, command args, or message bodies. Slash counting uses `loadMessages` when present (not `loadSession`), so it reads the stored messages without pairing repairs.
 
 Related: project files, `/skills`, `/mcp`, `/hooks`.
 

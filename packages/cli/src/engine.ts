@@ -1007,15 +1007,16 @@ export async function resumeRuntime(
   sessionId: string,
 ): Promise<CliRuntime> {
   const prevEngine = runtime.engine
-  const loaded = await resumeSession(runtime.store, sessionId)
   const lockHolderId = runtime.lockHolderId ?? crypto.randomUUID()
   const lockHolderName = runtime.lockHolderName ?? 'tui'
-  await runtime.store.acquireSessionLock(loaded.session.id, {
+  const alreadyOpen = prevEngine?.session.id === sessionId
+  // Lock first: loading may save repairs, which only the owner of the session may do.
+  await runtime.store.acquireSessionLock(sessionId, {
     holderId: lockHolderId,
     holderName: lockHolderName,
   })
   try {
-  await runtime.mcpCloser?.()
+  const loaded = await resumeSession(runtime.store, sessionId, { lockHolderId })
   const resumed = await providerForResumedSession(runtime, loaded.session)
   const config: ResolvedConfig = resumed.kind === 'chatgpt_plan'
     ? {
@@ -1051,9 +1052,9 @@ export async function resumeRuntime(
       ? { backgroundReview: true }
       : {}),
   })
-  if (prevEngine) {
-    await prevEngine.close({ releaseLock: prevEngine.session.id !== engine.session.id })
-  }
+  // The new engine owns the session now, so failing to shut the old one down is not fatal.
+  await prevEngine?.close({ releaseLock: !alreadyOpen }).catch(() => undefined)
+  await runtime.mcpCloser?.().catch(() => undefined)
   const mcpStatus = mcpErrors.length > 0 ? formatMcpLoadErrors(mcpErrors) : undefined
   return {
     ...runtime,
@@ -1072,10 +1073,13 @@ export async function resumeRuntime(
     lockHolderName,
   }
   } catch (error) {
-    try {
-      await runtime.store.releaseSessionLock(loaded.session.id, lockHolderId)
-    } catch {
-      // keep the original error
+    // The engine that is still open keeps using its lock.
+    if (!alreadyOpen) {
+      try {
+        await runtime.store.releaseSessionLock(sessionId, lockHolderId)
+      } catch {
+        // keep the original error
+      }
     }
     throw error
   }

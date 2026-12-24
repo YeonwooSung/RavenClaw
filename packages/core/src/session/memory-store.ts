@@ -13,7 +13,8 @@ import type {
   SessionStore,
 } from '../types'
 import type { PendingAsk } from './pending-asks'
-import { repairRoleAlternation } from '../loop/repair'
+import { isIncompleteResult } from '../loop/pairing'
+import { addedTailResults, repairRoleAlternation } from '../loop/repair'
 import { clipAgentMailBody } from '../tasks/mailbox'
 import { streamEventAskCallId, toSequencedStreamEvent } from './stream-events'
 
@@ -40,6 +41,13 @@ function assertCompactSpliceInserted(inserted: Message[]): void {
   }
 }
 
+function lockError(row: MemoryLock | undefined, now: number): SessionLockError {
+  return new SessionLockError(
+    sessionLockedMessage(row?.holderName, row?.expiresAt ?? now),
+    row ? { holderName: row.holderName, expiresAt: row.expiresAt } : undefined,
+  )
+}
+
 function claimMemoryLock(
   locks: Map<string, MemoryLock>,
   sessionId: string,
@@ -50,10 +58,7 @@ function claimMemoryLock(
   if (existing && existing.expiresAt < now) locks.delete(sessionId)
   const live = locks.get(sessionId)
   if (live && live.holderId !== opts.holderId) {
-    throw new SessionLockError(sessionLockedMessage(live.holderName, live.expiresAt), {
-      holderName: live.holderName,
-      expiresAt: live.expiresAt,
-    })
+    throw lockError(live, now)
   }
   locks.set(sessionId, {
     holderId: opts.holderId,
@@ -208,6 +213,79 @@ export function createMemoryStore(): SessionStore {
     if (sess) sess.leafId = message.id
   }
 
+  /** The incomplete row on the leaf path that stands in for the latest call with this id. */
+  function incompleteRow(sessionId: string, toolUseId: string): Stored | undefined {
+    const byId = new Map(rowsOf(sessionId).map((row) => [row.message.id, row]))
+    let found: Stored | undefined
+    for (const message of readLeafPath(sessionId).reverse()) {
+      if (message.role === 'tool' && message.toolUseId === toolUseId) {
+        if (!isIncompleteResult(message)) return undefined
+        found = byId.get(message.id)
+      } else if (
+        message.role === 'assistant' &&
+        message.blocks.some((block) => block.type === 'tool_use' && block.id === toolUseId)
+      ) {
+        return found
+      }
+    }
+    return undefined
+  }
+
+  function writeToolResults(sessionId: string, msgs: Array<Extract<Message, { role: 'tool' }>>): void {
+    const rows = bucket(sessionId)
+    for (const msg of msgs) {
+      const existing = rows.find((row) => row.message.id === msg.id)
+      if (existing) {
+        existing.message = msg
+        existing.active = true
+        continue
+      }
+      const replaced =
+        isIncompleteResult(msg) || !sessions.has(sessionId)
+          ? undefined
+          : incompleteRow(sessionId, msg.toolUseId)
+      if (!replaced) {
+        pushMessage(sessionId, msg)
+        continue
+      }
+      // In place, so a rewind of later turns cannot cut the path at this row.
+      const oldId = replaced.message.id
+      replaced.message = msg
+      for (const row of rows) if (row.parentId === oldId) row.parentId = msg.id
+      const sess = sessions.get(sessionId)
+      if (sess?.leafId === oldId) sess.leafId = msg.id
+    }
+  }
+
+  function readSession(sessionId: string) {
+    const session = sessions.get(sessionId)
+    if (!session) throw new PersistError('unknown', `session not found: ${sessionId}`)
+    const active = readActiveMessages(sessionId)
+    const open = new Set(
+      [...pendingAsks.values()].filter((ask) => ask.sessionId === sessionId).map((ask) => ask.callId),
+    )
+    return { session: { ...session }, active, messages: repairRoleAlternation(active, open) }
+  }
+
+  /** The session and everything below it. */
+  function sessionTreeIds(sessionId: string): string[] {
+    const ids = new Set([sessionId])
+    for (const id of ids) {
+      for (const row of sessions.values()) if (row.parentSessionId === id) ids.add(row.id)
+    }
+    return [...ids]
+  }
+
+  function ancestorIds(sessionId: string): string[] {
+    const ids = new Set<string>()
+    let id = sessions.get(sessionId)?.parentSessionId
+    while (id !== undefined && !ids.has(id)) {
+      ids.add(id)
+      id = sessions.get(id)?.parentSessionId
+    }
+    return [...ids]
+  }
+
   function keepLeaf(next: SessionRecord, leafId: string | undefined): SessionRecord {
     const copy = { ...next }
     if (leafId !== undefined) copy.leafId = leafId
@@ -313,23 +391,19 @@ export function createMemoryStore(): SessionStore {
       return rows
     },
 
-    async loadSession(sessionId) {
-      const session = sessions.get(sessionId)
-      if (!session) {
-        throw new PersistError('unknown', `session not found: ${sessionId}`)
+    async loadSession(sessionId, opts) {
+      const holderId = opts?.lockHolderId
+      if (holderId === undefined) {
+        const { session, messages } = readSession(sessionId)
+        return { session, messages }
       }
-      const active = readActiveMessages(sessionId)
-      const open = await store.listPendingAsks(sessionId)
-      const repaired = repairRoleAlternation(active, new Set(open.map((r) => r.callId)))
-      const existingIds = new Set(active.map((msg) => msg.id))
-      const inserted = repaired.filter(
-        (msg): msg is Extract<Message, { role: 'tool' }> =>
-          msg.role === 'tool' && !existingIds.has(msg.id),
-      )
-      if (inserted.length > 0) {
-        await store.persistToolResults(sessionId, inserted)
-      }
-      return { session: { ...session }, messages: repaired }
+      return withWrite(async () => {
+        const { session, active, messages } = readSession(sessionId)
+        const lock = locks.get(sessionId)
+        if (lock?.holderId !== holderId) throw lockError(lock, Date.now())
+        writeToolResults(sessionId, addedTailResults(active, messages))
+        return { session, messages }
+      })
     },
 
     async loadMessages(sessionId) {
@@ -378,22 +452,27 @@ export function createMemoryStore(): SessionStore {
         if (!sessions.has(sessionId)) {
           throw new PersistError('unknown', `session not found: ${sessionId}`)
         }
-        const children = [...sessions.values()].filter((row) => row.parentSessionId === sessionId)
-        for (const child of children) {
-          await store.deleteSession(child.id)
+        const tree = sessionTreeIds(sessionId)
+        const now = Date.now()
+        // A child runs under the lock of the session that started it.
+        for (const id of [...tree, ...ancestorIds(sessionId)]) {
+          const lock = locks.get(id)
+          if (lock && lock.expiresAt >= now) throw lockError(lock, now)
         }
-        sessions.delete(sessionId)
-        messages.delete(sessionId)
-        usedGenerations.delete(sessionId)
-        rules.delete(sessionId)
-        mail.delete(sessionId)
-        locks.delete(sessionId)
-        streamEvents.delete(sessionId)
-        for (const [callId, row] of pendingAsks) {
-          if (row.sessionId === sessionId) pendingAsks.delete(callId)
-        }
-        for (const key of [...assistantKind.keys()]) {
-          if (key.startsWith(`${sessionId}:`)) assistantKind.delete(key)
+        for (const id of tree) {
+          sessions.delete(id)
+          messages.delete(id)
+          usedGenerations.delete(id)
+          rules.delete(id)
+          mail.delete(id)
+          locks.delete(id)
+          streamEvents.delete(id)
+          for (const [callId, row] of pendingAsks) {
+            if (row.sessionId === id) pendingAsks.delete(callId)
+          }
+          for (const key of [...assistantKind.keys()]) {
+            if (key.startsWith(`${id}:`)) assistantKind.delete(key)
+          }
         }
       })
     },
@@ -448,16 +527,7 @@ export function createMemoryStore(): SessionStore {
 
     async persistToolResults(sessionId, msgs) {
       await withWrite(async () => {
-        const rows = bucket(sessionId)
-        for (const msg of msgs) {
-          const existing = rows.find((row) => row.message.id === msg.id)
-          if (existing) {
-            existing.message = msg
-            existing.active = true
-          } else {
-            pushMessage(sessionId, msg)
-          }
-        }
+        writeToolResults(sessionId, msgs)
       })
     },
 
@@ -695,10 +765,7 @@ export function createMemoryStore(): SessionStore {
         const now = Date.now()
         const row = locks.get(sessionId)
         if (!row || row.holderId !== holderId) {
-          throw new SessionLockError(
-            sessionLockedMessage(row?.holderName, row?.expiresAt ?? now),
-            row ? { holderName: row.holderName, expiresAt: row.expiresAt } : undefined,
-          )
+          throw lockError(row, now)
         }
         row.expiresAt = now + (ttlMs ?? SESSION_LOCK_TTL_MS)
       })

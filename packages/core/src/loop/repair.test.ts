@@ -199,6 +199,29 @@ describe('repairRoleAlternation', () => {
     expect(out).toHaveLength(2)
   })
 
+  test('a real result stored after an incomplete one wins', () => {
+    const tool = (id: string, toolUseId: string, ok: boolean, text: string): Message => ({
+      id,
+      role: 'tool',
+      toolUseId,
+      ok,
+      blocks: [{ type: 'text', text }],
+      createdAt: 3,
+    })
+    const out = repairRoleAlternation([
+      user('u1', 'run'),
+      assistant('a1', [
+        { type: 'tool_use', id: 'c1', name: 'Echo', input: {} },
+        { type: 'tool_use', id: 'c2', name: 'Echo', input: {} },
+      ]),
+      tool('i1', 'c1', false, INCOMPLETE_TEXT),
+      tool('i2', 'c2', false, INCOMPLETE_TEXT),
+      tool('r1', 'c1', true, 'REAL'),
+      tool('r2', 'c1', true, 'duplicate'),
+    ])
+    expect(out.map((msg) => msg.id)).toEqual(['u1', 'a1', 'r1', 'i2'])
+  })
+
   test('repairRoleAlternation still inserts incomplete when not pending', () => {
     const input = [
       user('u1', 'run'),

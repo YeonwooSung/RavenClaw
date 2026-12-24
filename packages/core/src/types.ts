@@ -426,10 +426,18 @@ export interface SessionStore {
   listStreamEventsAfter(sessionId: string, afterSeq: number): Promise<SequencedStreamEvent[]>
   lastStreamSeq(sessionId: string): Promise<number>
   listSessions(filter?: SessionListFilter): Promise<SessionRecord[]>
-  loadSession(sessionId: string): Promise<{ session: SessionRecord; messages: Message[] }>
+  /**
+   * Unpaired tool_use gets an incomplete result in the returned messages. Nothing is
+   * written unless `lockHolderId` is given: then the call throws SessionLockError when
+   * that holder does not have the session lock, and otherwise saves the added results
+   * in the same transaction as the read.
+   */
+  loadSession(
+    sessionId: string,
+    opts?: { lockHolderId?: string },
+  ): Promise<{ session: SessionRecord; messages: Message[] }>
   /**
    * Active messages only. Must not repair unpaired tool_use or persist.
-   * loadSession may synthesize incomplete tool rows and write them.
    */
   loadMessages?(sessionId: string): Promise<Message[]>
   /** Every active message id in the session. Order is not significant. */
@@ -444,6 +452,10 @@ export interface SessionStore {
    * Does not change `active` or any parent. Returns the leaf path.
    */
   branchAt(sessionId: string, messageId: string): Promise<Message[]>
+  /**
+   * Deletes the session and its descendants in one write. Throws SessionLockError while
+   * the session, an ancestor or a descendant has an unexpired lock.
+   */
   deleteSession(sessionId: string): Promise<void>
   upsertPendingAsk(row: PendingAsk): Promise<void>
   listPendingAsks(sessionId: string): Promise<PendingAsk[]>
@@ -459,6 +471,7 @@ export interface SessionStore {
    * Do not also call persistAssistant for the same row.
    */
   persistToolCalls(sessionId: string, message: Extract<Message, { role: 'assistant' }>): Promise<void>
+  /** A real result takes the place of an incomplete one saved for the same call. */
   persistToolResults(sessionId: string, messages: Array<Extract<Message, { role: 'tool' }>>): Promise<void>
   setPermissionRules(sessionId: string, rules: PermissionRule[]): Promise<void>
   listPermissionRules(sessionId: string): Promise<PermissionRule[]>

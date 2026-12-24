@@ -4,8 +4,10 @@ import type { Message, SessionRecord, SessionStore } from '../types'
 export async function resumeSession(
   store: SessionStore,
   sessionId: string,
+  /** Pass the lock holder to save the repairs. Without it nothing is written. */
+  opts?: { lockHolderId?: string },
 ): Promise<{ session: SessionRecord; messages: Message[] }> {
-  const loaded = await store.loadSession(sessionId)
+  const loaded = await store.loadSession(sessionId, opts)
   const pending = (await store.listPendingAsks?.(sessionId)) ?? []
   const pendingIds = new Set(pending.map((row) => row.callId))
   const children = (await store.listSessions?.({ parentSessionId: sessionId })) ?? []

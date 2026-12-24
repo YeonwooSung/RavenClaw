@@ -19,7 +19,8 @@ import type {
   TokenUsage,
 } from '../types'
 import { clipAgentMailBody } from '../tasks/mailbox'
-import { repairRoleAlternation } from '../loop/repair'
+import { isIncompleteResult } from '../loop/pairing'
+import { addedTailResults, repairRoleAlternation } from '../loop/repair'
 import { parseTodoItems, type TodoItem } from '../tools/todo'
 import { applyMigrations } from './schema'
 import {
@@ -81,6 +82,8 @@ type MessageRow = {
   generation: number
   parent_id: string | null
 }
+
+type LockRow = { holder_id: string; holder_name: string | null; expires_at: number }
 
 type RuleRow = {
   id: string
@@ -362,6 +365,14 @@ function messageFromRow(row: MessageRow): Message {
   throw new PersistError('corrupt', `unknown message role ${row.role}`)
 }
 
+function lockError(row: LockRow | null, now: number): SessionLockError {
+  const holderName = row?.holder_name ?? undefined
+  return new SessionLockError(
+    sessionLockedMessage(holderName, row?.expires_at ?? now),
+    row ? { holderName, expiresAt: row.expires_at } : undefined,
+  )
+}
+
 function hasToolUse(message: Extract<Message, { role: 'assistant' }>): boolean {
   return message.blocks.some((block) => block.type === 'tool_use')
 }
@@ -552,6 +563,11 @@ export function createSqliteStore(dbPath: string): SessionStore {
   )
   const updateLeaf = db.query(`UPDATE sessions SET leaf_id = ? WHERE id = ?`)
   const updateParent = db.query(`UPDATE messages SET parent_id = ? WHERE id = ?`)
+  const renameMessage = db.query(`UPDATE messages SET id = ? WHERE id = ?`)
+  const reparentChildren = db.query(
+    `UPDATE messages SET parent_id = ? WHERE session_id = ? AND parent_id = ?`,
+  )
+  const moveLeaf = db.query(`UPDATE sessions SET leaf_id = ? WHERE id = ? AND leaf_id = ?`)
   const inactivateMessage = db.query(`UPDATE messages SET active = 0 WHERE id = ?`)
   const insertBoundary = db.query(
     `INSERT INTO compact_boundaries (session_id, generation, created_at, summary)
@@ -782,12 +798,42 @@ export function createSqliteStore(dbPath: string): SessionStore {
     insertMessageRow(sessionId, message)
   }
 
+  /** The incomplete row on the leaf path that stands in for the latest call with this id. */
+  function incompleteRowId(sessionId: string, toolUseId: string): string | undefined {
+    let found: string | undefined
+    const seen = new Set<string>()
+    let id = sessionLeafId(sessionId)
+    while (id !== null && !seen.has(id)) {
+      seen.add(id)
+      const row = selectMessageById.get(id) as MessageRow | null
+      if (!row || row.active !== 1) return undefined
+      if (row.role === 'tool' && row.tool_use_id === toolUseId) {
+        if (!isIncompleteResult(messageFromRow(row))) return undefined
+        found = row.id
+      } else if (row.role === 'assistant') {
+        const message = messageFromRow(row)
+        if (message.blocks.some((block) => block.type === 'tool_use' && block.id === toolUseId)) return found
+      }
+      id = row.parent_id
+    }
+    return undefined
+  }
+
   const persistToolsTx = db.transaction(
     (sessionId: string, msgs: Array<Extract<Message, { role: 'tool' }>>) => {
       for (const msg of msgs) {
         const existing = selectMessageById.get(msg.id) as MessageRow | null
         const bind = messageBind(sessionId, msg)
-        if (existing) {
+        const replaced =
+          existing || isIncompleteResult(msg) ? undefined : incompleteRowId(sessionId, msg.toolUseId)
+        if (replaced !== undefined) {
+          // In place, so a rewind of later turns cannot cut the path at this row.
+          renameMessage.run(msg.id, replaced)
+          reparentChildren.run(msg.id, sessionId, replaced)
+          moveLeaf.run(msg.id, sessionId, replaced)
+          unindexMessagesFts(db, [replaced])
+        }
+        if (existing || replaced !== undefined) {
           upsertTool.run(bind)
         } else {
           const parentId = sessionLeafId(sessionId)
@@ -889,6 +935,40 @@ export function createSqliteStore(dbPath: string): SessionStore {
     return readLeafPath(sessionId)
   }
 
+  function readSession(sessionId: string) {
+    const row = selectSession.get(sessionId) as SessionRow | null
+    if (!row) throw new PersistError('unknown', `session not found: ${sessionId}`)
+    const session = sessionFromRow(row)
+    // Older versions could overwrite the counter with a stale session snapshot.
+    const latest = selectLatestCompactGeneration.get(sessionId)?.generation
+    if (latest != null) session.compactGeneration = Math.max(session.compactGeneration, latest)
+    const active = readActiveMessages(sessionId)
+    const open = new Set(listPendingAskRows(db, sessionId).map((ask) => ask.callId))
+    return { session, active, messages: repairRoleAlternation(active, open) }
+  }
+
+  // One snapshot: another process may write between the queries.
+  const readSessionTx = db.transaction(readSession)
+
+  /** The session and everything below it, parents first. */
+  function sessionTreeIds(sessionId: string): string[] {
+    const ids = new Set([sessionId])
+    for (const id of ids) {
+      for (const child of selectChildIds.all(id) as Array<{ id: string }>) ids.add(child.id)
+    }
+    return [...ids]
+  }
+
+  function ancestorIds(session: SessionRow): string[] {
+    const ids = new Set<string>()
+    let id = session.parent_session_id
+    while (id !== null && !ids.has(id)) {
+      ids.add(id)
+      id = (selectSession.get(id) as SessionRow | null)?.parent_session_id ?? null
+    }
+    return [...ids]
+  }
+
   const store: SessionStore & { close(): void } = {
     async createSession(session) {
       await withWrite(async () => {
@@ -964,33 +1044,25 @@ export function createSqliteStore(dbPath: string): SessionStore {
       return rows.map(sessionFromRow)
     },
 
-    async loadSession(sessionId) {
-      let session: SessionRecord
-      let active: Message[]
-      try {
-        const row = selectSession.get(sessionId) as SessionRow | null
-        if (!row) {
-          throw new PersistError('unknown', `session not found: ${sessionId}`)
+    async loadSession(sessionId, opts) {
+      const holderId = opts?.lockHolderId
+      if (holderId === undefined) {
+        try {
+          const { session, messages } = readSessionTx(sessionId)
+          return { session, messages }
+        } catch (error) {
+          throw toPersistError(error)
         }
-        session = sessionFromRow(row)
-        // Older versions could overwrite the counter with a stale session snapshot.
-        const latest = selectLatestCompactGeneration.get(sessionId)?.generation
-        if (latest != null) session.compactGeneration = Math.max(session.compactGeneration, latest)
-        active = readActiveMessages(sessionId)
-      } catch (error) {
-        throw toPersistError(error)
       }
-      const open = await store.listPendingAsks(sessionId)
-      const repaired = repairRoleAlternation(active, new Set(open.map((r) => r.callId)))
-      const existingIds = new Set(active.map((msg) => msg.id))
-      const inserted = repaired.filter(
-        (msg): msg is Extract<Message, { role: 'tool' }> =>
-          msg.role === 'tool' && !existingIds.has(msg.id),
+      return withWrite(async () =>
+        beginImmediate(() => {
+          const { session, active, messages } = readSession(sessionId)
+          const lock = selectLock.get(sessionId) as LockRow | null
+          if (lock?.holder_id !== holderId) throw lockError(lock, Date.now())
+          persistToolsTx(sessionId, addedTailResults(active, messages))
+          return { session, messages }
+        }),
       )
-      if (inserted.length > 0) {
-        await store.persistToolResults(sessionId, inserted)
-      }
-      return { session, messages: repaired }
     },
 
     async loadMessages(sessionId) {
@@ -1053,27 +1125,32 @@ export function createSqliteStore(dbPath: string): SessionStore {
     },
 
     async deleteSession(sessionId) {
-      await withWrite(async () => {
-        const row = selectSession.get(sessionId) as SessionRow | null
-        if (!row) {
-          throw new PersistError('unknown', `session not found: ${sessionId}`)
-        }
-        const children = selectChildIds.all(sessionId) as Array<{ id: string }>
-        for (const child of children) {
-          await store.deleteSession(child.id)
-        }
-        try {
-          deleteFtsBySession.run(sessionId)
-        } catch {
-          /* FTS is fail-open */
-        }
-        deleteMessagesBySession.run(sessionId)
-        deleteBoundariesBySession.run(sessionId)
-        deleteRules.run(sessionId)
-        deletePendingAsksBySession.run(sessionId)
-        deleteStreamEventsBySession(db, sessionId)
-        deleteSessionRow.run(sessionId)
-      })
+      await withWrite(async () =>
+        beginImmediate(() => {
+          const row = selectSession.get(sessionId) as SessionRow | null
+          if (!row) throw new PersistError('unknown', `session not found: ${sessionId}`)
+          const tree = sessionTreeIds(sessionId)
+          const now = Date.now()
+          // A child runs under the lock of the session that started it.
+          for (const id of [...tree, ...ancestorIds(row)]) {
+            const lock = selectLock.get(id) as LockRow | null
+            if (lock && lock.expires_at >= now) throw lockError(lock, now)
+          }
+          for (const id of tree.reverse()) {
+            try {
+              deleteFtsBySession.run(id)
+            } catch {
+              /* FTS is fail-open */
+            }
+            deleteMessagesBySession.run(id)
+            deleteBoundariesBySession.run(id)
+            deleteRules.run(id)
+            deletePendingAsksBySession.run(id)
+            deleteStreamEventsBySession(db, id)
+            deleteSessionRow.run(id)
+          }
+        }),
+      )
     },
 
     async upsertPendingAsk(row) {
@@ -1215,15 +1292,9 @@ export function createSqliteStore(dbPath: string): SessionStore {
           const now = Date.now()
           const ttl = opts.ttlMs ?? SESSION_LOCK_TTL_MS
           deleteExpiredLock.run(sessionId, now)
-          const row = selectLock.get(sessionId) as
-            | { holder_id: string; holder_name: string | null; expires_at: number }
-            | null
-          if (row && row.holder_id !== opts.holderId) {
-            throw new SessionLockError(sessionLockedMessage(row.holder_name ?? undefined, row.expires_at), {
-              holderName: row.holder_name ?? undefined,
-              expiresAt: row.expires_at,
-            })
-          }
+          const row = selectLock.get(sessionId) as LockRow | null
+          if (row && row.holder_id !== opts.holderId) throw lockError(row, now)
+          sessionLeafId(sessionId) // throws when there is no such session
           upsertLock.run(
             sessionId,
             opts.holderId,
@@ -1240,17 +1311,8 @@ export function createSqliteStore(dbPath: string): SessionStore {
       await withWrite(async () => {
         beginImmediate(() => {
           const now = Date.now()
-          const row = selectLock.get(sessionId) as
-            | { holder_id: string; holder_name: string | null; expires_at: number }
-            | null
-          if (!row || row.holder_id !== holderId) {
-            throw new SessionLockError(
-              sessionLockedMessage(row?.holder_name ?? undefined, row?.expires_at ?? now),
-              row
-                ? { holderName: row.holder_name ?? undefined, expiresAt: row.expires_at }
-                : undefined,
-            )
-          }
+          const row = selectLock.get(sessionId) as LockRow | null
+          if (!row || row.holder_id !== holderId) throw lockError(row, now)
           updateLockExpiry.run(now + (ttlMs ?? SESSION_LOCK_TTL_MS), sessionId, holderId)
         })
       })

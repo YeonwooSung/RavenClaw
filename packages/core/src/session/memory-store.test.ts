@@ -89,7 +89,7 @@ describe('createMemoryStore', () => {
     )
   })
 
-  test('loadSession repairs unpaired tool_use and persists incomplete', async () => {
+  test('loadSession repairs unpaired tool_use', async () => {
     const store = createMemoryStore()
     await store.createSession(session())
     await store.persistUser('s1', {

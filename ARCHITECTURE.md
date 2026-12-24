@@ -409,12 +409,12 @@ On a busy or locked store, `saveToolResults` waits 50 ms and retries the origina
 
 | Reason | Constant | Text | When |
 |---|---|---|---|
-| `incomplete` | `INCOMPLETE_TEXT` | `incomplete: the process ended before this tool result was saved. The tool was not re-run.` | persist of real results failed; `loadSession` / `repairRoleAlternation` repair |
+| `incomplete` | `INCOMPLETE_TEXT` | `incomplete: the process ended before this tool result was saved. The tool was not re-run.` | persist of real results failed; `loadSession` / `repairRoleAlternation` repair. A real result that arrives later replaces the saved row in place |
 | `tools_omitted` | `TOOLS_OMITTED_TEXT` | `tools_omitted: tools were disabled on the final round; the call was not executed.` | grace + pending tool_use |
 | `aborted` | `ABORTED_TEXT` | `aborted: the turn was interrupted before this tool finished.` | abort / askUser throw / leftover after abortRest |
 | `persist_failed` | `PERSIST_FAILED_TEXT` | `persist_failed: the tool call could not be saved; it was not executed.` | `persistToolCalls` failed |
 
-`resumeSession` (`packages/core/src/session/resume.ts`) calls `loadSession` then **throws** if any unpaired `tool_use` remains. `loadSession` itself is the repair path (see Sessions).
+`resumeSession` (`packages/core/src/session/resume.ts`) calls `loadSession` then **throws** if any unpaired `tool_use` remains. `loadSession` itself is the repair path (see Sessions). `resumeRuntime` takes the session lock first and passes its holder id, so the repairs are saved. If the resume fails, the engine that was open keeps its lock and MCP connections; they are closed only after the new engine is open.
 
 Aliases so models that emit Claude/Hermes names still resolve: `Task`→`Agent`, `read_file`→`Read`, `write_file`→`Write`, `search_files`→`Grep`, `list_dir`→`ListDir`, `list_files`→`Glob`.
 
@@ -567,7 +567,7 @@ Registry: `createToolRegistry` (`packages/core/src/tools/registry.ts`) — last 
 
 Child model: `resolveChildModel` = `definition.model ?? turn.specialistModel ?? opts.specialistModel ?? turn.model` (included pins the parent model). `specialistModel` comes from `config.specialistModel` via `createAgentTool` opts (not `CompactPolicy`). With `opts.modelResolver`, the child's provider and profile both come from `resolve(childModel)`; `ok:false` returns `Agent failed: <error>` before any child session is created. Without it, the child keeps the parent provider and uses `resolveProfile`.
 
-Child results are bounded (`CHILD_RESULT_CHAR_BOUND`). Child sessions have `parent_session_id`; `deleteSession` cascades.
+Child results are bounded (`CHILD_RESULT_CHAR_BOUND`). Child sessions have `parent_session_id`; `deleteSession` cascades in one transaction, and throws `SessionLockError` while the session, an ancestor or a descendant has an unexpired lock.
 
 ## Agents catalog
 
@@ -676,7 +676,7 @@ SQLite WAL at `$RAVENCLAW_HOME/state.db` (`PRAGMA journal_mode = WAL`, `busy_tim
 
 `sessions.funding` is `'byok' | 'included'`. `messages.active` is 0 after compact/rewind. `persistAssistant` **refuses** rows that contain `tool_use` — those go through `persistToolCalls` only.
 
-**`loadSession` is not a pure read.** It loads active messages, runs `repairRoleAlternation` (pairs missing tool_use with `INCOMPLETE_TEXT`), and `persistToolResults` for inserted rows. **`loadMessages` is the optional pure read** — no repair, no write. Tests in `sqlite-store.test.ts` pin this split.
+**`loadSession(id)` does not write.** It loads active messages and runs `repairRoleAlternation` (pairs missing tool_use with `INCOMPLETE_TEXT`) on the returned copy, so an observer cannot hide the result of a tool another process is running. **`loadSession(id, { lockHolderId })`** also saves the repairs at the end of the path, in the same transaction as the read, and throws `SessionLockError` when that holder does not have the session lock. **`loadMessages`** returns the stored messages without repair. Tests in `load-ownership.test.ts` pin this split.
 
 FTS5 indexes message body (not tool dumps as the primary search surface). `raven search` / `/search` / `SessionSearch` use it. `search --all` drops the cwd filter.
 
@@ -684,7 +684,7 @@ FTS5 indexes message body (not tool dumps as the primary search surface). `raven
 
 File history copies pre-images under `$RAVENCLAW_HOME/file-history/<sessionId>/0001…` on the host. `turnWriteCount()` feeds verify-on-stop.
 
-`createMemoryStore` is the in-memory twin (SDK `store: 'memory'`, background review). Same pairing repair on `loadSession`.
+`createMemoryStore` is the in-memory twin (SDK `store: 'memory'`, background review). Same pairing repair and lock rules on `loadSession`.
 
 ## Providers
 

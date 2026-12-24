@@ -341,7 +341,7 @@ prefix freeze: `wireToolsForTurn`이 `frozenToolNames`를 한 번 찍고 그 이
 
 별칭: `Task` → `Agent`, `read_file` → `Read`, `write_file` → `Write`, `search_files` → `Grep`, `list_dir` → `ListDir`, `list_files` → `Glob`. 등록된 이름에 대상이 있을 때만 치환한다.
 
-`loadSession`은 `repairRoleAlternation`으로 짝을 고치고, 새로 만든 incomplete 행을 `persistToolResults`한다. resume 후 툴을 재실행하지 않는다.
+`loadSession`은 `repairRoleAlternation`으로 짝을 고친 메시지를 돌려준다. incomplete 행은 세션 락 holder가 `lockHolderId`를 넘길 때만 저장한다. 나중에 실제 결과가 오면 저장된 incomplete 행을 그 자리에서 대체한다. `resumeRuntime`은 락을 먼저 잡고 로드한다. resume이 실패하면 열려 있던 엔진은 락과 MCP 연결을 그대로 유지한다. 이 연결은 새 엔진이 열린 뒤에만 닫는다. resume 후 툴을 재실행하지 않는다.
 
 ---
 
@@ -460,7 +460,7 @@ CLI `createRootTools` (`packages/cli/src/engine.ts`)가 실제로 조립하는 �
 
 자식 모델: `resolveChildModel` = `definition.model ?? turn.specialistModel ?? opts.specialistModel ?? turn.model` (included는 부모 모델로 고정). `specialistModel`은 `config.specialistModel`에서 `createAgentTool` opts로 들어온다(`CompactPolicy`가 아니다). `opts.modelResolver`가 있으면 자식의 provider와 profile은 모두 `resolve(childModel)`에서 온다. `ok:false`면 자식 세션을 만들기 전에 `Agent failed: <error>`를 반환한다. 없으면 자식은 부모 provider를 유지하고 `resolveProfile`을 쓴다.
 
-자식 세션은 부모 `state.db`에 `parent_session_id`로 붙는다. `raven rm`은 자식까지 지운다.
+자식 세션은 부모 `state.db`에 `parent_session_id`로 붙는다. `raven rm`은 자식까지 한 트랜잭션으로 지운다. 세션, 조상, 자손 중 하나라도 만료되지 않은 락이 있으면 `SessionLockError`로 거부한다.
 
 ### Spawn graph
 
@@ -576,7 +576,7 @@ SQLite WAL, `$RAVENCLAW_HOME/state.db`. `PRAGMA journal_mode = WAL`, `busy_timeo
 
 `applyAskAnswer(callId, allow|deny|allow_always|ignored)`는 `submitMessage`가 아닌 유일한 호스트 진입점이다. parked leftover-ask를 pair하고 모델 턴을 시작하지 않는다. parked `'ignored'`는 `IGNORED_TEXT`로 pair한 뒤 drop하며 실행하지 않고, 여전히 턴을 시작하지 않는다. **새 사용자 메시지**가 dismiss-on-message 트리거다. 알 수 없는 answer는 `'unmatched'`이고 실행하지 않는다. `resumeSession`은 pending `callId`를 paired-for-resume으로 취급한다.
 
-`loadSession`은 순수 read가 아니다. active 메시지를 읽은 뒤 `repairRoleAlternation`을 돌리고, 삽입된 incomplete 툴 행을 `persistToolResults`한다. `loadMessages`는 optional pure read다. 짝을 고치지 않고 persist하지 않는다. onboarding scan처럼 부작용이 없어야 하는 경로가 쓴다.
+`loadSession(id)`는 쓰지 않는다. active 메시지를 읽고 돌려줄 사본에만 `repairRoleAlternation`을 돌린다. 그래서 다른 프로세스가 실행 중인 툴의 결과를 가리지 않는다. `loadSession(id, { lockHolderId })`는 경로 끝의 incomplete 툴 행을 읽기와 같은 트랜잭션에서 저장하고, 그 holder가 락을 갖고 있지 않으면 `SessionLockError`를 던진다. `loadMessages`는 짝을 고치지 않고 저장된 메시지를 그대로 돌려준다. onboarding scan이 쓴다.
 
 메시지 persist API:
 

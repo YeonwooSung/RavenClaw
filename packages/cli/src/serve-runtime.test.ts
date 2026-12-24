@@ -140,6 +140,22 @@ describe('serve with the real engine wrapper', () => {
   })
 })
 
+test('GET session does not write to the messages of a running session', async () => {
+  const { call, store } = await makeServe()
+  const id = 'elsewhere'
+  await store.createSession(newSessionRecord({ id, cwd: home, model: 'm', permissionMode: 'default' }))
+  await store.persistToolCalls(id, {
+    id: 'a1',
+    role: 'assistant',
+    blocks: [{ type: 'tool_use', id: 'c1', name: 'Bash', input: {} }],
+    createdAt: 1,
+  })
+  await store.acquireSessionLock(id, { holderId: 'live', holderName: 'tui' })
+  expect((await call('GET', `/v1/session/${id}`)).status).toBe(200)
+  expect((await call('POST', `/v1/session/${id}/submit`, { text: 'hi' })).status).toBe(409)
+  expect(await store.listActiveMessageIds(id)).toEqual(['a1'])
+})
+
 describe('serve follow-up epilogue', () => {
   test.each(['cancel', 'clear'])('/%s between a turn and its follow-up stops it', async (action) => {
     const { call, id, live, store, userTexts, ctx } = await makeServe()

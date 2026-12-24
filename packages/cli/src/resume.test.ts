@@ -156,6 +156,49 @@ describe('deleteCliSession', () => {
     })
   })
 
+  test('refuses a session another process has locked and says who holds it', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'raven-rm-locked-'))
+    const store = createSqliteStore(join(home, 'state.db')) as ReturnType<
+      typeof createSqliteStore
+    > & { close(): void }
+    try {
+      await store.createSession(session({ id: 'locked-session' }))
+      await store.acquireSessionLock('locked-session', { holderId: 'live', holderName: 'tui' })
+      const researchPath = join(home, 'research.db')
+      const refused = await deleteCliSession('locked', { home, researchPath })
+      expect(refused).toEqual({ error: expect.stringMatching(/^session locked by tui until /) })
+      expect(await store.listSessions()).toHaveLength(1)
+      await store.releaseSessionLock('locked-session', 'live')
+      expect(await deleteCliSession('locked', { home, researchPath })).toEqual({ id: 'locked-session' })
+    } finally {
+      store.close()
+    }
+  })
+
+  test('show, export and title do not write to the messages of a running session', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'raven-read-only-'))
+    const store = createSqliteStore(join(home, 'state.db')) as ReturnType<
+      typeof createSqliteStore
+    > & { close(): void }
+    try {
+      const id = 'running-session'
+      await store.createSession(session({ id }))
+      await store.persistToolCalls(id, {
+        id: 'a1',
+        role: 'assistant',
+        blocks: [{ type: 'tool_use', id: 'c1', name: 'Bash', input: {} }],
+        createdAt: 1,
+      })
+      expect(await showCliSession(id, { home })).toHaveProperty('text')
+      expect(await exportCliSession(id, { home })).toHaveProperty('text')
+      expect(await titleCliSession(`${id} New title`, { home })).toEqual({ id, title: 'New title' })
+      expect(await resolveCliSessionId(id, { home })).toBe(id)
+      expect(await store.listActiveMessageIds(id)).toEqual(['a1'])
+    } finally {
+      store.close()
+    }
+  })
+
   test('partial research deletion gives the full ID and can be retried after state deletion', async () => {
     const home = mkdtempSync(join(tmpdir(), 'raven-rm-research-'))
     const id = 'full-session-id'

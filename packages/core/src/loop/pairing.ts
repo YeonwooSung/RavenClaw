@@ -72,6 +72,18 @@ export function pairMissing(
   return ids.map((id) => makeToolMessage(id, false, pairText(reason)))
 }
 
+/** A placeholder for a result that was never saved. The real result replaces it. */
+export function isIncompleteResult(message: Message): boolean {
+  const block = message.blocks[0]
+  return (
+    message.role === 'tool' &&
+    !message.ok &&
+    message.blocks.length === 1 &&
+    block?.type === 'text' &&
+    block.text === INCOMPLETE_TEXT
+  )
+}
+
 export function unknownToolText(name: string): string {
   return `unknown_tool: no tool named '${name}' is registered.`
 }

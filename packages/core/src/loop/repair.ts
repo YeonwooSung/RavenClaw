@@ -1,5 +1,5 @@
 import type { ContentBlock, Message } from '../types'
-import { INCOMPLETE_TEXT, makeToolMessage } from './pairing'
+import { INCOMPLETE_TEXT, isIncompleteResult, makeToolMessage } from './pairing'
 
 export const ASSISTANT_STUB_TEXT = '(conversation summary follows)'
 
@@ -93,11 +93,12 @@ export function repairRoleAlternation(messages: Message[], openCallIds?: Set<str
           .map((block) => block.id),
       )
       if (!uses.has(msg.toolUseId)) continue
-      const already = out
-        .slice(i + 1)
-        .some((row) => row.role === 'tool' && row.toolUseId === msg.toolUseId)
-      if (already) continue
-      out.push(msg)
+      const already = out.findIndex(
+        (row, at) => at > i && row.role === 'tool' && row.toolUseId === msg.toolUseId,
+      )
+      const placeholder = out[already]
+      if (!placeholder) out.push(msg)
+      else if (isIncompleteResult(placeholder)) out[already] = msg
       continue
     }
 
@@ -123,6 +124,21 @@ export function repairRoleAlternation(messages: Message[], openCallIds?: Set<str
 
   flushUnpaired(out, openCallIds)
   return out
+}
+
+/**
+ * The results `repaired` added after the last stored message, which is where a store
+ * appends. A gap further back stays repaired in memory only.
+ */
+export function addedTailResults(
+  stored: Message[],
+  repaired: Message[],
+): Array<Extract<Message, { role: 'tool' }>> {
+  const known = new Set(stored.map((msg) => msg.id))
+  const last = repaired.findLastIndex((msg) => msg.role !== 'tool')
+  return repaired
+    .slice(last + 1)
+    .filter((msg): msg is Extract<Message, { role: 'tool' }> => msg.role === 'tool' && !known.has(msg.id))
 }
 
 function ownerIndex(messages: Message[], toolUseId: string): number {
