@@ -419,6 +419,7 @@ export function runGit(
   args: string[],
   maxBuffer?: number,
   indexFile?: string,
+  input?: string,
 ): { ok: boolean; stdout: string; stderr: string } {
   try {
     const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' }
@@ -431,11 +432,14 @@ export function runGit(
       encoding: 'utf8',
       timeout: GIT_TIMEOUT_MS,
       ...(maxBuffer !== undefined ? { maxBuffer } : {}),
+      ...(input !== undefined ? { input } : {}),
       env,
     })
-    return { ok: result.status === 0, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
-  } catch {
-    return { ok: false, stdout: '', stderr: '' }
+    // Without a start or a normal exit, git itself says nothing.
+    const stderr = result.stderr || result.error?.message || ''
+    return { ok: result.status === 0, stdout: result.stdout ?? '', stderr }
+  } catch (error) {
+    return { ok: false, stdout: '', stderr: error instanceof Error ? error.message : String(error) }
   }
 }
 

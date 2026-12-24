@@ -177,6 +177,8 @@ describe('RoundEnd mapping', () => {
     expect(roundEndToStopReason({ reason: 'context_full' })).toBe('max_tokens')
     expect(roundEndToStopReason({ reason: 'model_error', error: 'boom' })).toBe('refusal')
     expect(roundEndToStopReason({ reason: 'persist_failed', error: 'io' })).toBe('refusal')
+    expect(isRoundEnd({ reason: 'rewind_pending', error: 'locked' })).toBe(true)
+    expect(roundEndToStopReason({ reason: 'rewind_pending', error: 'locked' })).toBe('refusal')
     expect(roundEndToStopReason(undefined)).toBe('end_turn')
   })
 })
@@ -187,6 +189,14 @@ describe('toSessionUpdate', () => {
       sessionUpdate: 'agent_message_chunk',
       content: { type: 'text', text: 'Hi' },
     })
+  })
+
+  test('shows a status warning as text and leaves other statuses out', () => {
+    expect(toSessionUpdate({ type: 'status', message: 'not run', level: 'warning' })).toEqual({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'not run\n\n' },
+    })
+    expect(toSessionUpdate({ type: 'status', message: 'working' })).toBeUndefined()
   })
 
   test('maps tool_call and tool_result stream events', () => {

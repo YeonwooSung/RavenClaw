@@ -34,7 +34,7 @@ import {
   type SystemPart,
   type Turn,
 } from '@ravenclaw/core'
-import { runExec } from './exec'
+import { execExitCode, runExec } from './exec'
 import { createRootTools, createSessionTools, openEngine } from './engine'
 
 function defaultModel(id = 'dummy'): ModelProfile {
@@ -806,6 +806,36 @@ describe('openEngine', () => {
     expect(block).toContain('fileHistory?')
     expect(block).toContain("terminalBackend?: 'local' | 'docker'")
     expect(block).not.toMatch(/backend\?: TerminalBackend/)
+  })
+})
+
+describe('exec with a pending rewind reset', () => {
+  test('warns on its own channel and exits non-zero', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'raven-rewind-pending-'))
+    tempDirs.push(cwd)
+    const store = createMemoryStore()
+    const session = makeSession({
+      id: 'sess_rewind_pending',
+      cwd,
+      job: { baseBranch: 'main', shadowBranch: 's', baseCommitSha: 'x', worktreePath: cwd, pendingResetSha: 'x' },
+    })
+    await store.createSession(session)
+    const provider = createFakeProvider([])
+    const engine = await createSessionEngine({
+      session, provider, store, tools: [], compact: defaultCompactPolicy(), model: defaultModel(), maxRounds: 4,
+      async askUser() { return 'deny' },
+    })
+    let output = ''
+    const warnings: string[] = []
+    const result = await runExec({
+      engine, prompt: 'hi', write: (chunk) => { output += chunk }, warn: (message) => { warnings.push(message) },
+    })
+    expect(provider.requests).toHaveLength(0)
+    expect(output).toBe('')
+    expect(warnings).toEqual([expect.stringContaining('was not run')])
+    expect(result.end.reason).toBe('rewind_pending')
+    expect(execExitCode(result.end)).toBe(1)
+    expect(execExitCode({ reason: 'completed' })).toBe(0)
   })
 })
 

@@ -226,6 +226,7 @@ function serializeLastEnd(end: RoundEnd): string {
   if (end.reason === 'max_rounds') return JSON.stringify({ reason: 'max_rounds', round: end.round })
   if (
     end.reason === 'model_error' ||
+    end.reason === 'rewind_pending' ||
     end.reason === 'persist_failed' ||
     end.reason === 'results_persist_failed'
   ) {

@@ -85,6 +85,22 @@ describe('streamChatTurn', () => {
     expect(transport.edits.at(-1)?.text).toBe('turn failed')
   })
 
+  test('posts a status warning, so a refused prompt is not an empty reply', async () => {
+    const transport = recordingTransport()
+    await streamChatTurn({
+      session: {
+        async *submitMessage() {
+          yield { type: 'status', message: 'not run', level: 'warning' }
+          return { reason: 'rewind_pending', error: 'not run' }
+        },
+      },
+      text: 'q',
+      transport,
+      clip,
+    })
+    expect(transport.edits.at(-1)?.text).toContain('not run')
+  })
+
   test('ignores non-text_delta events', async () => {
     const transport = recordingTransport()
     await streamChatTurn({

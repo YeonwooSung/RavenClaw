@@ -47,7 +47,7 @@ export const MAILBOX_POLL_MS = 15_000
 
 export type MailboxLiveEngine = {
   engine: {
-    session: { id: string }
+    session: { id: string; job?: SessionJob }
     submitMessage: (input: UserSubmitInput) => AsyncGenerator<unknown, unknown>
   }
   store: {
@@ -142,6 +142,8 @@ export async function tickMailbox(
   const pending: Promise<unknown>[] = []
   for (const [, runtime] of engines) {
     try {
+      // The engine refuses prompts until the reset succeeds; a user prompt reports why.
+      if (runtime.engine.session.job?.pendingResetSha !== undefined) continue
       const sessionId = runtime.engine.session.id
       const mail = await runtime.store.peekAgentMail(sessionId)
       if (mail.length === 0) continue
@@ -613,15 +615,24 @@ export async function handleServeRequest(req: Request, ctx: ServeRequestContext)
     try {
       const runtime = await ctx.runtimeForTurn(parsed.sessionKey, false)
       const sessionId = runtime.engine.session.id
+      const warnings: string[] = []
       const result = await singleFlight(ctx.turnFlights, sessionId, () =>
         runExec({
           prompt: { text: parsed.text, turnPolicy: 'queue' },
           engine: runtime.engine as SessionEngine,
           closeEngine: false,
           write: () => {},
+          warn: (message) => {
+            warnings.push(message)
+          },
         }),
       )
-      return Response.json({ text: result.text, end: result.end, sessionId })
+      return Response.json({
+        text: result.text,
+        end: result.end,
+        sessionId,
+        ...(warnings.length > 0 ? { notice: warnings.join('\n') } : {}),
+      })
     } catch (error) {
       return Response.json(
         { error: error instanceof Error ? error.message : String(error) },

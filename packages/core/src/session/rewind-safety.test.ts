@@ -17,6 +17,8 @@ import { rewindLastTurn, rewindToCheckpoint } from './rewind'
 import { saveUncommitted } from './save-uncommitted'
 import { createSqliteStore } from './sqlite-store'
 
+// These tests start dozens of git processes, which a busy machine runs slowly.
+const SLOW = 60_000
 const dirs: string[] = []
 const worktreeSessions: string[] = []
 let seq = 0
@@ -227,6 +229,34 @@ for (const [name, open] of stores) {
       expect(loaded.session.title).not.toBe('changed')
     })
 
+    test('a prompt merged into an unanswered one is dropped with it, and stays dropped after a reload', async () => {
+      for (const job of [false, true]) {
+        for (const reload of [false, true]) {
+          const store = open()
+          const session = job ? jobSession().session : sessionOf({ cwd: temp() })
+          await store.createSession(session)
+          let engine = await engineOf(store, session, [say('kept'), []], [], (n) => {
+            if (n === 2) engine.abort('cancel')
+          })
+          const ids = async () => (await store.loadSession(session.id)).messages.map((msg) => msg.id)
+          await run(engine, 'zero')
+          const kept = await ids()
+          await run(engine, 'first')
+          await run(engine, 'second')
+          if (reload) {
+            const loaded = await store.loadSession(session.id)
+            engine = await engineOf(store, loaded.session, [], loaded.messages)
+            await run(engine, 'third')
+            await engine.rewindLast()
+          }
+          const result = await engine.rewindLast()
+          expect(result).toMatchObject({ ok: true, droppedText: 'first\n\nsecond' })
+          expect(await ids()).toEqual(kept)
+          expect(result.notice).toStartWith('dropped 3 messages')
+        }
+      }
+    }, SLOW)
+
     test('job rewind works repeatedly, after /compact and after /clear, and saves the edits', async () => {
       const store = open()
       const { session, wt } = jobSession()
@@ -250,7 +280,7 @@ for (const [name, open] of stores) {
       await rewindWithEdit('four')
       expect(rewindRefs(wt)).toHaveLength(4)
       expect((await store.loadSession(session.id)).session.job?.pendingResetSha).toBeUndefined()
-    })
+    }, SLOW)
   })
 }
 
@@ -391,6 +421,21 @@ describe('rewind restores only the dropped turn', () => {
     expect((await resumed.rewindLast()).notice).toContain('undo: removed 1')
     expect(existsSync(join(t.cwd, 'a.txt'))).toBe(false)
   })
+})
+
+test('a failed todo write keeps the notice about the restored files', async () => {
+  const store = createMemoryStore()
+  const session = sessionOf({ cwd: temp() })
+  await store.createSession(session)
+  const engine = await engineOf(store, session, [call('Write', { path: 'a.txt', content: 'x' }), say('ok')])
+  await run(engine, 'edit')
+  store.upsertSession = async () => {
+    throw new Error('disk full')
+  }
+  const result = await engine.rewindLast()
+  expect(result.ok).toBe(false)
+  expect(result.notice).toStartWith('undo: removed 1; dropped 4 messages')
+  expect(result.notice).toEndWith('; rewind persist failed')
 })
 
 describe('undo leaves later edits alone', () => {
@@ -643,7 +688,7 @@ describe('job rewind saves uncommitted work', () => {
     chmodSync(join(t.wt, 'locked'), 0)
     const result = await rewind(t)
     expect(result.ok).toBe(false)
-    expect(result.notice).toStartWith('rewind reset failed: could not save uncommitted changes, nothing was reset:')
+    expect(result.notice).toStartWith('rewind reset failed: could not save the work it would drop, nothing was reset:')
     expect(result.messages).toHaveLength(3)
     expect(t.session.job?.pendingResetSha).toBeUndefined()
     expect(readFileSync(join(t.wt, 'f.txt'), 'utf8')).toBe('edit\n')
@@ -687,6 +732,189 @@ describe('job rewind saves uncommitted work', () => {
     expect(status[0]).toContain('the checkpoint had uncommitted edits')
     expect(await run(engine, 'again')).toEqual([])
   })
+
+  test('refuses when a file the target needs would replace a nested repository', async () => {
+    for (const [at, ignored] of [['n', false], ['n/deep', false], ['n', true]] as const) {
+      const root = repo()
+      writeFileSync(join(root, 'n'), 'a file at the target\n')
+      git(root, 'add', '-A')
+      git(root, 'commit', '-m', 'n')
+      const target = git(root, 'rev-parse', 'HEAD')
+      git(root, 'rm', 'n')
+      if (ignored) writeFileSync(join(root, '.gitignore'), 'n\n')
+      git(root, 'add', '-A')
+      git(root, 'commit', '-m', 'without n')
+      const inner = join(root, at)
+      mkdirSync(inner, { recursive: true })
+      git(inner, 'init')
+      git(inner, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--allow-empty', '-m', 'inner')
+      writeFileSync(join(inner, 'only-here'), 'uncommitted\n')
+      expect(saveUncommitted(root, 's', target)).toMatchObject({
+        ok: false,
+        error: expect.stringContaining('nested git repository'),
+      })
+      expect(rewindRefs(root)).toEqual([])
+    }
+  }, SLOW)
+
+  const lockOf = (wt: string) => join(git(wt, 'rev-parse', '--absolute-git-dir'), 'index.lock')
+  async function submit(engine: SessionEngine, text: string) {
+    const gen = engine.submitMessage(text)
+    const status: string[] = []
+    while (true) {
+      const next = await gen.next()
+      if (next.done) return { status, end: next.value }
+      if (next.value.type === 'status') status.push(next.value.message)
+    }
+  }
+
+  for (const [name, open] of stores) {
+    test(`${name}: no turn runs while a rewind reset is pending, so none of its commits are lost`, async () => {
+      const t = jobSession({ jobAutoCommit: true })
+      const store = open()
+      await store.createSession(t.session)
+      const work = join(t.wt, 'work.txt')
+      let requests = 0
+      const engine = await engineOf(
+        store,
+        t.session,
+        [say('hi'), say('two'), call('Write', { path: work, content: 'precious\n' }), say('done')],
+        [],
+        () => {
+          requests += 1
+        },
+      )
+      await run(engine, 'one')
+      await run(engine, 'two')
+      const lock = lockOf(t.wt)
+      writeFileSync(lock, '')
+      expect((await engine.rewindLast()).ok).toBe(false)
+      const before = await store.loadMessages!(t.session.id)
+
+      const refused = await submit(engine, 'make work')
+      expect(refused.end.reason).toBe('rewind_pending')
+      expect(refused.status).toHaveLength(1)
+      for (const part of ['index.lock', 'was not run', t.wt]) expect(refused.status[0]).toContain(part)
+      expect(requests).toBe(2)
+      expect(existsSync(work)).toBe(false)
+      expect(await store.loadMessages!(t.session.id)).toEqual(before)
+
+      unlinkSync(lock)
+      expect((await submit(engine, 'make work')).end.reason).toBe('completed')
+      expect(engine.session.job?.pendingResetSha).toBeUndefined()
+      expect((await submit(engine, 'next')).status).toEqual([])
+      expect(readFileSync(work, 'utf8')).toBe('precious\n')
+      expect(git(t.wt, 'show', 'HEAD:work.txt')).toBe('precious')
+    }, SLOW)
+
+    test(`${name}: commits made between a crash and the resume are saved and named`, async () => {
+      const t = jobSession()
+      const store = open()
+      const base = t.session.job!.baseCommitSha
+      t.session.job = { ...t.session.job!, pendingResetSha: base }
+      await store.createSession(t.session)
+      writeFileSync(join(t.wt, 'mine.txt'), 'mine\n')
+      git(t.wt, 'add', '-A')
+      git(t.wt, 'commit', '-m', 'mine')
+      const head = git(t.wt, 'rev-parse', 'HEAD')
+      const loaded = await store.loadSession(t.session.id)
+      const engine = await engineOf(store, loaded.session, [], loaded.messages)
+      expect(git(t.wt, 'rev-parse', 'HEAD')).toBe(base)
+      const [ref, ...more] = rewindRefs(t.wt)
+      expect(more).toEqual([])
+      expect(git(t.wt, 'rev-parse', ref ?? 'no-ref')).toBe(head)
+      const next = await submit(engine, 'go')
+      expect(next.status).toEqual([expect.stringContaining(`commits saved as ${ref}`)])
+      expect(next.end.reason).toBe('completed')
+    }, SLOW)
+  }
+
+  test('a rewind that drops commits saves and names them, alone or under uncommitted changes', async () => {
+    for (const dirty of [false, true]) {
+      const t = jobSession()
+      writeFileSync(join(t.wt, 'f.txt'), 'committed\n')
+      git(t.wt, 'commit', '-am', 'work')
+      const head = git(t.wt, 'rev-parse', 'HEAD')
+      if (dirty) writeFileSync(join(t.wt, 'f.txt'), 'edited\n')
+      const result = await rewind(t)
+      const [ref] = rewindRefs(t.wt)
+      const what = dirty ? 'uncommitted changes and commits' : 'commits'
+      expect(result.notice).toBe(`dropped 1 message; ${what} saved as ${ref}`)
+      expect(git(t.wt, 'rev-parse', dirty ? `${ref}^1` : ref!)).toBe(head)
+    }
+  }, SLOW)
+
+  test('commits that cannot be saved are not dropped', async () => {
+    const t = jobSession()
+    writeFileSync(join(t.wt, 'f.txt'), 'committed\n')
+    git(t.wt, 'commit', '-am', 'work')
+    const head = git(t.wt, 'rev-parse', 'HEAD')
+    // A ref with this name leaves no room for refs below it.
+    git(t.wt, 'update-ref', 'refs/raven/rewind', 'HEAD')
+    const result = await rewind(t)
+    expect(result.ok).toBe(false)
+    expect(result.notice).toContain('nothing was reset')
+    expect(git(t.wt, 'rev-parse', 'HEAD')).toBe(head)
+
+    const store = createMemoryStore()
+    t.session.job = { ...t.session.job!, pendingResetSha: t.session.job!.baseCommitSha }
+    await store.createSession(t.session)
+    const engine = await engineOf(store, t.session)
+    const refused = await submit(engine, 'go')
+    expect(refused.end.reason).toBe('rewind_pending')
+    expect(refused.status[0]).toContain('nothing was reset')
+    expect(git(t.wt, 'rev-parse', 'HEAD')).toBe(head)
+  }, SLOW)
+
+  for (const kind of ['dirty', 'staged', 'commits']) {
+    test(`a reset that keeps failing reuses its ref until the work changes: ${kind}`, async () => {
+      const t = jobSession()
+      const store = createMemoryStore()
+      writeFileSync(join(t.wt, 'f.txt'), 'edit\n')
+      if (kind === 'staged') {
+        git(t.wt, 'add', 'f.txt')
+        writeFileSync(join(t.wt, 'f.txt'), 'base\n')
+      }
+      if (kind === 'commits') git(t.wt, 'commit', '-am', 'work')
+      t.session.job = { ...t.session.job!, pendingResetSha: t.session.job!.baseCommitSha }
+      await store.createSession(t.session)
+      const lock = lockOf(t.wt)
+      writeFileSync(lock, '')
+      const engine = await engineOf(store, t.session)
+      const [ref] = rewindRefs(t.wt)
+      for (let i = 0; i < 2; i++) expect((await submit(engine, 'go')).status[0]).toContain(`saved as ${ref}`)
+      expect(rewindRefs(t.wt)).toEqual([ref!])
+      writeFileSync(join(t.wt, 'f.txt'), 'another edit\n')
+      await submit(engine, 'go')
+      expect(rewindRefs(t.wt)).toHaveLength(2)
+      unlinkSync(lock)
+      expect((await submit(engine, 'go')).end.reason).toBe('completed')
+    }, SLOW)
+  }
+
+  test('saves more hidden and ignored paths than fit in an argument list', () => {
+    const root = repo()
+    mkdirSync(join(root, 'm'))
+    const long = 'a_long_file_name_to_grow_the_argument_list_'.repeat(5)
+    for (let i = 0; i < 6000; i++) writeFileSync(join(root, 'm', `${long}${i}`), '')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-qm', 'm')
+    const target = git(root, 'rev-parse', 'HEAD')
+    const hide = spawnSync('sh', ['-c', 'git ls-files m | git update-index --assume-unchanged --stdin'], { cwd: root })
+    expect(hide.status).toBe(0)
+    writeFileSync(join(root, 'm', `${long}0`), 'hidden edit\n')
+    const hidden = saveUncommitted(root, 's', target)
+    expect(hidden.ok).toBe(true)
+    expect(git(root, 'show', `${hidden.ok ? hidden.ref : ''}:m/${long}0`)).toBe('hidden edit')
+
+    git(root, 'rm', '-rqf', '--cached', 'm')
+    writeFileSync(join(root, '.gitignore'), 'm\n')
+    git(root, 'add', '-A')
+    git(root, 'commit', '-qm', 'ignore m')
+    const ignored = saveUncommitted(root, 's', target)
+    expect(ignored.ok).toBe(true)
+    expect(git(root, 'show', `${ignored.ok ? ignored.ref : ''}:m/${long}0`)).toBe('hidden edit')
+  }, SLOW)
 
   test('crash resume refuses to reset when saving fails, and says so', async () => {
     const t = jobSession()

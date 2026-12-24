@@ -1357,7 +1357,7 @@ async function runRewindPersistBeforeReset(spec: EvalCase): Promise<void> {
       }
       const failed = await rewindToCheckpoint({ session, messages, store })
       if (failed.ok) throw new Error('rewind-persist-before-reset: persist fail unexpectedly ok')
-      if (failed.notice !== 'rewind persist failed') {
+      if (!failed.notice.startsWith('rewind persist failed')) {
         throw new Error(`rewind-persist-before-reset: notice ${JSON.stringify(failed.notice)}`)
       }
       const headAfterFail = spawnSync('git', ['-C', job.worktreePath, 'rev-parse', 'HEAD'], {

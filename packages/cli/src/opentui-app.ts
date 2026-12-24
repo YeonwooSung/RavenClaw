@@ -204,12 +204,14 @@ export async function runOpenTuiApp(
     view.append(`you  ${text}`)
     flush()
     let advanceLoop = false
+    let refused = false
     // A resume can replace `current` while this turn is running.
     const { engine, store } = current
     const showEnd = (end: RoundEnd) => {
       view.apply({ type: 'round_end', end })
       flush()
       advanceLoop = shouldAdvanceLoop(end.reason)
+      refused = end.reason === 'rewind_pending'
     }
     try {
       const payload = collectUserImages(expanded.text, current.cwd, readClipboardImage)
@@ -257,8 +259,13 @@ export async function runOpenTuiApp(
       loopState = null
     } finally {
       turnBusy = false
-      const leftover = current.engine.drainSteering()
-      if (leftover.length > 0) void runTurn(leftover.join('\n'))
+      const stuck = refused && current.engine === engine
+      const leftover = stuck ? [] : current.engine.drainSteering()
+      if (stuck) {
+        // Anything started now would be refused too, so the queue and mail wait.
+        loopState = null
+        if (draft === '' && text !== '[mailbox]') draft = text
+      } else if (leftover.length > 0) void runTurn(leftover.join('\n'))
       else {
         const queued = dequeue(queue)
         if (queued !== undefined) void runTurn(queued)
@@ -299,7 +306,8 @@ export async function runOpenTuiApp(
       try {
         const home = current.config.home
         if (!turnBusy) {
-          const mail = await current.store.peekAgentMail(current.engine.session.id)
+          const { session } = current.engine
+          const mail = session.job?.pendingResetSha === undefined ? await current.store.peekAgentMail(session.id) : []
           if (mail.length > 0) void runTurn('[mailbox]')
           try {
             await current.store.renewSessionLock(current.engine.session.id, current.lockHolderId)

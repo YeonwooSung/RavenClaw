@@ -413,7 +413,7 @@ describe('rewindLastTurn todo restore', () => {
       session: sess,
     })
     expect(result.ok).toBe(false)
-    expect(result.notice).toBe('rewind persist failed')
+    expect(result.notice).toBe('undo: restored 1; dropped 1 message; rewind persist failed')
     expect(result.messages.map((msg) => msg.id)).toEqual(['u1', 'a1'])
     expect(sess.todos).toEqual([{ text: 'b', status: 'done' }])
     store.upsertSession = orig
@@ -823,7 +823,7 @@ describe('rewindToCheckpoint', () => {
 
     const result = await rewindToCheckpoint({ session: sess, messages, store })
     expect(result.ok).toBe(false)
-    expect(result.notice).toBe('rewind persist failed')
+    expect(result.notice).toStartWith('rewind persist failed; commits saved as refs/raven/rewind/')
     expect(result.messages).toBe(messages)
     expect(git(job.worktreePath, ['rev-parse', 'HEAD'])).toBe(laterSha)
     expect(sess.todos).toEqual([{ text: 'keep', status: 'pending' }])
@@ -863,7 +863,7 @@ describe('rewindToCheckpoint', () => {
     }
     const result = await rewindToCheckpoint({ session: sess, messages, store })
     expect(result.ok).toBe(false)
-    expect(result.notice).toBe('rewind persist failed')
+    expect(result.notice).toStartWith('rewind persist failed; commits saved as refs/raven/rewind/')
     expect(result.messages).toBe(messages)
     expect(git(job.worktreePath, ['rev-parse', 'HEAD'])).toBe(laterSha)
     expect(sess.job?.pendingResetSha).toBeUndefined()

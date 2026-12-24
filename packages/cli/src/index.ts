@@ -8,7 +8,7 @@ import { HELP_TEXT, formatVersion } from './help'
 import { runAcpStdio } from './acp-stdio'
 import { App } from './app'
 import { bootCli, resumeRuntime, type CliRuntime } from './engine'
-import { runExec } from './exec'
+import { execExitCode, runExec } from './exec'
 import { SETUP_HINT, providerConfigured, runFirstRun } from './first-run'
 import { readSecretLine } from './secret-input'
 import {
@@ -381,6 +381,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
           engine: runtime.engine,
         }
         if (parsed.json) execOpts.json = true
+        else execOpts.warn = (message) => process.stderr.write(`${message}\n`)
         const result = await runExec(execOpts)
         const notice = verificationNotice(result.end.reason)
         if (notice && !parsed.json) process.stderr.write(notice + '\n')
@@ -388,7 +389,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
           const { error } = result.end
           process.stderr.write(`${error instanceof Error ? error.message : 'ChatGPT plan request failed.'}\n`)
         }
-        return result.end.reason === 'completed' || result.end.reason === 'hook_stopped' ? 0 : 1
+        return execExitCode(result.end)
       } finally {
         await runtime.engine.close?.()
       }

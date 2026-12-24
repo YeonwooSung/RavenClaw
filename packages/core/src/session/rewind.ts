@@ -41,6 +41,25 @@ export function formatRewindNotice(undo: UndoResult, dropped: number): string {
   return `${filePart}; ${dropPart}`
 }
 
+/**
+ * The stored ids of the dropped messages. Role repair joins consecutive messages in
+ * memory under the first id, so the store can hold rows the conversation no longer names.
+ */
+async function storedDroppedIds(
+  store: SessionStore | undefined,
+  sessionId: string | undefined,
+  kept: Message[],
+  dropped: Message[],
+): Promise<string[]> {
+  const ids = dropped.map((msg) => msg.id)
+  if (ids.length === 0 || sessionId === undefined || store?.loadMessages === undefined) return ids
+  const rows = (await store.loadMessages(sessionId)).map((msg) => msg.id)
+  const start = rows.indexOf(ids[0] ?? '')
+  if (start < 0) return ids
+  const known = new Set([...kept.map((msg) => msg.id), ...ids])
+  return [...ids, ...rows.slice(start).filter((id) => !known.has(id))]
+}
+
 export async function rewindLastTurn(opts: {
   fileHistory: FileHistory
   messages: Message[]
@@ -59,7 +78,12 @@ export async function rewindLastTurn(opts: {
 
   const next = dropLastUserTurn(opts.messages)
   const dropped = opts.messages.slice(next.length)
-  const droppedIds = dropped.map((msg) => msg.id)
+  let droppedIds: string[]
+  try {
+    droppedIds = await storedDroppedIds(opts.store, opts.sessionId, next, dropped)
+  } catch {
+    return { ok: false, notice: 'rewind persist failed', messages: opts.messages }
+  }
   if (opts.store !== undefined && opts.sessionId !== undefined && droppedIds.length > 0) {
     // A generation names one boundary, so every rewind takes the next one.
     const generation = (opts.session?.compactGeneration ?? opts.generation ?? 0) + 1
@@ -90,7 +114,7 @@ export async function rewindLastTurn(opts: {
       try {
         await opts.store.upsertSession(toWrite)
       } catch {
-        return { ok: false, notice: 'rewind persist failed', messages: next }
+        return { ok: false, notice: `${notice}; rewind persist failed`, messages: next }
       }
       opts.session.todos = nextTodos
       opts.session.updatedAt = toWrite.updatedAt
@@ -152,7 +176,12 @@ export async function rewindToCheckpoint(opts: {
   }
 
   const next = dropLastUserTurn(opts.messages)
-  const droppedIds = opts.messages.slice(next.length).map((msg) => msg.id)
+  let droppedIds: string[]
+  try {
+    droppedIds = await storedDroppedIds(opts.store, opts.session.id, next, opts.messages.slice(next.length))
+  } catch {
+    return { ok: false, notice: 'rewind persist failed', messages: opts.messages }
+  }
   const checkpoint = lastGitCheckpoint(next)
   const sha = checkpoint?.commitSha ?? job.baseCommitSha
 
@@ -175,7 +204,7 @@ export async function rewindToCheckpoint(opts: {
       summary: 'rewind',
     })
   } catch {
-    return { ok: false, notice: `rewind persist failed${savedNotice(saved.ref)}`, messages: opts.messages }
+    return { ok: false, notice: `rewind persist failed${savedNotice(saved)}`, messages: opts.messages }
   }
   opts.session.job = nextSession.job
   opts.session.compactGeneration = nextSession.compactGeneration
@@ -192,7 +221,7 @@ export async function rewindToCheckpoint(opts: {
     } catch {
       // surface the reset failure even if jobError persist fails
     }
-    return { ok: false, notice: `${notice}${savedNotice(saved.ref)}`, messages: next }
+    return { ok: false, notice: `${notice}${savedNotice(saved)}`, messages: next }
   }
 
   const nextJob = { ...opts.session.job }
@@ -206,11 +235,11 @@ export async function rewindToCheckpoint(opts: {
   try {
     await opts.store.upsertSession(opts.session)
   } catch {
-    return { ok: false, notice: `rewind persist failed${savedNotice(saved.ref)}`, messages: next }
+    return { ok: false, notice: `rewind persist failed${savedNotice(saved)}`, messages: next }
   }
 
   const root = getSessionWorktree(opts.session.id)?.originalCwd ?? opts.session.cwd
-  let notice = `${formatRewindNotice({ restored: [], removed: [] }, droppedIds.length)}${savedNotice(saved.ref)}${dirtyNotice(checkpoint)}`
+  let notice = `${formatRewindNotice({ restored: [], removed: [] }, droppedIds.length)}${savedNotice(saved)}${dirtyNotice(checkpoint)}`
   try {
     projectSessionTodos(root, opts.session.todos ?? [])
   } catch (error) {
@@ -227,11 +256,11 @@ function hardReset(worktree: string, sha: string): ReturnType<typeof runGit> {
 }
 
 function saveFailedNotice(error: string): string {
-  return `rewind reset failed: could not save uncommitted changes, nothing was reset: ${error}`
+  return `rewind reset failed: could not save the work it would drop, nothing was reset: ${error}`
 }
 
-function savedNotice(ref: string | undefined): string {
-  return ref === undefined ? '' : `; uncommitted changes saved as ${ref}`
+function savedNotice(save: { ref?: string; saved?: string }): string {
+  return save.ref === undefined ? '' : `; ${save.saved ?? 'work'} saved as ${save.ref}`
 }
 
 function dirtyNotice(checkpoint: JobCheckpoint | undefined): string {
@@ -244,7 +273,7 @@ export interface RewindResetResult {
   ran: boolean
   ok: boolean
   notice?: string
-  /** Holds the uncommitted changes the reset replaced. */
+  /** Holds the uncommitted changes and commits the reset dropped. */
   savedRef?: string
 }
 
@@ -269,7 +298,7 @@ export async function maybeFinishRewindReset(opts: {
     } catch {
       // surface the reset failure even if jobError persist fails
     }
-    return { ran: true, ok: false, notice: `${notice}${savedNotice(saved.ok ? saved.ref : undefined)}` }
+    return { ran: true, ok: false, notice: `${notice}${saved.ok ? savedNotice(saved) : ''}` }
   }
 
   const rows = opts.messages ?? (opts.store.loadMessages ? await opts.store.loadMessages(opts.session.id) : [])
@@ -285,11 +314,13 @@ export async function maybeFinishRewindReset(opts: {
   try {
     await opts.store.upsertSession(opts.session)
   } catch {
-    return { ran: true, ok: false, notice: `rewind persist failed${savedNotice(saved.ref)}` }
+    // The store still has the flag, so keep retrying.
+    opts.session.job = job
+    return { ran: true, ok: false, notice: `rewind persist failed${savedNotice(saved)}` }
   }
   const root = getSessionWorktree(opts.session.id)?.originalCwd ?? opts.session.cwd
   const target = checkpoint?.commitSha === sha ? checkpoint : undefined
-  let notice = `${formatRewindNotice({ restored: [], removed: [] }, 0)}${savedNotice(saved.ref)}${dirtyNotice(target)}`
+  let notice = `${formatRewindNotice({ restored: [], removed: [] }, 0)}${savedNotice(saved)}${dirtyNotice(target)}`
   try {
     projectSessionTodos(root, opts.session.todos ?? [])
   } catch (error) {

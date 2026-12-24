@@ -124,6 +124,17 @@ describe('tickMailbox', () => {
     expect(flights.size).toBe(0)
   })
 
+  test('leaves mail alone while a rewind reset is pending', async () => {
+    const { runtime, submitted } = liveEngine({ id: 's1', peek: () => ['child done'] })
+    const job = { baseBranch: 'main', shadowBranch: 's', baseCommitSha: 'x', worktreePath: '/w' }
+    runtime.engine.session.job = { ...job, pendingResetSha: 'x' }
+    await tickMailbox(new Map([['s1', runtime]]), new Map())
+    expect(submitted).toEqual([])
+    runtime.engine.session.job = job
+    await tickMailbox(new Map([['s1', runtime]]), new Map())
+    expect(submitted).toEqual(['[mailbox]'])
+  })
+
   test('overlapping ticks do not double-submit', async () => {
     let release!: () => void
     const held = new Promise<void>((resolve) => {
@@ -1364,6 +1375,20 @@ describe('handleServeRequest', () => {
       )
       expect(res.status).toBe(400)
     }
+  })
+
+  test('POST /v1/turn returns status warnings as notice', async () => {
+    const ctx = await makeServeCtx(gatewaySecret({ GATEWAY_SECRET: 'secret' }))
+    ctx.submitEvents.push({ type: 'status', message: 'working' }, { type: 'status', message: 'not run', level: 'warning' })
+    const res = await handleServeRequest(
+      new Request('http://127.0.0.1/v1/turn', {
+        method: 'POST',
+        headers: { authorization: 'Bearer secret' },
+        body: JSON.stringify({ text: 'hi' }),
+      }),
+      ctx,
+    )
+    expect(await res.json()).toMatchObject({ text: '', notice: 'not run' })
   })
 
   test('POST /v1/turn ignores ?after=', async () => {

@@ -404,6 +404,7 @@ export function isRoundEnd(value: unknown): value is RoundEnd {
     reason === 'cancelled' ||
     reason === 'context_full' ||
     reason === 'model_error' ||
+    reason === 'rewind_pending' ||
     reason === 'persist_failed' ||
     reason === 'results_persist_failed'
   )
@@ -426,6 +427,7 @@ export function roundEndToStopReason(end: unknown): StopReason {
     case 'context_full':
       return 'max_tokens'
     case 'model_error':
+    case 'rewind_pending':
     case 'persist_failed':
     case 'results_persist_failed':
       return 'refusal'
@@ -466,6 +468,13 @@ export function toSessionUpdate(event: unknown): SessionUpdate | undefined {
       return {
         sessionUpdate: 'agent_message_chunk',
         content: { type: 'text', text: e.text },
+      }
+    }
+    case 'status': {
+      if (e.level !== 'warning' || typeof e.message !== 'string') return undefined
+      return {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: `${e.message}\n\n` },
       }
     }
     case 'tool_call': {

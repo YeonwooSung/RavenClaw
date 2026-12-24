@@ -458,6 +458,7 @@ export function App(props: AppProps) {
       setBusy(true)
       setNotice(undefined)
       let advanceLoop = false
+      let refused = false
       try {
         const prompt = expandMentions(text, runtime.cwd).text
         appendPrompt(text, runtime.config.home)
@@ -483,6 +484,7 @@ export function App(props: AppProps) {
             if (message) commitRows((prev) => [...prev, { kind: 'error', message }])
           }
           advanceLoop = shouldAdvanceLoop(end.reason)
+          refused = end.reason === 'rewind_pending'
         }
         while (true) {
           const next = await gen.next()
@@ -531,8 +533,12 @@ export function App(props: AppProps) {
           liveEvents.flush()
           syncSession()
           refreshDiff()
-          const leftover = engine.drainSteering()
-          if (leftover.length > 0) void runTurn(leftover.join('\n'))
+          const leftover = refused ? [] : engine.drainSteering()
+          if (refused) {
+            // Anything started now would be refused too, so the queue and mail wait.
+            loopRef.current = null
+            if (text !== '[mailbox]') setDraft((draft) => (draft.text === '' ? promptDraft(text) : draft))
+          } else if (leftover.length > 0) void runTurn(leftover.join('\n'))
           else {
             const queued = takeQueued()
             if (queued !== undefined) void runTurn(queued)
@@ -885,9 +891,11 @@ export function App(props: AppProps) {
         try {
           const home = runtimeRef.current.config.home
           if (!busyRef.current) {
-            const mail = await runtimeRef.current.store.peekAgentMail(
-              runtimeRef.current.engine.session.id,
-            )
+            const { session } = runtimeRef.current.engine
+            const mail =
+              session.job?.pendingResetSha === undefined
+                ? await runtimeRef.current.store.peekAgentMail(session.id)
+                : []
             if (mail.length > 0) void runTurn('[mailbox]')
             try {
               await runtimeRef.current.store.renewSessionLock(

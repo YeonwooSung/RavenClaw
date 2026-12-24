@@ -131,6 +131,7 @@ function persistableLastEnd(end: RoundEnd): RoundEnd {
   if (end.reason === 'max_rounds') return { reason: 'max_rounds', round: end.round }
   if (
     end.reason === 'model_error' ||
+    end.reason === 'rewind_pending' ||
     end.reason === 'persist_failed' ||
     end.reason === 'results_persist_failed'
   ) {
@@ -910,9 +911,17 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
       }
       const stopLockRenew = lock ? startLockRenew(opts.store, session.id, lock) : undefined
       try {
-      await finishRewind()
+      const rewound = await finishRewind()
+      if (!rewound.ok) {
+        // A turn could commit work that the reset, once it succeeds, would drop.
+        unseenRewindNotice = undefined
+        const worktree = session.job?.worktreePath ?? session.cwd
+        const message = `${rewound.notice ?? 'rewind reset failed'}\nThis prompt was not run and is not in the conversation. Fix the cause in ${worktree}, then send it again: every prompt retries the reset first. Or continue in a new session.`
+        yield { type: 'status', message, level: 'warning' }
+        return { reason: 'rewind_pending' as const, error: message }
+      }
       if (unseenRewindNotice !== undefined) {
-        yield { type: 'status', message: unseenRewindNotice }
+        yield { type: 'status', message: unseenRewindNotice, level: 'warning' }
         unseenRewindNotice = undefined
       }
       await whenTreeStop()

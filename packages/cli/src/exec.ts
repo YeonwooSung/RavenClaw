@@ -5,8 +5,14 @@ export interface RunExecOpts {
   json?: boolean
   engine: SessionEngine
   write?: (chunk: string) => void
+  /** Receives status warnings, which text output leaves out. */
+  warn?: (message: string) => void
   /** When false, leave the engine open (serve reuses it). Default true. */
   closeEngine?: boolean
+}
+
+export function execExitCode(end: RoundEnd): number {
+  return end.reason === 'completed' || end.reason === 'hook_stopped' ? 0 : 1
 }
 
 export async function runExec(opts: RunExecOpts): Promise<{
@@ -36,6 +42,7 @@ export async function runExec(opts: RunExecOpts): Promise<{
         text += event.text
         if (!opts.json) write(event.text)
       }
+      if (event.type === 'status' && event.level === 'warning') opts.warn?.(event.message)
       if (opts.json) write(`${JSON.stringify(event)}\n`)
     }
   } finally {

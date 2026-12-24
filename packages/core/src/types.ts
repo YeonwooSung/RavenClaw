@@ -185,7 +185,8 @@ export type StreamEvent =
   | { type: 'tool_call'; id: string; name: string; input: unknown }
   | { type: 'tool_progress'; id: string; text: string }
   | { type: 'tool_result'; id: string; result: ToolResult }
-  | { type: 'status'; message: string }
+  /** `warning`: the user must see it, so hosts that hide progress show it too. */
+  | { type: 'status'; message: string; level?: 'warning' }
   | { type: 'compact'; summary: string; generation: number }
   | {
       type: 'permission_ask'
@@ -214,6 +215,8 @@ export type RoundEnd =
   | { reason: 'cancelled' }
   | { reason: 'context_full' }
   | { reason: 'model_error'; error: unknown }
+  /** An unfinished rewind reset failed again. The prompt was neither run nor stored. */
+  | { reason: 'rewind_pending'; error: string }
   | { reason: 'persist_failed'; error: unknown }
   | { reason: 'results_persist_failed'; error: unknown }
 

@@ -275,4 +275,68 @@ describe('app module', () => {
       rmSync(home, { recursive: true, force: true })
     }
   })
+
+  test('a refused prompt returns to the composer, and /retry keeps the rewind notice', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'raven-ink-rewind-'))
+    try {
+      const config = loadConfig({ home, flags: { provider: 'ollama', bare: true } })
+      const provider = await providerFromConfig(config)
+      const store = createMemoryStore()
+      const ask = createAskBridge()
+      const base = { config, provider, store, ask, cwd: home, lockHolderId: 'ink-rewind', lockHolderName: 'tui' as const }
+      const { engine } = await openEngine({ ...base, askUser: ask.ask, tools: [] })
+      const sent: string[] = []
+      engine.submitMessage = async function* (message) {
+        sent.push(typeof message === 'string' ? message : message.text ?? '')
+        if (sent.length > 1) return { reason: 'completed' }
+        yield { type: 'status', message: 'reset is stuck', level: 'warning' }
+        return { reason: 'rewind_pending', error: 'reset is stuck' }
+      }
+      let mail = ['child done']
+      store.peekAgentMail = async () => mail
+      engine.rewindLast = async () => ({ ok: true, notice: 'commits saved as refs/x', droppedText: 'old' })
+      const input = new PassThrough()
+      const ready = new Promise<void>((resolve) => input.once('raw-mode-ready', resolve))
+      const stdin = Object.assign(input, {
+        isTTY: true,
+        setRawMode(enabled: boolean) {
+          if (enabled) input.emit('raw-mode-ready')
+        },
+        ref() {},
+        unref() {},
+      }) as unknown as NodeJS.ReadStream
+      const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 24, isTTY: true }) as unknown as NodeJS.WriteStream
+      let frame = ''
+      stdout.on('data', (chunk) => { frame = chunk.toString() })
+      const instance = render(createElement(App, { runtime: { ...base, engine } }), {
+        stdin, stdout, debug: true, patchConsole: false,
+      })
+      const press = async (key: string) => {
+        const consumed = new Promise<void>((resolve) => input.once('readable', resolve))
+        input.write(key)
+        await consumed
+        await Bun.sleep(20)
+      }
+      try {
+        await ready
+        await press('fix it')
+        await press('\r')
+        expect(sent).toEqual(['fix it'])
+        expect(frame).toContain('reset is stuck')
+        mail = []
+        await press('\r')
+        expect(sent).toEqual(['fix it', 'fix it'])
+
+        await press('/retry new text')
+        await press('\r')
+        expect(sent.at(-1)).toBe('new text')
+        expect(frame).toContain('commits saved as refs/x')
+      } finally {
+        instance.unmount()
+        await engine.close()
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
 })

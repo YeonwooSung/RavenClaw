@@ -1063,6 +1063,34 @@ describe('runOpenTuiApp', () => {
     expect(written.join('')).toContain('rewind reset failed:')
   })
 
+  test('a prompt refused by a pending rewind reset returns to the composer and starts nothing else', async () => {
+    const submitted: string[] = []
+    const engine = fakeEngine(makeSession(), async function* (text) {
+      submitted.push(text)
+      if (submitted.length > 1) return { reason: 'completed' }
+      yield { type: 'status', message: 'not run', level: 'warning' }
+      return { reason: 'rewind_pending', error: 'not run' }
+    })
+    let steering = ['steered']
+    engine.drainSteering = () => steering.splice(0)
+    const store = fakeStore()
+    let mail = ['child done']
+    store.peekAgentMail = async () => mail
+    const written: string[] = []
+    async function* lines() {
+      yield 'fix it'
+      expect(submitted).toEqual(['fix it'])
+      expect(steering).toEqual(['steered'])
+      steering = []
+      mail = []
+      yield ''
+      yield '/quit'
+    }
+    await runOpenTuiApp(fakeRuntime(engine, { store }), { input: lines(), write: (chunk) => { written.push(chunk) } })
+    expect(submitted).toEqual(['fix it', 'fix it'])
+    expect(written.join('')).toContain('not run')
+  })
+
   test('/retry with text resubmits the arg and does not use droppedText', async () => {
     const submitted: string[] = []
     const engine = fakeEngine(makeSession(), async function* (text) {
