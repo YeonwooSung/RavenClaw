@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { ToolContext, Turn } from '../types'
@@ -95,6 +103,15 @@ function cannedDocker(stdout: string, exitCode = 0, stderr = ''): TerminalBacken
   })
 }
 
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
 const lines = (out: string) => out.split('\n').filter((l) => l && !l.startsWith('['))
 
 describe('Glob limits', () => {
@@ -129,7 +146,7 @@ describe('Glob limits', () => {
     put(root, 'zzz/late.ts')
     const tool = createGlobTool(undefined, { maxVisited: 20 })
     const out = await tool.execute({ pattern: '**/late.ts' }, makeCtx(root))
-    expect(out).toMatch(/^No files matched\./)
+    expect(out).toMatch(/^No files matched in the searched part\./)
     expect(out).toMatch(/after visiting 20 files/)
   })
 
@@ -137,7 +154,7 @@ describe('Glob limits', () => {
     const root = tempDir()
     put(root, `${'d/'.repeat(22)}deep.ts`)
     const out = await createGlobTool().execute({ pattern: '**/*.ts' }, makeCtx(root))
-    expect(out).toMatch(/^No files matched\./)
+    expect(out).toMatch(/^No files matched in the searched part\./)
     expect(out).toMatch(/deeper than 20 levels/)
   })
 
@@ -187,7 +204,7 @@ describe('Grep limits without ripgrep', () => {
     put(root, 'a.txt', 'y'.repeat(11 * 1024 * 1024))
     put(root, 'b.txt', 'LATE_TOKEN\n')
     const out = await createGrepTool().execute({ pattern: 'LATE_TOKEN' }, makeCtx(root))
-    expect(out).toMatch(/^No matches\./)
+    expect(out).toMatch(/^No matches in the searched part\./)
     expect(out).toMatch(/after reading 10 MB/)
   })
 
@@ -229,7 +246,7 @@ describe('Grep limits with ripgrep', () => {
   test('a timeout returns partial matches with a notice', async () => {
     const root = tempDir()
     put(root, 'walker-only.ts', 'TOKEN\n')
-    fakeRipgrep(`echo 'from-rg.ts:1:TOKEN'\nsleep 20`)
+    fakeRipgrep(`echo 'from-rg.ts:1:TOKEN'\nexec sleep 20`)
     const tool = createGrepTool(undefined, { rgTimeoutMs: 500 })
     const started = Date.now()
     const out = await tool.execute({ pattern: 'TOKEN' }, makeCtx(root))
@@ -241,18 +258,24 @@ describe('Grep limits with ripgrep', () => {
 
   test('a timeout with no output is a failure', async () => {
     const root = tempDir()
-    fakeRipgrep('sleep 20')
+    fakeRipgrep('exec sleep 20')
     const tool = createGrepTool(undefined, { rgTimeoutMs: 200 })
     expect(await tool.execute({ pattern: 'x' }, makeCtx(root))).toMatch(/^Grep failed: .*timed out/)
   })
 
   test('abort kills a running rg', async () => {
     const root = tempDir()
-    fakeRipgrep('sleep 20')
+    const pidFile = join(tempDir(), 'pid')
+    fakeRipgrep(`echo $$ > '${pidFile}'\nexec sleep 20`)
     const abort = new AbortController()
     const pending = createGrepTool().execute({ pattern: 'x' }, makeCtx(root, abort))
-    setTimeout(() => abort.abort(), 100)
+    while (!existsSync(pidFile) || readFileSync(pidFile, 'utf8').trim() === '') await Bun.sleep(10)
+    const pid = Number(readFileSync(pidFile, 'utf8'))
+    expect(isRunning(pid)).toBe(true)
+    abort.abort()
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    for (let i = 0; i < 100 && isRunning(pid); i++) await Bun.sleep(20)
+    expect(isRunning(pid)).toBe(false)
   })
 
   test('no match and the files-with-matches limit', async () => {
@@ -291,7 +314,7 @@ describe('docker search limits', () => {
     expect(capped).toMatch(/after visiting 20 files/)
     const tool = createGlobTool(scriptDocker())
     const deep = await tool.execute({ pattern: '**/*.ts' }, makeCtx(root))
-    expect(deep).toMatch(/^No files matched\./)
+    expect(deep).toMatch(/^No files matched in the searched part\./)
     expect(deep).toMatch(/deeper than 20 levels/)
     expect(await tool.execute({ pattern: '*', path: 'nope' }, makeCtx(root))).toBe(
       'Glob failed: path does not exist: nope',
@@ -337,22 +360,9 @@ describe('docker search limits', () => {
       { pattern: 'LATE_TOKEN' },
       makeCtx(root),
     )
-    expect(capped).toMatch(/^No matches\./)
+    expect(capped).toMatch(/^No matches in the searched part\./)
     expect(capped).toMatch(/after visiting 20 files/)
     expect(await tool.execute({ pattern: '(' }, makeCtx(root))).toMatch(/^Grep failed:/)
-  })
-
-  test('grep applies the file filter before the files-with-matches limit', async () => {
-    const root = tempDir()
-    const stdout = [
-      ...Array.from({ length: 230 }, (_, i) => `${root}/f${i}.txt:1:x`),
-      `${root}/wanted.ts:1:x`,
-    ].join('\n')
-    const out = await createGrepTool(cannedDocker(stdout)).execute(
-      { pattern: 'x', glob: '*.ts' },
-      makeCtx(root),
-    )
-    expect(out).toBe('wanted.ts:1:x')
   })
 
   test('grep output over the buffer is cut with a notice', async () => {
@@ -380,5 +390,164 @@ describe('docker search limits', () => {
     )
     expect(glob.split('\n')[0]).toBe('a.ts')
     expect(glob).toMatch(/timed out/)
+  })
+})
+
+describe('docker glob listings', () => {
+  test('matches after more than 2 MB of visited paths', async () => {
+    const root = tempDir()
+    const long = ['a', 'b', 'c'].map((c) => c.repeat(200)).join('/')
+    mkdirSync(join(root, long), { recursive: true })
+    for (let i = 0; i < 3600; i++) writeFileSync(join(root, long, `f${i}.txt`), '')
+    put(root, 'zzz/wanted.ts')
+    const tool = createGlobTool(scriptDocker())
+    expect(await tool.execute({ pattern: '**/wanted.ts' }, makeCtx(root))).toBe('zzz/wanted.ts')
+  }, 20_000)
+})
+
+describe('a match on a line that cannot be shown whole', () => {
+  const longLine = `awk 'BEGIN { s = "x"; while (length(s) < 3000000) s = s s; print "min.js:1:" s }'`
+
+  test('local rg output over the buffer keeps the file and line', async () => {
+    const root = tempDir()
+    fakeRipgrep(longLine)
+    const out = await createGrepTool().execute({ pattern: 'x' }, makeCtx(root))
+    expect(out).toMatch(/^min\.js:1:x+ \[line cut\]\n/)
+    expect(out).toMatch(/more than 2 MB/)
+    expect(out.length).toBeLessThan(2_000)
+  })
+
+  test('local rg timeout in the middle of the first line', async () => {
+    const root = tempDir()
+    fakeRipgrep(`printf 'a.ts:7:partial'\nexec sleep 20`)
+    const tool = createGrepTool(undefined, { rgTimeoutMs: 500 })
+    const out = await tool.execute({ pattern: 'partial' }, makeCtx(root))
+    expect(out).toMatch(/^a\.ts:7:partial \[line cut\]\n/)
+    expect(out).toMatch(/timed out/)
+  })
+
+  test('docker grep over the buffer and on timeout', async () => {
+    noRipgrep()
+    process.env.PATH = `${process.env.PATH}:/usr/bin:/bin`
+    const root = tempDir()
+    put(root, 'min.js', `TOKEN${'x'.repeat(3 * 1024 * 1024)}\n`)
+    const out = await createGrepTool(scriptDocker()).execute({ pattern: 'TOKEN' }, makeCtx(root))
+    expect(out).toMatch(/^min\.js:1:TOKENx+ \[line cut\]\n/)
+    const timedOut = await createGrepTool(cannedDocker('a.ts:7:partial', 124)).execute(
+      { pattern: 'partial' },
+      makeCtx(root),
+    )
+    expect(timedOut).toMatch(/^a\.ts:7:partial \[line cut\]\n/)
+  })
+})
+
+const FILTER_TREE = [
+  'top.ts',
+  'top.js',
+  'src/a.ts',
+  'src/a.test.ts',
+  'src/deep/b.tsx',
+  'other/src/c.ts',
+]
+
+const FILTER_CASES: Array<[string, string[]]> = [
+  ['*.ts', ['other/src/c.ts', 'src/a.test.ts', 'src/a.ts', 'top.ts']],
+  ['src/*.ts', ['src/a.test.ts', 'src/a.ts']],
+  ['**/*.ts', ['other/src/c.ts', 'src/a.test.ts', 'src/a.ts', 'top.ts']],
+  ['*.{js,tsx}', ['src/deep/b.tsx', 'top.js']],
+  ['/top.[jt]s', ['top.js', 'top.ts']],
+  ['!*.ts', ['src/deep/b.tsx', 'top.js']],
+  ['!src', ['top.js', 'top.ts']],
+]
+
+const hitFiles = (out: string) =>
+  out === 'No matches.' ? [] : lines(out).map((l) => l.split(':')[0]).sort()
+
+describe.each([
+  ['walker', () => (noRipgrep(), createGrepTool())],
+  [
+    'docker without rg',
+    () => {
+      noRipgrep()
+      process.env.PATH = `${process.env.PATH}:/usr/bin:/bin`
+      return createGrepTool(scriptDocker())
+    },
+  ],
+])('Grep glob filter: %s', (_name, makeTool) => {
+  test.each(FILTER_CASES)('%s', async (glob, expected) => {
+    const tool = makeTool()
+    const root = tempDir()
+    for (const rel of FILTER_TREE) put(root, rel, 'TOKEN\n')
+    const out = await tool.execute({ pattern: 'TOKEN', glob }, makeCtx(root))
+    expect(hitFiles(out)).toEqual(expected)
+  })
+
+  test('is relative to the search path, and applies to a single file', async () => {
+    const tool = makeTool()
+    const root = tempDir()
+    for (const rel of FILTER_TREE) put(root, rel, 'TOKEN\n')
+    const sub = await tool.execute({ pattern: 'TOKEN', path: 'src', glob: 'deep/*' }, makeCtx(root))
+    expect(hitFiles(sub)).toEqual(['src/deep/b.tsx'])
+    const one = { pattern: 'TOKEN', path: 'src/a.ts' }
+    expect(await tool.execute({ ...one, glob: '*.ts' }, makeCtx(root))).toBe('src/a.ts:1:TOKEN')
+    expect(await tool.execute({ ...one, glob: '*.js' }, makeCtx(root))).toBe('No matches.')
+  })
+
+  test('filters before the output limit', async () => {
+    const tool = makeTool()
+    const root = tempDir()
+    put(root, 'a.log', `TOKEN ${'p'.repeat(1000)}\n`.repeat(3000))
+    put(root, 'z.ts', 'TOKEN\n')
+    const out = await tool.execute({ pattern: 'TOKEN', glob: '*.ts' }, makeCtx(root))
+    expect(out).toBe('z.ts:1:TOKEN')
+  })
+})
+
+describe('Grep glob filter: rg arguments', () => {
+  const report = `echo "./src/a.ts:1:$(basename "$PWD")"
+prev=''
+for a in "$@"; do [ "$prev" = '--glob' ] && echo "./glob:1:$a"; prev=$a; done`
+
+  test.each([
+    ['local', () => createGrepTool()],
+    ['docker', () => createGrepTool(scriptDocker())],
+  ])('%s runs rg in the search root, with the filter before the ignore rules', async (_n, make) => {
+    fakeRipgrep(report)
+    const root = tempDir()
+    put(root, 'pkg/src/a.ts')
+    const out = await make().execute(
+      { pattern: 'x', path: 'pkg', glob: 'src/*.ts' },
+      makeCtx(root),
+    )
+    const got = out.split('\n')
+    expect(got[0]).toBe('pkg/src/a.ts:1:pkg')
+    expect(got[1]).toBe('pkg/glob:1:src/*.ts')
+    expect(got[2]).toBe('pkg/glob:1:!node_modules')
+  })
+})
+
+describe('rg failures', () => {
+  test.each([
+    ['local', () => createGrepTool()],
+    ['docker', () => createGrepTool(scriptDocker())],
+  ])('%s: an error status or a signal is never "no matches"', async (_name, make) => {
+    const root = tempDir()
+    for (const body of ['exit 3', 'kill -9 $$']) {
+      fakeRipgrep(body)
+      expect(await make().execute({ pattern: 'x' }, makeCtx(root))).toMatch(/^Grep failed:/)
+      fakeRipgrep(`echo 'a.ts:1:x'\n${body}`)
+      const partial = await make().execute({ pattern: 'x' }, makeCtx(root))
+      expect(partial).toMatch(/^a\.ts:1:x\n\[search incomplete: /)
+    }
+  })
+
+  test.each([
+    ['local', () => createGrepTool()],
+    ['docker', () => createGrepTool(scriptDocker())],
+  ])('%s: exit 2 keeps the matches it printed', async (_name, make) => {
+    const root = tempDir()
+    fakeRipgrep(`echo 'a.ts:1:x'\necho 'locked: Permission denied' >&2\nexit 2`)
+    const out = await make().execute({ pattern: 'x' }, makeCtx(root))
+    expect(out).toMatch(/^a\.ts:1:x\n\[search incomplete: .*Permission denied/)
   })
 })

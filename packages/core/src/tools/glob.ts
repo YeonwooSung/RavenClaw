@@ -92,7 +92,9 @@ export function capInMessage(text: string, cap = IN_MESSAGE_CAP): string {
 /** Result text for a search. Notices stay whole when the body has to be cut. */
 export function searchOutput(lines: string[], emptyText: string, notices: string[]): string {
   const tail = notices.map((notice) => `\n[${notice}]`).join('')
-  const body = lines.length > 0 ? lines.join('\n') : emptyText
+  // A search that was cut short cannot say that nothing exists.
+  const empty = notices.length > 0 ? emptyText.replace(/\.$/, ' in the searched part.') : emptyText
+  const body = lines.length > 0 ? lines.join('\n') : empty
   return capInMessage(body, IN_MESSAGE_CAP - tail.length) + tail
 }
 
@@ -277,7 +279,7 @@ async function globByDocker(
       signal: ctx.signal,
     })
     if (ctx.signal.aborted) throw abortError()
-    const found = readSandboxResult(result)
+    const found = readSandboxResult(result, 'glob')
     if ('error' in found) return capInMessage(`Glob failed: ${found.error}`)
     // find prints one line per visited file, so the visit limit is counted here.
     if (found.lines.length > maxVisited) {

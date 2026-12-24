@@ -116,7 +116,10 @@ export function assembleRequest(state: LoopState): ProviderRequest {
 const CONTEXT_OVERFLOW =
   /prompt (is )?too long|context.?length|too many tokens|input is too long|exceeds? the context window/i
 // Messages that mention tokens or length but that compacting cannot fix.
-const RATE_LIMIT = /rate.?limit|per (second|minute|hour|day)|\b[TR]PM\b/i
+const RATE_LIMIT = /rate.?limit|per (second|min(ute)?|hour|day)\b|\b[TR]PM\b/i
+// The context limit is stated and the request does not fit it, even if max_tokens is named too.
+const REQUEST_OVER_LIMIT =
+  /context (length|limit|window)\b.*?(your (request|prompt|messages?|input)\b|you requested|input tokens)|exceeds? (the )?context (limit|window)/is
 const OUTPUT_LIMIT_INVALID =
   /max_(completion_|output_)?tokens\b.{0,40}?(too large|must be|should be|cannot exceed)/i
 
@@ -125,7 +128,9 @@ export function isContextOverflow(error: unknown): boolean {
   if (status === 413) return true
   if (status === 429) return false
   const message = error instanceof Error ? error.message : String(error)
-  if (RATE_LIMIT.test(message) || OUTPUT_LIMIT_INVALID.test(message)) return false
+  if (RATE_LIMIT.test(message)) return false
+  if (REQUEST_OVER_LIMIT.test(message)) return true
+  if (OUTPUT_LIMIT_INVALID.test(message)) return false
   return CONTEXT_OVERFLOW.test(message)
 }
 

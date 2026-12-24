@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
-import { isAbsolute, resolve } from 'node:path'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { basename, isAbsolute, resolve } from 'node:path'
 import type { Tool, ToolContext } from '../types'
 import {
   DEFAULT_IGNORE_DIR_NAMES,
@@ -10,7 +10,6 @@ import {
   WALK_MAX_FILES,
   WALK_MAX_VISITED,
   capInMessage,
-  matchGlob,
   posixRel,
   searchOutput,
   walkFiles,
@@ -19,14 +18,17 @@ import {
 } from './glob'
 import { parseWithSchema } from './parse'
 import {
-  OUTPUT_LIMIT_NOTICE,
   SEARCH_MAX_OUTPUT_BYTES,
   SEARCH_TIMEOUT_MS,
+  compileFileFilter,
   execSandboxSearch,
   isAbortError,
+  outputLimitNotice,
+  ripgrepErrorNotice,
   readSandboxResult,
   timeoutNotice,
   wholeLines,
+  type FileFilter,
 } from './sandbox-search'
 import type { TerminalBackend } from './terminal-backend'
 import { assertInsideWorkspace } from './workspace-fs'
@@ -76,7 +78,7 @@ export function createGrepTool(
   return {
     name: 'Grep',
     description:
-      'Search file contents for a regular expression. Optional path is a file or directory (defaults to the turn cwd). Optional glob or include filters file names. Uses ripgrep when available, otherwise a bounded walk (depth 20, 50000 files, 10 MB read). Returns matches from up to 200 files; the result says when it was cut. Ignores node_modules, .git, dist, build, .next, coverage, vendor, and target. In-message output is capped at 20000 characters and is never disk-persisted.',
+      'Search file contents for a regular expression. Optional path is a file or directory (defaults to the turn cwd). Optional glob or include filters files: without a slash it matches file names at any depth, with one it is relative to the search path. Uses ripgrep when available, otherwise a bounded walk (depth 20, 50000 files, 10 MB read). Returns matches from up to 200 files; the result says when it was cut. Ignores node_modules, .git, dist, build, .next, coverage, vendor, and target. In-message output is capped at 20000 characters and is never disk-persisted.',
     inputSchema,
     parse(input: unknown) {
       return parseWithSchema<GrepInput>(inputSchema, input)
@@ -100,9 +102,20 @@ export function createGrepTool(
         const message = error instanceof Error ? error.message : String(error)
         return `Grep failed: ${message}`
       }
-      const fileFilter = input.glob ?? input.include
       if (!existsSync(searchRoot)) {
         return `Grep failed: path does not exist: ${input.path}`
+      }
+      const glob = input.glob ?? input.include
+      let fileFilter: FileFilter | undefined
+      try {
+        fileFilter = glob === undefined ? undefined : compileFileFilter(glob)
+      } catch {
+        return `Grep failed: invalid glob: ${glob}`
+      }
+      // A named file is checked here: rg does not apply globs to files given to it.
+      if (fileFilter !== undefined && statSync(searchRoot).isFile()) {
+        if (!fileFilter.matches(basename(searchRoot))) return NO_MATCHES
+        fileFilter = undefined
       }
       if (backend?.kind === 'docker') {
         return grepByDocker(backend, input, ctx, searchRoot, cwd, fileFilter, maxVisited)
@@ -122,7 +135,7 @@ async function grepByDocker(
   ctx: ToolContext,
   searchRoot: string,
   cwd: string,
-  fileFilter: string | undefined,
+  fileFilter: FileFilter | undefined,
   maxVisited: number,
 ): Promise<string> {
   try {
@@ -138,16 +151,10 @@ async function grepByDocker(
       signal: ctx.signal,
     })
     if (ctx.signal.aborted) throw abortError()
-    const found = readSandboxResult(result)
+    const found = readSandboxResult(result, 'grep')
     if ('error' in found) return capInMessage(`Grep failed: ${found.error}`)
-    const keep =
-      fileFilter === undefined
-        ? undefined
-        : (file: string) => {
-            const abs = isAbsolute(file) ? file : resolve(cwd, file)
-            return matchGlob(fileFilter, posixRel(searchRoot, abs))
-          }
-    return hitOutput(found.lines, cwd, [...found.notices, ...walkLimitNotices(found.limits, maxVisited)], keep)
+    const notices = [...found.notices, ...walkLimitNotices(found.limits, maxVisited)]
+    return hitOutput(found.lines, cwd, searchRoot, notices)
   } catch (error) {
     if (isAbortError(error) || ctx.signal.aborted) throw abortError()
     const message = error instanceof Error ? error.message : String(error)
@@ -159,7 +166,7 @@ async function tryRipgrep(
   pattern: string,
   searchRoot: string,
   cwd: string,
-  fileFilter: string | undefined,
+  fileFilter: FileFilter | undefined,
   signal: AbortSignal,
   timeoutMs: number,
 ): Promise<string | undefined> {
@@ -171,31 +178,39 @@ async function tryRipgrep(
     '--color=never',
     '--no-config',
   ]
+  // The user's glob comes first: rg gives later globs priority, and the ignore rules must win.
+  if (fileFilter !== undefined) args.push('--glob', fileFilter.glob)
   for (const dir of DEFAULT_IGNORE_DIR_NAMES) {
     args.push('--glob', `!${dir}`)
     args.push('--glob', `!${dir}/**`)
   }
-  if (fileFilter !== undefined) args.push('--glob', fileFilter)
-  args.push('--', pattern, searchRoot)
+  // rg matches globs against its working directory, so it runs inside the search root.
+  const rootIsDir = statSync(searchRoot).isDirectory()
+  args.push('--', pattern, rootIsDir ? './' : searchRoot)
 
-  const result = await runRipgrep(args, cwd, signal, timeoutMs)
+  const result = await runRipgrep(args, rootIsDir ? searchRoot : cwd, signal, timeoutMs)
   if (result === undefined) return undefined
-  if (result.cut === undefined && result.status === 2) {
-    const err = result.stderr.trim()
-    return capInMessage(`Grep failed: ${err || 'ripgrep error'}`)
-  }
   if (result.cut === 'timeout' && result.stdout === '') {
     return `Grep failed: the search timed out after ${timeoutMs / 1000}s with no results. Narrow the search with path or glob.`
   }
-  const stdout =
-    result.cut === undefined ? result.stdout : wholeLines(result.stdout, SEARCH_MAX_OUTPUT_BYTES)
-  const notices =
-    result.cut === 'output'
-      ? [OUTPUT_LIMIT_NOTICE]
-      : result.cut === 'timeout'
-        ? [timeoutNotice(timeoutMs)]
-        : []
-  return hitOutput(stdout.split('\n').filter((line) => line !== ''), cwd, notices)
+  let { stdout } = result
+  const notices: string[] = []
+  if (result.cut !== undefined) {
+    notices.push(
+      result.cut === 'output'
+        ? outputLimitNotice(SEARCH_MAX_OUTPUT_BYTES)
+        : timeoutNotice(timeoutMs),
+    )
+    stdout = wholeLines(stdout, SEARCH_MAX_OUTPUT_BYTES, true)
+  } else if (result.status !== 0 && result.status !== 1) {
+    if (stdout === '') {
+      const reason = result.status === null ? 'ended by a signal' : `exit status ${result.status}`
+      return capInMessage(`Grep failed: ${result.stderr.trim() || `ripgrep: ${reason}`}`)
+    }
+    notices.push(ripgrepErrorNotice(result.stderr, result.status))
+    stdout = wholeLines(stdout, SEARCH_MAX_OUTPUT_BYTES, true)
+  }
+  return hitOutput(stdout.split('\n').filter((line) => line !== ''), cwd, searchRoot, notices)
 }
 
 interface RipgrepRun {
@@ -276,7 +291,7 @@ async function grepByWalk(
   pattern: string,
   searchRoot: string,
   cwd: string,
-  fileFilter: string | undefined,
+  fileFilter: FileFilter | undefined,
   signal: AbortSignal,
   maxVisited: number,
 ): Promise<string> {
@@ -294,7 +309,7 @@ async function grepByWalk(
   let bytesCapped = false
 
   const limits = await walkFiles(searchRoot, cwd, { signal, maxVisited }, (file) => {
-    if (fileFilter !== undefined && !matchGlob(fileFilter, file.relToRoot)) return true
+    if (fileFilter !== undefined && !fileFilter.matches(file.relToRoot)) return true
 
     const remaining = WALK_MAX_BYTES - scanned
     if (remaining <= 0) {
@@ -346,16 +361,15 @@ async function grepByWalk(
 function hitOutput(
   lines: string[],
   cwd: string,
+  searchRoot: string,
   notices: string[],
-  keep?: (file: string) => boolean,
 ): string {
   const seenFiles = new Set<string>()
   const out: string[] = []
   let capped = false
   for (const raw of lines) {
-    const formatted = relativizeHit(raw, cwd)
+    const formatted = relativizeHit(raw, cwd, searchRoot)
     const file = hitFile(formatted)
-    if (keep !== undefined && (file === undefined || !keep(file))) continue
     if (file !== undefined && !seenFiles.has(file)) {
       if (seenFiles.size >= WALK_MAX_FILES) {
         capped = true
@@ -368,14 +382,16 @@ function hitOutput(
   return searchOutput(out, NO_MATCHES, capped ? [HIT_FILES_NOTICE, ...notices] : notices)
 }
 
-function relativizeHit(line: string, cwd: string): string {
+function relativizeHit(line: string, cwd: string, searchRoot: string): string {
   const match = /^(.+?):(\d+):(.*)$/.exec(line)
   if (!match) return line
   const file = match[1]
   const lineNo = match[2]
   const text = match[3]
   if (file === undefined || lineNo === undefined || text === undefined) return line
-  const rel = isAbsolute(file) ? posixRel(cwd, file) : file.replace(/\\/g, '/')
+  // rg run inside the search root prints ./-relative paths.
+  const abs = file.startsWith('./') ? resolve(searchRoot, file) : file
+  const rel = isAbsolute(abs) ? posixRel(cwd, abs) : abs.replace(/\\/g, '/')
   return `${rel}:${lineNo}:${text}`
 }
 
