@@ -21,7 +21,7 @@ import { getLastRequestAt } from '../compact/last-request'
 import { promptTokens } from '../cost/tracker'
 import { compactThreshold, hardLimit, shouldAutocompact } from '../compact/policy'
 import { takeChildOutput } from '../tools/set-output'
-import { applyToolResultBudget, microcompact, runAutocompact } from '../compact/prune'
+import { applyToolResultBudget, compactFailureNotice, microcompact, runAutocompact, selectCompactSpan } from '../compact/prune'
 import { compactSummary } from '../compact/summarize'
 import { decidePermission, verifyExternalFileApproval } from '../permissions/pipeline'
 import { isMutatingTool } from '../permissions/modes'
@@ -52,7 +52,7 @@ import {
   resolveToolAlias,
   unknownToolText,
 } from './pairing'
-import { repairRoleAlternation, selectProtectedTail } from './repair'
+import { isRestoredNotes, repairRoleAlternation } from './repair'
 import { loadNearestSubdirAgents } from '../prompt/subdir-agents'
 import { injectMidTurnHint } from '../prompt/cache'
 import type { ResearchToolResult } from '../research/types'
@@ -70,6 +70,8 @@ export interface LoopState extends QueryLoopOptions {
   toolResults: Array<Extract<Message, { role: 'tool' }>>
   compactFailures: number
   compactBoundaryId?: string | undefined
+  /** Compaction failures already shown this turn. */
+  compactErrors?: Set<string>
   lastStopReason: string | null
   fallbackUsed: boolean
   modelAttempts: number
@@ -301,7 +303,9 @@ export async function* maybeCompact(
   const afterCheap = compactDecision(state)
   if (afterCheap === 'skip') return { action: 'continue' }
 
-  const before = estimateTokens(state.turn.messages)
+  // Old notes do not count as freed: they are only exchanged for new ones. Counting them would make every
+  // compaction look useful, and one would run each round.
+  const before = estimateTokens(state.turn.messages.filter((msg) => !isRestoredNotes(msg)))
   const measured = freshAnchor(state) !== undefined
   // Called when compaction cannot make the transcript smaller. A provider that reports usage can still accept a
   // request at the hard limit, and if it refuses, the overflow recovery can cut more. An estimate has to decide here.
@@ -314,11 +318,14 @@ export async function* maybeCompact(
   // cut. A count above the maximum means that this was done. A round under the limit allows it again.
   if (state.compactFailures > maxFailures) return withoutReduction()
 
-  const tail = selectProtectedTail(state.turn.messages, state.compact.protectLastMessages)
-  const cut = state.turn.messages.length - tail.length
-  if (cut <= 0) return withoutReduction()
+  const { middle } = await selectCompactSpan({
+    messages: state.turn.messages,
+    protectLastMessages: state.compact.protectLastMessages,
+    store: state.store,
+    sessionId: state.turn.sessionId,
+  })
+  if (middle.length === 0) return withoutReduction()
 
-  const middle = state.turn.messages.slice(0, cut)
   try {
     const summary = await compactSummary(
       middle,
@@ -346,8 +353,14 @@ export async function* maybeCompact(
     state.compactBoundaryId = result.messages.at(-1)?.id
     yield { type: 'compact', summary, generation: result.generation }
     return smaller ? { action: 'continue' } : withoutReduction()
-  } catch {
+  } catch (error) {
     state.compactFailures += 1
+    const message = compactFailureNotice(error)
+    state.compactErrors ??= new Set()
+    if (!isAbortError(error) && !state.compactErrors.has(message)) {
+      state.compactErrors.add(message)
+      yield { type: 'status', message, level: 'warning' }
+    }
     return state.compactFailures >= maxFailures ? withoutReduction() : { action: 'continue' }
   }
 }

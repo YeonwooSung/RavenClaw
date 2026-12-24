@@ -31,6 +31,7 @@ export {
 export type { SkillPruneResult, IdlePruneResult } from './skills/prune'
 export {
   buildPostCompactMessages,
+  isRestoredNotes,
   midTurnKind,
   repairRoleAlternation,
   selectProtectedTail,

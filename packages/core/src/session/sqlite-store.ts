@@ -887,15 +887,22 @@ export function createSqliteStore(dbPath: string): SessionStore {
         summaryText: string
         inserted: Message[]
         boundaryId: string | null
+        dropIds?: string[]
       },
     ) => {
       const session = selectSession.get(sessionId) as SessionRow | null
       if (!session) throw new PersistError('unknown', `session not found: ${sessionId}`)
       assertCompactSpliceInserted(opts.inserted)
       assertNewMessageIds(opts.inserted, (id) => selectMessageById.get(id) != null)
-      const pathIds = new Set(readLeafPath(sessionId).map((message) => message.id))
+      const path = readLeafPath(sessionId).map((message) => message.id)
+      const pathIds = new Set(path)
       if (opts.boundaryId !== null && !pathIds.has(opts.boundaryId)) {
         throw new PersistError('unknown', 'compact boundary is not on this path')
+      }
+      const dropped = new Set(opts.dropIds)
+      const kept = opts.boundaryId === null ? [] : path.slice(path.indexOf(opts.boundaryId))
+      if ([...dropped].some((id) => !kept.includes(id, 1))) {
+        throw new PersistError('unknown', 'compact can only drop rows after the boundary')
       }
       if (opts.boundaryId !== null) {
         throwIfCompactMovesBranch(
@@ -922,6 +929,18 @@ export function createSqliteStore(dbPath: string): SessionStore {
       if (!last) throw new PersistError('unknown', 'invalid compact splice')
       if (opts.boundaryId !== null) {
         updateParent.run(last.id, opts.boundaryId)
+        if (dropped.size > 0) {
+          let keptId = opts.boundaryId
+          for (const id of kept.slice(1)) {
+            if (dropped.has(id)) inactivateMessage.run(id)
+            else {
+              updateParent.run(keptId, id)
+              keptId = id
+            }
+          }
+          updateLeaf.run(keptId, sessionId)
+          unindexMessagesFts(db, [...dropped])
+        }
       } else {
         updateLeaf.run(last.id, sessionId)
       }

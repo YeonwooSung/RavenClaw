@@ -3,14 +3,13 @@ import type { Message, ProviderErrorLike, ProviderRequest, StreamEvent, TokenUsa
 import type { LoopState, PhaseResult } from './phases'
 import type { ResearchModelAttempt } from '../research/types'
 import { markLastRequestAt } from '../compact/last-request'
-import { runAutocompact } from '../compact/prune'
+import { runAutocompact, selectCompactSpan } from '../compact/prune'
 import { compactSummary } from '../compact/summarize'
 import { getModelProfile } from '../cost/models'
 import { forgetReadsNotInTail } from '../tools/read-files'
 import { filterToolsForTurn } from '../tools/skill'
 import { isAbortError, nextOrAbort } from './abort'
 import { suffixGraceNotice } from './budget'
-import { selectProtectedTail } from './repair'
 
 function addUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
   return {
@@ -331,16 +330,19 @@ async function* reactiveCompact(
   if (state.turn.abort.signal.aborted) return { ok: false, aborted: true }
   try {
     // A provider rejection after proactive compaction needs a smaller tail.
-    // selectProtectedTail still keeps complete tool-call/result pairs.
+    // selectCompactSpan still keeps complete tool-call/result pairs.
     const compact = state.compactBoundaryId === undefined ? state.compact : {
       ...state.compact,
       protectLastMessages: Math.min(state.compact.protectLastMessages,
         Math.max(1, Math.floor(state.turn.messages.length / 2))),
     }
-    const tail = selectProtectedTail(state.turn.messages, compact.protectLastMessages)
-    const cut = state.turn.messages.length - tail.length
-    if (cut <= 0) return { ok: false, aborted: false }
-    const middle = state.turn.messages.slice(0, cut)
+    const { middle } = await selectCompactSpan({
+      messages: state.turn.messages,
+      protectLastMessages: compact.protectLastMessages,
+      store: state.store,
+      sessionId: state.turn.sessionId,
+    })
+    if (middle.length === 0) return { ok: false, aborted: false }
     const summary = await compactSummary(
       middle,
       state.compact,

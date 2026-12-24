@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { buildPostCompactMessages, selectProtectedTail, startsUserTurn } from '../loop/repair'
+import { buildPostCompactMessages, isRestoredNotes, selectProtectedTail } from '../loop/repair'
 import { midTurnRow } from '../prompt/cache'
 import { planFilePath } from '../tools/plan-file'
 import { loadTodos, type TodoItem } from '../tools/todo'
@@ -198,20 +198,60 @@ function collectPlanNote(
   }
 }
 
-function appendUserNotes(messages: Message[], notes: string[]): Message[] {
-  if (notes.length === 0) return messages
+/** One line, since the text of an error can carry a stack trace. */
+export function compactFailureNotice(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error)
+  return `compaction failed: ${(text.trim().split('\n')[0] || 'unknown error').slice(0, 300)}`
+}
+
+function restoredNotesRow(notes: string[]): Extract<Message, { role: 'user' }> {
   const text = notes.join('\n\n')
-  const last = messages[messages.length - 1]
-  if (last && startsUserTurn(last)) {
-    return [
-      ...messages.slice(0, -1),
-      {
-        ...last,
-        blocks: [{ type: 'text', text: `${textOf(last)}\n\n${text}` }],
-      },
-    ]
+  return { ...midTurnRow(text, 'hint'), blocks: [{ type: 'text', text, midTurn: 'hint', restored: true }] }
+}
+
+/** True when the last tool calls still wait for a result, which has to be stored right after them. */
+function awaitsToolResult(messages: Message[]): boolean {
+  const at = messages.findLastIndex((msg) => msg.role !== 'tool')
+  const last = messages[at]
+  if (last?.role !== 'assistant') return false
+  const settled = new Set(messages.slice(at + 1).map((msg) => (msg.role === 'tool' ? msg.toolUseId : '')))
+  return last.blocks.some((block) => block.type === 'tool_use' && !settled.has(block.id))
+}
+
+/**
+ * What a compaction summarises (`middle`) and keeps (`tail`). The tail starts at a row the
+ * store has on its path, so that it can be the boundary. Notes of an earlier compaction are
+ * in neither part; `staleNotes` are those stored after the start of the tail.
+ */
+export async function selectCompactSpan(opts: {
+  messages: Message[]
+  protectLastMessages: number
+  store: SessionStore
+  sessionId: string
+}): Promise<{ middle: Message[]; tail: Message[]; staleNotes: string[] }> {
+  const rows = opts.messages.filter((msg) => !isRestoredNotes(msg))
+  let start = rows.length - selectProtectedTail(rows, opts.protectLastMessages).length
+  let known: Set<string> | undefined
+  try {
+    const stored = await opts.store.loadMessages?.(opts.sessionId)
+    if (stored) known = new Set(stored.map((msg) => msg.id))
+  } catch {
+    // The splice reads the same rows and reports the error.
   }
-  return [...messages, midTurnRow(text, 'hint')]
+  if (known && start > 0 && start < rows.length) {
+    const canStart = (msg: Message) => msg.role !== 'tool' && known.has(msg.id)
+    const next = rows.findIndex((msg, at) => at >= start && canStart(msg))
+    const previous = rows.slice(0, start).findLastIndex(canStart)
+    if (next >= 0) start = next
+    else if (previous > 0) start = previous
+  }
+  const tail = rows.slice(start)
+  const boundary = tail[0] ? opts.messages.indexOf(tail[0]) : opts.messages.length
+  const staleNotes = opts.messages
+    .slice(boundary)
+    .filter((msg) => isRestoredNotes(msg) && known?.has(msg.id) !== false)
+    .map((msg) => msg.id)
+  return { middle: rows.slice(0, start), tail, staleNotes }
 }
 
 export async function runAutocompact(opts: {
@@ -227,9 +267,12 @@ export async function runAutocompact(opts: {
   cwd?: string
   todos?: TodoItem[]
 }): Promise<{ messages: Message[]; generation: number; inactivatedIds: string[] }> {
-  const tail = selectProtectedTail(opts.messages, opts.compact.protectLastMessages)
-  const cut = opts.messages.length - tail.length
-  const middle = opts.messages.slice(0, cut)
+  const { middle, tail, staleNotes } = await selectCompactSpan({
+    messages: opts.messages,
+    protectLastMessages: opts.compact.protectLastMessages,
+    store: opts.store,
+    sessionId: opts.sessionId,
+  })
   const tailIds = new Set(tail.map((msg) => msg.id))
   const summary = await resolveCompactSummary(opts, middle)
   const restored = collectRestoredNotes(
@@ -240,7 +283,6 @@ export async function runAutocompact(opts: {
     opts.todos,
   )
   const built = buildPostCompactMessages(summary, tail)
-  const messages = appendUserNotes(built, restored)
   const generation = opts.generation + 1
   const inserted = built.filter((msg) => !tailIds.has(msg.id))
   await opts.store.spliceCompactPath(opts.sessionId, {
@@ -248,8 +290,17 @@ export async function runAutocompact(opts: {
     summaryText: summary,
     inserted,
     boundaryId: tail[0]?.id ?? null,
+    ...(staleNotes.length > 0 ? { dropIds: staleNotes } : {}),
   })
-  return { messages, generation, inactivatedIds: [] }
+  // The path is complete without the notes, so nothing is lost if this write never happens.
+  if (restored.length === 0 || awaitsToolResult(built)) return { messages: built, generation, inactivatedIds: [] }
+  const notes = restoredNotesRow(restored)
+  try {
+    await opts.store.persistUser(opts.sessionId, notes)
+  } catch {
+    return { messages: built, generation, inactivatedIds: [] }
+  }
+  return { messages: [...built, notes], generation, inactivatedIds: [] }
 }
 
 async function resolveCompactSummary(

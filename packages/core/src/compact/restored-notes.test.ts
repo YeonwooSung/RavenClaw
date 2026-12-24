@@ -1,0 +1,404 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { maybeCompact, type LoopState } from '../loop/phases'
+import { midTurnKind } from '../loop/repair'
+import { createSessionEngine } from '../loop/session-engine'
+import { Verification } from '../loop/verification'
+import { createMemoryStore } from '../session/memory-store'
+import { createSqliteStore } from '../session/sqlite-store'
+import type {
+  CompactPolicy,
+  Message,
+  ModelProfile,
+  Provider,
+  ProviderChunk,
+  ProviderRequest,
+  RoundEnd,
+  SessionEngine,
+  SessionRecord,
+  SessionStore,
+  StreamEvent,
+  Tool,
+} from '../types'
+import { defaultCompactPolicy } from './policy'
+import { runAutocompact } from './prune'
+
+const dirs: string[] = []
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+function temp(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'raven-notes-'))
+  dirs.push(dir)
+  return dir
+}
+
+const stores: Array<[string, () => SessionStore]> = [
+  ['memory', () => createMemoryStore()],
+  ['sqlite', () => createSqliteStore(join(temp(), 'state.db'))],
+]
+
+const model: ModelProfile = {
+  id: 'dummy',
+  contextWindow: 200_000,
+  reserveOutputTokens: 20_000,
+  inputUsdPerMTok: 0,
+  outputUsdPerMTok: 0,
+  cacheReadUsdPerMTok: 0,
+  cacheWriteUsdPerMTok: 0,
+  supportsThinking: false,
+}
+
+const todos = [{ id: 't1', text: 'ship it', status: 'pending' as const }]
+const NOTES = 'Todos:\n- [pending] ship it'
+
+function policy(protectLastMessages: number): CompactPolicy {
+  return { ...defaultCompactPolicy(), enabled: false, llmSummarize: false, protectLastMessages }
+}
+
+function sessionOf(over: Partial<SessionRecord> = {}): SessionRecord {
+  return {
+    id: 's1',
+    createdAt: 1,
+    updatedAt: 1,
+    cwd: temp(),
+    model: 'dummy',
+    permissionMode: 'default',
+    compactGeneration: 0,
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    funding: 'byok',
+    todos,
+    ...over,
+  }
+}
+
+const say = (id: string, role: 'user' | 'assistant', text: string): Message => ({
+  id, role, blocks: [{ type: 'text', text }], createdAt: 1,
+})
+const use = (id: string, callId: string): Message => ({
+  id, role: 'assistant', blocks: [{ type: 'tool_use', id: callId, name: 'Echo', input: {} }], createdAt: 1,
+})
+const result = (id: string, callId: string): Message => ({
+  id, role: 'tool', toolUseId: callId, ok: true, blocks: [{ type: 'text', text: `result ${callId}` }], createdAt: 1,
+})
+
+async function save(store: SessionStore, messages: Message[]): Promise<void> {
+  for (const msg of messages) {
+    if (msg.role === 'user') await store.persistUser('s1', msg)
+    else if (msg.role === 'tool') await store.persistToolResults('s1', [msg])
+    else if (msg.blocks.some((block) => block.type === 'tool_use')) await store.persistToolCalls('s1', msg)
+    else await store.persistAssistant('s1', msg)
+  }
+}
+
+const textOf = (msg: Message | undefined): string =>
+  (msg?.blocks ?? []).map((block) => (block.type === 'text' ? block.text : `[${block.type}]`)).join('')
+const lines = (messages: Message[]): string[] =>
+  messages.map((msg) => `${midTurnKind(msg) ?? msg.role}: ${textOf(msg)}`)
+const noteCount = (messages: Message[]): number =>
+  messages.filter((msg) => textOf(msg).includes(NOTES)).length
+
+const chat = (n: number): Message[] => [say(`u${n}`, 'user', `ask ${n}`), say(`a${n}`, 'assistant', `reply ${n}`)]
+
+for (const [name, open] of stores) {
+  describe(`restored notes on the ${name} store`, () => {
+    async function start(messages: Message[]) {
+      const store = open()
+      await store.createSession(sessionOf())
+      await save(store, messages)
+      let generation = 0
+      return {
+        store,
+        stored: () => store.loadMessages!('s1'),
+        compact: async (from: Message[], protect: number, items = todos) => {
+          const out = await runAutocompact({
+            messages: from, compact: policy(protect), model, store, sessionId: 's1', generation, summary: 'SUMMARY',
+            todos: items,
+          })
+          generation = out.generation
+          return out.messages
+        },
+      }
+    }
+
+    test('are stored as a hint after the last row, and never written into a prompt', async () => {
+      for (const last of [say('p', 'user', 'go'), say('p', 'assistant', 'done')]) {
+        const t = await start([...chat(1), last])
+        const live = await t.compact([...chat(1), last], 1)
+        expect(lines(live).slice(-2)).toEqual([`${last.role}: ${textOf(last)}`, `hint: ${NOTES}`])
+        expect(await t.stored()).toEqual(live)
+        expect((await t.store.loadSession('s1')).messages).toEqual(live)
+      }
+    })
+
+    test('a later tail that starts at the notes row compacts, with one fresh copy', async () => {
+      const t = await start([...chat(1), ...chat(2)])
+      let live = await t.compact([...chat(1), ...chat(2)], 2)
+      await save(t.store, chat(3))
+      live = await t.compact([...live, ...chat(3)], 3, [{ ...todos[0]!, text: 'newer' }])
+      expect(noteCount(live)).toBe(0)
+      expect(lines(live)).toEqual([
+        'user: SUMMARY', 'assistant: reply 2', 'user: ask 3', 'assistant: reply 3', 'hint: Todos:\n- [pending] newer',
+      ])
+      expect(await t.stored()).toEqual(live)
+    })
+
+    test('old notes inside or at the end of the tail are replaced, in the branch list too', async () => {
+      const t = await start([...chat(1), ...chat(2)])
+      let live = await t.compact([...chat(1), ...chat(2)], 2)
+      const once = lines(live)
+      live = await t.compact(live, 2)
+      expect(lines(live)).toEqual(once)
+      expect(await t.stored()).toEqual(live)
+      await save(t.store, chat(3))
+      live = await t.compact([...live, ...chat(3)], 4)
+      expect(noteCount(live)).toBe(1)
+      expect(lines(live).slice(2)).toEqual([
+        'user: ask 2', 'assistant: reply 2', 'user: ask 3', 'assistant: reply 3', `hint: ${NOTES}`,
+      ])
+      expect(await t.stored()).toEqual(live)
+      expect(noteCount((await t.store.listBranchNodes('s1')).map((node) => node.message))).toBe(1)
+      live = await t.compact(live, 4, [])
+      expect(noteCount(live)).toBe(0)
+      expect(await t.stored()).toEqual(live)
+    })
+
+    test('a failed notes write keeps the compaction and leaves the notes out of both', async () => {
+      const t = await start([...chat(1), ...chat(2)])
+      const persistUser = t.store.persistUser
+      t.store.persistUser = async () => {
+        throw new Error('disk full')
+      }
+      let live = await t.compact([...chat(1), ...chat(2)], 2)
+      expect(lines(live)).toHaveLength(4)
+      expect(noteCount(live)).toBe(0)
+      expect(await t.stored()).toEqual(live)
+      t.store.persistUser = persistUser
+      live = await t.compact(live, 2)
+      expect(noteCount(live)).toBe(1)
+      expect(await t.stored()).toEqual(live)
+    })
+
+    test('a tail that starts at a row the store does not know starts at the next one it knows', async () => {
+      const unstored = say('x', 'user', 'unstored')
+      const rows = [...chat(1), unstored, use('c', 'c1'), result('r', 'c1')]
+      const t = await start(rows.filter((msg) => msg !== unstored))
+      const live = await t.compact(rows, 3)
+      expect(lines(live)).toEqual(['user: SUMMARY', 'assistant: [tool_use]', 'tool: result c1', `hint: ${NOTES}`])
+      expect(await t.stored()).toEqual(live)
+    })
+
+    test('a tail of unknown rows only starts at the last known row before it', async () => {
+      const t = await start([...chat(1), ...chat(2)])
+      const live = await t.compact([...chat(1), ...chat(2), say('x', 'user', 'unstored')], 1)
+      expect(lines(live).slice(0, 3)).toEqual(['user: SUMMARY', 'assistant: reply 2', 'user: unstored'])
+      expect((await t.stored()).map((msg) => msg.id)).toEqual(live.filter((msg) => msg.id !== 'x').map((msg) => msg.id))
+    })
+
+    test('history the store never had is summarised, not refused', async () => {
+      const t = await start(chat(3))
+      const live = await t.compact([...chat(1), ...chat(2), ...chat(3)], 4)
+      expect(lines(live).slice(2)).toEqual(['user: ask 3', 'assistant: reply 3', `hint: ${NOTES}`])
+      expect(await t.stored()).toEqual(live)
+    })
+
+    test('notes never come between a tool call and its late result', async () => {
+      const t = await start([...chat(1), say('u', 'user', 'go'), use('c', 'c1')])
+      const live = await t.compact([...chat(1), say('u', 'user', 'go'), use('c', 'c1')], 2)
+      expect(await t.stored()).toEqual(live)
+      await t.store.persistToolResults('s1', [result('r', 'c1') as Extract<Message, { role: 'tool' }>])
+      expect((await t.store.loadSession('s1')).messages.at(-1)).toMatchObject({ id: 'r', ok: true })
+    })
+
+    test('the store refuses to drop a row that is not after the boundary', async () => {
+      const t = await start([...chat(1), ...chat(2)])
+      for (const id of ['u1', 'u2', 'missing']) {
+        await expect(
+          t.store.spliceCompactPath('s1', {
+            generation: 1, summaryText: 's', inserted: [say('s', 'user', 's')], boundaryId: 'u2', dropIds: [id],
+          }),
+        ).rejects.toThrow('compact can only drop rows after the boundary')
+      }
+      expect(await t.stored()).toHaveLength(4)
+    })
+  })
+
+  describe(`compaction in a session on the ${name} store`, () => {
+    const echo: Tool = {
+      name: 'Echo',
+      description: 'echo',
+      inputSchema: { type: 'object' },
+      parse: (value: unknown) => ({ ok: true as const, value }),
+      isConcurrencySafe: () => true,
+      isReadOnly: () => true,
+      checkPermissions: async () => ({ behavior: 'allow' as const, reason: 'mode' as const }),
+      execute: async () => 'echoed',
+    }
+
+    async function setup(protect: number, onRequest?: (n: number, engine: SessionEngine) => ProviderChunk[] | undefined) {
+      const store = open()
+      const session = sessionOf()
+      await store.createSession(session)
+      const requests: ProviderRequest[] = []
+      let engine: SessionEngine
+      const provider: Provider = {
+        id: 'fake',
+        apiMode: 'openai_compat',
+        profile: () => model,
+        async *stream(req) {
+          requests.push(structuredClone(req))
+          yield* onRequest?.(requests.length, engine) ?? [
+            { type: 'text_delta', text: `reply ${requests.length}` },
+            { type: 'stop', reason: 'end' },
+          ]
+        },
+      }
+      const make = (record: SessionRecord, messages?: Message[]) => createSessionEngine({
+        session: record, provider, store, tools: [echo], compact: policy(protect), model, maxRounds: 10,
+        askUser: async () => 'deny', ...(messages ? { messages } : {}),
+      })
+      engine = await make(session)
+      return { store, session, engine, requests, make, stored: () => store.loadMessages!(session.id) }
+    }
+
+    async function run(engine: SessionEngine, text: string): Promise<{ end: RoundEnd; events: StreamEvent[] }> {
+      const events: StreamEvent[] = []
+      const gen = engine.submitMessage(text)
+      while (true) {
+        const next = await gen.next()
+        if (next.done) return { end: next.value, events }
+        events.push(next.value)
+      }
+    }
+    const warnings = (events: StreamEvent[]) =>
+      events.flatMap((event) => (event.type === 'status' && event.level === 'warning' ? [event.message] : []))
+
+    test('/compact works again right away and after one more turn', async () => {
+      const t = await setup(3)
+      for (const text of ['1', '2', '3']) await run(t.engine, text)
+      await t.engine.compactNow()
+      await t.engine.compactNow()
+      expect(noteCount(await t.stored())).toBe(1)
+      await run(t.engine, '4')
+      await t.engine.compactNow()
+      await run(t.engine, '5')
+      expect(noteCount(await t.stored())).toBe(1)
+      expect(t.requests.at(-1)?.messages[0]?.role).toBe('user')
+      expect(t.requests.at(-1)?.messages.at(-1)?.role).toBe('user')
+    })
+
+    test('/compact during a turn runs after it and the turn completes', async () => {
+      const t = await setup(3, (n, engine) => {
+        if (n === 4) void engine.compactNow()
+        return undefined
+      })
+      for (const text of ['1', '2', '3']) await run(t.engine, text)
+      await t.engine.compactNow()
+      expect(await run(t.engine, '4')).toMatchObject({ end: { reason: 'completed' } })
+      expect(t.engine.session.compactGeneration).toBe(2)
+      expect(noteCount(await t.stored())).toBe(1)
+    })
+
+    test('a /compact that fails after a turn is a notice of its own', async () => {
+      const t = await setup(2, (n, engine) => {
+        if (n >= 3) void engine.compactNow()
+        return undefined
+      })
+      for (const text of ['1', '2']) await run(t.engine, text)
+      const splice = t.store.spliceCompactPath
+      t.store.spliceCompactPath = async () => {
+        throw new Error('disk full')
+      }
+      const third = await run(t.engine, '3')
+      expect(third.end).toEqual({ reason: 'completed' })
+      expect(warnings(third.events)).toEqual(['compaction failed: disk full'])
+      expect((await t.store.loadSession(t.session.id)).session.lastEnd).toEqual({ reason: 'completed' })
+
+      // Nobody reads the events of a closed stream, so the next turn shows the notice.
+      const gen = t.engine.submitMessage('4')
+      while ((await gen.next()).value?.type !== 'text_delta') { /* wait for the reply */ }
+      await gen.return({ reason: 'aborted' })
+      t.store.spliceCompactPath = splice
+      const fifth = await run(t.engine, '5')
+      expect(warnings(fifth.events)).toEqual(['compaction failed: disk full'])
+      expect(fifth.end).toEqual({ reason: 'completed' })
+    })
+
+    test('overflow recovery works when the tail starts at the notes', async () => {
+      let overflowAt = 0
+      const t = await setup(4, (n) => {
+        if (n === overflowAt) throw Object.assign(new Error('prompt is too long'), { status: 413 })
+        return undefined
+      })
+      for (const text of ['1', '2', '3']) await run(t.engine, text)
+      await t.engine.compactNow()
+      await run(t.engine, '4')
+      overflowAt = 5
+      // [notes, 4, reply, 5] is the protected tail here.
+      expect((await run(t.engine, '5')).end).toEqual({ reason: 'completed' })
+      const stored = await t.stored()
+      expect(noteCount(stored)).toBe(1)
+      expect(lines(stored).slice(-3)).toEqual(['user: 5', `hint: ${NOTES}`, 'assistant: reply 6'])
+      expect(await t.engine.rewindLast()).toMatchObject({ ok: true, droppedText: '5' })
+      expect(noteCount(await t.stored())).toBe(0)
+    })
+
+    test('rewind after a compaction with notes goes back to prompts, live and resumed', async () => {
+      const t = await setup(4)
+      for (const text of ['1', '2', '3']) await run(t.engine, text)
+      await t.engine.compactNow()
+      const loaded = await t.store.loadSession(t.session.id)
+      expect(loaded.messages[0]?.role).toBe('user')
+      expect(lines(loaded.messages).at(-1)).toBe(`hint: ${NOTES}`)
+      expect(loaded.session.title).toBe('1')
+      const resumed = await t.make(loaded.session, loaded.messages)
+      await run(resumed, '4')
+      expect(t.requests.at(-1)?.messages.map((msg) => msg.role)).toEqual([
+        'user', 'assistant', 'user', 'assistant', 'user', 'assistant', 'user',
+      ])
+      expect(await resumed.rewindLast()).toMatchObject({ ok: true, droppedText: '4', notice: 'dropped 2 messages' })
+      expect(await resumed.rewindLast()).toMatchObject({ ok: true, droppedText: '3' })
+      expect(noteCount(await t.stored())).toBe(0)
+      await run(resumed, '5')
+      expect((await t.stored()).map(textOf).slice(-3)).toEqual(['reply 2', '5', 'reply 5'])
+    })
+  })
+}
+
+test('an error that stops compaction is shown once per turn, without a stack trace', async () => {
+  const store = createMemoryStore()
+  await store.createSession(sessionOf())
+  const messages = [say('u1', 'user', 'x'.repeat(200_000)), say('a1', 'assistant', 'ok'), ...chat(2)]
+  await save(store, messages)
+  let failure = 'disk full\n    at splice (/src/store.ts:1:1)'
+  store.spliceCompactPath = async () => {
+    throw new Error(failure)
+  }
+  const state = {
+    turn: {
+      id: 't', sessionId: 's1', messages, round: 1, maxRounds: 8, graceUsed: false, abort: new AbortController(),
+      permissionMode: 'default', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, compactGeneration: 0,
+      funding: 'byok', cwd: temp(), model: 'dummy', readFiles: new Set<string>(),
+    },
+    tools: [], store, model: { ...model, contextWindow: 60_000, reserveOutputTokens: 4_000 },
+    compact: { ...policy(2), enabled: true, maxConsecutiveFailures: 9 },
+    provider: { id: 'fake', apiMode: 'openai_compat', profile: () => model, async *stream() {} },
+    askUser: async () => 'deny', compactFailures: 0, verification: new Verification(), todos,
+  } as unknown as LoopState
+  const events: StreamEvent[] = []
+  const step = async () => {
+    const gen = maybeCompact(state)
+    for (let next = await gen.next(); !next.done; next = await gen.next()) events.push(next.value)
+  }
+  await step()
+  await step()
+  failure = 'locked'
+  await step()
+  expect(events).toEqual([
+    { type: 'status', message: 'compaction failed: disk full', level: 'warning' },
+    { type: 'status', message: 'compaction failed: locked', level: 'warning' },
+  ])
+})

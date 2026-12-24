@@ -1,5 +1,6 @@
 import {
   createSqliteStore,
+  isRestoredNotes,
   midTurnKind,
   ravenclawHome,
   type ConfigFlags,
@@ -58,7 +59,12 @@ export async function listCliSessions(opts?: {
   }
 }
 
+function clip(text: string): string {
+  return text.length > 200 ? `${text.slice(0, 200)}…` : text
+}
+
 export function formatMessageLine(message: Message): string {
+  if (isRestoredNotes(message)) return `hint: ${clip(textOf(message))}`
   if (message.role === 'user') return `${midTurnKind(message) ?? 'user'}: ${textOf(message)}`
   if (message.role === 'assistant') {
     const tools = message.blocks.filter((b) => b.type === 'tool_use')
@@ -67,9 +73,7 @@ export function formatMessageLine(message: Message): string {
     const names = tools.map((b) => (b.type === 'tool_use' ? b.name : '')).join(', ')
     return text === '' ? `assistant: [${names}]` : `assistant: ${text} [${names}]`
   }
-  const body = textOf(message)
-  const clipped = body.length > 200 ? `${body.slice(0, 200)}…` : body
-  return `tool(${message.ok ? 'ok' : 'err'}): ${clipped}`
+  return `tool(${message.ok ? 'ok' : 'err'}): ${clip(textOf(message))}`
 }
 
 export function formatSessionTranscript(

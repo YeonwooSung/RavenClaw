@@ -1,6 +1,6 @@
 import { saveToolResults } from './save-tool-results'
 import { resolve } from 'node:path'
-import { runAutocompact } from '../compact/prune'
+import { compactFailureNotice, runAutocompact, selectCompactSpan } from '../compact/prune'
 import { mechanicalSummary } from '../compact/summarize'
 import { loadLifecycleHooks } from '../hooks/lifecycle'
 import { createFileHistory } from '../session/file-history'
@@ -26,7 +26,7 @@ import {
 import { abortTurn, DontAskPromptDismissed, isAbortError, runPrompt } from './abort'
 import type { ResearchTurnEndReason } from '../research/types'
 import { queryLoop } from './query-loop'
-import { selectProtectedTail, startsUserTurn } from './repair'
+import { startsUserTurn } from './repair'
 import { classifyToolOutcome } from './tool-outcome'
 import { Verification } from './verification'
 import { formatSettledOutput } from './format-output'
@@ -176,6 +176,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
 
   // What an interrupted rewind did outside a call that shows its notice.
   let unseenRewindNotice: string | undefined
+  let unseenCompactNotice: string | undefined
 
   async function finishRewind(): Promise<RewindResetResult> {
     const finished = await maybeFinishRewindReset({ session, store: opts.store, messages })
@@ -657,9 +658,13 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
 
   async function runCompactNow(): Promise<void> {
     const source = liveTurn?.messages ?? messages
-    const tail = selectProtectedTail(source, opts.compact.protectLastMessages)
-    const cut = source.length - tail.length
-    if (cut <= 0) return
+    const { middle } = await selectCompactSpan({
+      messages: source,
+      protectLastMessages: opts.compact.protectLastMessages,
+      store: opts.store,
+      sessionId: session.id,
+    })
+    if (middle.length === 0) return
 
     const todos = sessionTodosOf(session)
     const result = await runAutocompact({
@@ -676,7 +681,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
             provider,
             signal: liveTurn?.abort.signal ?? new AbortController().signal,
           }
-        : { summary: mechanicalSummary(source.slice(0, cut)) }),
+        : { summary: mechanicalSummary(middle) }),
     })
     messages = result.messages
     if (liveTurn) {
@@ -687,6 +692,24 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
     session.compactGeneration = result.generation
     session.updatedAt = Date.now()
     await opts.store.upsertSession(session)
+  }
+
+  /** Runs a `/compact` asked for during the turn. A failure is a notice, not an error of that turn. */
+  async function runQueuedCompact(): Promise<void> {
+    if (!compactQueued) return
+    compactQueued = false
+    try {
+      await runCompactNow()
+    } catch (error) {
+      unseenCompactNotice = compactFailureNotice(error)
+    }
+  }
+
+  function* compactNotice(): Generator<StreamEvent, void> {
+    if (unseenCompactNotice === undefined) return
+    const message = unseenCompactNotice
+    unseenCompactNotice = undefined
+    yield { type: 'status', message, level: 'warning' }
   }
 
   async function* replayPendingAsks(): AsyncGenerator<StreamEvent, void> {
@@ -927,6 +950,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         yield { type: 'status', message: unseenRewindNotice, level: 'warning' }
         unseenRewindNotice = undefined
       }
+      yield* compactNotice()
       await whenTreeStop()
       const pending = await listOwnedPendingAsks()
       const unpaired: PendingAsk[] = []
@@ -1037,14 +1061,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         messages = messages.slice(0, -1)
         setLiveTurn(null)
         if (ownsHistoryTurn) fileHistory.endTurn()
-        if (compactQueued) {
-          compactQueued = false
-          try {
-            await runCompactNow()
-          } catch {
-            // keep the persist error
-          }
-        }
+        await runQueuedCompact()
         throw error
       }
 
@@ -1055,6 +1072,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         startedAt: userMsg.createdAt,
       }))
       let researchEnd: ResearchTurnEndReason | undefined
+      let finished: RoundEnd
 
       try {
         if (session.title === undefined || session.title === '') {
@@ -1231,7 +1249,7 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
           })
         }
         researchEnd = end.reason
-        return end
+        finished = end
       } catch (error) {
         if (error instanceof PersistError) researchEnd = 'persist_failed'
         else if (!isAbortError(error)) researchEnd = 'turn_error'
@@ -1250,11 +1268,11 @@ export async function createSessionEngine(opts: SessionEngineOptions): Promise<S
         }
         if (ownsHistoryTurn) fileHistory.endTurn()
         setLiveTurn(null)
-        if (compactQueued) {
-          compactQueued = false
-          await runCompactNow()
-        }
+        await runQueuedCompact()
       }
+      // Not in the finally block: a closed stream has no reader, so the next turn shows it.
+      yield* compactNotice()
+      return finished
       } finally {
         stopLockRenew?.()
       }

@@ -185,7 +185,7 @@ Related CLI: `raven resume [id]`, `raven sessions`, `raven show <id>`.
 `compactNow` (`session-engine.ts`):
 
 - While `liveTurn !== null`, **queues** a one-slot flag and does not splice the live transcript
-- Runs after `liveTurn` is null (source = persisted / engine buffer messages)
+- Runs after `liveTurn` is null (source = persisted / engine buffer messages). If it fails then, a warning `compaction failed: …` is shown and the finished turn is not affected
 - Protects the last `compact.protectLastMessages` rows
 - If there is nothing before that tail, it returns without writing
 - Otherwise runs autocompact (LLM summarize when `compact.llmSummarize` is on; else a mechanical summary)

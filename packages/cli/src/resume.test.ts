@@ -123,6 +123,17 @@ describe('showCliSession', () => {
     })
   })
 
+  test('compaction notes are clipped in show and are not user text in an export', () => {
+    const notes: Message = {
+      id: 'n', role: 'user', createdAt: 1,
+      blocks: [{ type: 'text', text: 'n'.repeat(500), midTurn: 'hint', restored: true }],
+    }
+    expect(formatMessageLine(notes)).toBe(`hint: ${'n'.repeat(200)}…`)
+    const markdown = formatSessionMarkdown({ id: 's', model: 'm', updatedAt: 1 } as SessionRecord, [notes])
+    expect(markdown).toContain('## Hint')
+    expect(markdown).not.toContain('## User')
+  })
+
   test('formatMessageLine clips long tool output', () => {
     const line = formatMessageLine({
       id: 't1',

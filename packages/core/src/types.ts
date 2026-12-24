@@ -113,7 +113,8 @@ export type ContentBlock =
 export type MidTurnKind = 'hint' | 'steer'
 
 export type UserOrToolBlock =
-  | { type: 'text'; text: string; midTurn?: MidTurnKind }
+  /** `restored`: the notes a compaction added. The next compaction replaces them. */
+  | { type: 'text'; text: string; midTurn?: MidTurnKind; restored?: true }
   | { type: 'image'; mediaType: string; data: string }
 
 export type Message =
@@ -506,6 +507,7 @@ export interface SessionStore {
    * Insert the summary (and assistant stub, when present) as a new root.
    * Reparent only `boundaryId`, or move the leaf when it is null.
    * Does not inactivate or unindex the prefix.
+   * `dropIds` name rows after `boundaryId` to take off the path: they become inactive.
    */
   spliceCompactPath(
     sessionId: string,
@@ -514,6 +516,7 @@ export interface SessionStore {
       summaryText: string
       inserted: Message[]
       boundaryId: string | null
+      dropIds?: string[]
     },
   ): Promise<void>
   /**

@@ -206,3 +206,11 @@ test('a reloaded hint is a status row and steering is a user row', () => {
     { kind: 'user', text: 'use tabs' },
   ])
 })
+
+test('reloaded compaction notes are one short status row', () => {
+  const notes: Message = {
+    id: 'n', role: 'user', createdAt: 1,
+    blocks: [{ type: 'text', text: 'File a.ts:\nbody', midTurn: 'hint', restored: true }],
+  }
+  expect(rowsFromMessages([notes])).toEqual([{ kind: 'status', message: 'notes restored after compaction' }])
+})

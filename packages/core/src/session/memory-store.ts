@@ -572,9 +572,15 @@ export function createMemoryStore(): SessionStore {
           }
           seen.add(message.id)
         }
-        const pathIds = new Set(readLeafPath(sessionId).map((message) => message.id))
+        const path = readLeafPath(sessionId).map((message) => message.id)
+        const pathIds = new Set(path)
         if (opts.boundaryId !== null && !pathIds.has(opts.boundaryId)) {
           throw new PersistError('unknown', 'compact boundary is not on this path')
+        }
+        const dropped = new Set(opts.dropIds)
+        const kept = opts.boundaryId === null ? [] : path.slice(path.indexOf(opts.boundaryId))
+        if ([...dropped].some((id) => !kept.includes(id, 1))) {
+          throw new PersistError('unknown', 'compact can only drop rows after the boundary')
         }
         if (opts.boundaryId !== null) {
           const byId = new Map(rowsOf(sessionId).map((row) => [row.message.id, row]))
@@ -614,6 +620,19 @@ export function createMemoryStore(): SessionStore {
           if (opts.boundaryId !== null) {
             const boundary = rows.find((row) => row.message.id === opts.boundaryId)
             if (boundary) boundary.parentId = last.id
+            if (dropped.size > 0) {
+              let keptId = opts.boundaryId
+              for (const id of kept.slice(1)) {
+                const row = rows.find((item) => item.message.id === id)
+                if (!row) continue
+                if (dropped.has(id)) row.active = false
+                else {
+                  row.parentId = keptId
+                  keptId = id
+                }
+              }
+              sess.leafId = keptId
+            }
           } else {
             sess.leafId = last.id
           }

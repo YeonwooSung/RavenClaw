@@ -125,6 +125,9 @@ async function makeState(over: {
       else await store.persistToolResults(sess.id, [msg])
     }
   }
+  // A shared directory can hold a plan or todos of its own, which compaction restores.
+  const cwd = mkdtempSync(join(tmpdir(), 'raven-compact-'))
+  tempDirs.push(cwd)
   const state: LoopState = {
     turn: {
       id: 't1',
@@ -138,7 +141,7 @@ async function makeState(over: {
       usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       compactGeneration: 0,
       funding: 'byok',
-      cwd: '/tmp',
+      cwd,
       model: 'test',
       readFiles: new Set(),
     },

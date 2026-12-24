@@ -16,6 +16,12 @@ export function startsUserTurn(msg: Message): msg is Extract<Message, { role: 'u
   return msg.role === 'user' && midTurnKind(msg) === undefined
 }
 
+/** True for the row a compaction adds with todos, plan, files and skills. */
+export function isRestoredNotes(msg: Message): boolean {
+  const first = msg.role === 'user' ? msg.blocks[0] : undefined
+  return first?.type === 'text' && first.restored === true
+}
+
 function textOf(msg: Message): string {
   return msg.blocks
     .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
