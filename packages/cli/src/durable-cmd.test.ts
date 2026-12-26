@@ -63,6 +63,13 @@ afterEach(() => {
 
 const fakeProvider = {} as Provider
 
+/** Not a repository: the checkout that runs the tests can have git settings that add a trust notice. */
+function plainFolder(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'raven-durable-cwd-'))
+  tempDirs.push(dir)
+  return dir
+}
+
 function configuredHome(): string {
   const home = mkdtempSync(join(tmpdir(), 'raven-durable-home-'))
   tempDirs.push(home)
@@ -181,6 +188,7 @@ describe('runDurableCommand', () => {
       path: 'sess.sqlite',
       prompt: 'hi',
       flags: {},
+      cwd: plainFolder(),
       home: configuredHome(),
       io,
       ensureHome: async () => {
@@ -310,6 +318,7 @@ describe('runDurableCommand', () => {
       path: 'sess.sqlite',
       prompt: 'hi',
       flags: {},
+      cwd: plainFolder(),
       home: configuredHome(),
       io,
       createSession: async () =>
@@ -333,6 +342,7 @@ describe('runDurableCommand', () => {
       path: 'sess.sqlite',
       prompt: 'hi',
       flags: {},
+      cwd: plainFolder(),
       home: configuredHome(),
       io,
       createSession: async () =>
@@ -356,6 +366,7 @@ describe('runDurableCommand', () => {
       path: 'sess.sqlite',
       prompt: 'hi',
       flags: {},
+      cwd: plainFolder(),
       home: configuredHome(),
       io,
       createSession: async () =>
@@ -381,6 +392,7 @@ describe('runDurableCommand', () => {
       path: 'state.db',
       prompt: 'hi',
       flags: {},
+      cwd: plainFolder(),
       home: configuredHome(),
       io,
       createSession() {
@@ -399,6 +411,7 @@ describe('runDurableCommand', () => {
       path: 'sess.sqlite',
       prompt: 'hi',
       flags: {},
+      cwd: plainFolder(),
       home: configuredHome(),
       io,
       createSession: async () =>

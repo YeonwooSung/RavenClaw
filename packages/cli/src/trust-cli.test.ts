@@ -61,13 +61,19 @@ function childEnv(extra: Record<string, string> = {}): Record<string, string> {
 type Opts = { cwd?: string; input?: string; env?: Record<string, string>; command?: string[] }
 
 function start(args: string[], opts: Opts = {}) {
-  return Bun.spawn([...(opts.command ?? [bin]), ...args], {
+  const proc = Bun.spawn([...(opts.command ?? [bin]), ...args], {
     cwd: opts.cwd ?? project,
-    stdin: opts.input === undefined ? 'ignore' : new Blob([opts.input]),
+    // A pipe, as editors use. A Blob is a file on Linux, and Bun 1.1.29 reads nothing from that there.
+    stdin: opts.input === undefined ? 'ignore' : 'pipe',
     stdout: 'pipe',
     stderr: 'pipe',
     env: childEnv(opts.env),
   })
+  if (opts.input !== undefined && proc.stdin) {
+    proc.stdin.write(opts.input)
+    proc.stdin.end()
+  }
+  return proc
 }
 
 async function raven(args: string[], opts: Opts = {}) {

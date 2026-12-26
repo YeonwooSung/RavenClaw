@@ -367,9 +367,10 @@ describe('docker search limits', () => {
     expect(lines(many)).toHaveLength(200)
     expect(many).toMatch(/first 200 files with matches/)
     const capped = await createGrepTool(scriptDocker(), { maxVisited: 20 }).execute(
-      { pattern: 'LATE_TOKEN' },
+      { pattern: 'ABSENT' },
       makeCtx(root),
     )
+    // The order of files differs between file systems, so the pattern is one that no file has.
     expect(capped).toMatch(/^No matches in the searched part\./)
     expect(capped).toMatch(/after visiting 20 files/)
     expect(await tool.execute({ pattern: '(' }, makeCtx(root))).toMatch(/^Grep failed:/)
